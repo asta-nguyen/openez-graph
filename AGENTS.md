@@ -127,7 +127,7 @@ Every `code_query` call logs `tokens_returned`, `tokens_saved`, and `files_scann
 ### Setup
 
 ```bash
-openez setup codex    # or claude, opencode, windsurf
+openez setup codex    # or claude, opencode, windsurf, devin, gemini, antigravity, cursor, kiro, copilot
 ```
 
 This configures MCP server access. After setup, the agent automatically sees `code_query`, `code_outline`, `code_context`, `graph_neighbors`, `memory_write`, `memory_recall`, `index_workspace`, `remove_workspace`, and `list_workspaces` as available tools. `remove_workspace` is destructive (deletes the registry entry and `<root>/.openez/`) and requires `confirm: true`.

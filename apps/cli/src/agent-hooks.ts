@@ -47,19 +47,23 @@ try {
 } catch {}
 `;
 
-const SESSION_HOOK_SCRIPT = `// Written by \`openez setup codex|devin\`. SessionStart hook: in an OpenEZ-indexed project,
-// add a reminder to use the OpenEZ MCP tools. Their PreToolUse hooks cannot add context without
-// blocking, so session start is the closest point to the agent's first search.
+const SESSION_HOOK_SCRIPT = `// Written by \`openez setup codex|devin|gemini|copilot\`. SessionStart hook: in an
+// OpenEZ-indexed project, add a reminder to use the OpenEZ MCP tools. Their PreToolUse hooks
+// cannot add context without blocking, so session start is the closest point to the agent's first
+// search. With --flat it prints \`{ additionalContext }\`, the shape Copilot CLI's sessionStart reads.
 ${SCRIPT_PRELUDE}
 try {
   const event = JSON.parse(fs.readFileSync(0, "utf8"));
   if (indexed(event.cwd ?? process.cwd())) {
-    remind(
-      "SessionStart",
+    const context =
       "[OpenEZ] This project is indexed. Before grepping for concepts or behavior, call the openez " +
-        "code_query MCP tool; use code_context for callers and callees and memory_recall for earlier " +
-        "decisions. Grep is still the right tool for exact strings and regex.",
-    );
+      "code_query MCP tool; use code_context for callers and callees and memory_recall for earlier " +
+      "decisions. Grep is still the right tool for exact strings and regex.";
+    if (process.argv.includes("--flat")) {
+      process.stdout.write(JSON.stringify({ additionalContext: context }));
+    } else {
+      remind("SessionStart", context);
+    }
   }
 } catch {}
 `;
@@ -126,22 +130,54 @@ export function installClaudeSearchHook(
 
 /**
  * Installs the SessionStart reminder into a user-level hooks config shared by every project:
- * `~/.codex/hooks.json` for Codex, `~/.config/devin/config.json` for Devin CLI. Both use
- * `{ hooks: { SessionStart: [{ hooks: [handler] }] } }`. The script stays silent outside indexed
- * projects. Re-running replaces the previous OpenEZ entry.
+ * `~/.codex/hooks.json` for Codex, `~/.config/devin/config.json` for Devin CLI and
+ * `~/.gemini/settings.json` for Gemini CLI. All use
+ * `{ hooks: { SessionStart: [{ hooks: [handler] }] } }`; `timeout` is in the agent's unit
+ * (seconds for Codex and Devin, milliseconds for Gemini CLI). The script stays silent outside
+ * indexed projects. Re-running replaces the previous OpenEZ entry.
  */
 export function installSessionStartHook(
   configPath: string,
   homeDir = os.homedir(),
   runtime = process.execPath,
+  timeout = 5,
 ): string {
   const scriptPath = writeHookScript(homeDir, SESSION_HOOK_FILE, SESSION_HOOK_SCRIPT);
   const config = readJsonConfig(configPath);
   config.hooks ??= {};
   config.hooks.SessionStart = [
     ...withoutOurs(config.hooks.SessionStart, SESSION_HOOK_FILE),
-    { hooks: [{ type: "command", command: `"${runtime}" "${scriptPath}"`, timeout: 5 }] },
+    { hooks: [{ type: "command", command: `"${runtime}" "${scriptPath}"`, timeout }] },
   ];
   writeJsonConfig(configPath, config);
   return configPath;
+}
+
+/**
+ * Installs the SessionStart reminder as a Copilot CLI user hook file, `<hooksDir>/openez.json`
+ * (`~/.copilot/hooks/` by default). Copilot reads every `*.json` file in that folder, so OpenEZ
+ * owns this file outright and rewrites it on each run. Copilot's camelCase `sessionStart` event
+ * consumes only a top-level `additionalContext`, hence `--flat`.
+ */
+export function installCopilotSessionStartHook(
+  hooksDir: string,
+  homeDir = os.homedir(),
+  runtime = process.execPath,
+): string {
+  const scriptPath = writeHookScript(homeDir, SESSION_HOOK_FILE, SESSION_HOOK_SCRIPT);
+  const hookPath = path.join(hooksDir, "openez.json");
+  writeJsonConfig(hookPath, {
+    version: 1,
+    hooks: {
+      sessionStart: [
+        {
+          type: "command",
+          bash: `"${runtime}" "${scriptPath}" --flat`,
+          powershell: `& "${runtime}" "${scriptPath}" --flat`,
+          timeoutSec: 5,
+        },
+      ],
+    },
+  });
+  return hookPath;
 }

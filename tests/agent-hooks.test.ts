@@ -4,7 +4,11 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 
-import { installClaudeSearchHook, installSessionStartHook } from "../apps/cli/src/agent-hooks";
+import {
+  installClaudeSearchHook,
+  installCopilotSessionStartHook,
+  installSessionStartHook,
+} from "../apps/cli/src/agent-hooks";
 
 let root: string;
 let home: string;
@@ -109,7 +113,7 @@ describe("Claude search reminder hook", () => {
   });
 });
 
-describe("SessionStart reminder hook (Codex, Devin)", () => {
+describe("SessionStart reminder hook (Codex, Devin, Gemini CLI)", () => {
   const configPath = () => path.join(home, ".config", "devin", "config.json");
   const sessionStart = (cwd: string) => {
     const { command } = JSON.parse(fs.readFileSync(configPath(), "utf8")).hooks.SessionStart.at(-1)
@@ -149,5 +153,63 @@ describe("SessionStart reminder hook (Codex, Devin)", () => {
     expect(saved.mcpServers).toEqual({ openez: { command: "x" } });
     expect(saved.hooks.SessionStart).toHaveLength(2);
     expect(saved.hooks.SessionStart[0]).toEqual(own);
+  });
+
+  it("writes the timeout in the unit the agent expects", () => {
+    installSessionStartHook(configPath(), home, process.execPath, 5000);
+
+    const saved = JSON.parse(fs.readFileSync(configPath(), "utf8"));
+    expect(saved.hooks.SessionStart.at(-1).hooks[0].timeout).toBe(5000);
+  });
+});
+
+describe("SessionStart reminder hook (Copilot CLI)", () => {
+  const hooksDir = () => path.join(home, ".copilot", "hooks");
+  const hookFile = () => JSON.parse(fs.readFileSync(path.join(hooksDir(), "openez.json"), "utf8"));
+  const sessionStart = (cwd: string) => {
+    const { bash } = hookFile().hooks.sessionStart[0];
+    const result = Bun.spawnSync(["sh", "-c", bash], {
+      stdin: new TextEncoder().encode(JSON.stringify({ sessionId: "s1", source: "new", cwd })),
+    });
+    return { stdout: result.stdout.toString(), exitCode: result.exitCode };
+  };
+
+  it("writes a version 1 hook file with bash and powershell commands", () => {
+    installCopilotSessionStartHook(hooksDir(), home);
+
+    const saved = hookFile();
+    expect(saved.version).toBe(1);
+    const [hook] = saved.hooks.sessionStart;
+    expect(hook.type).toBe("command");
+    expect(hook.bash).toContain("--flat");
+    expect(hook.powershell).toStartWith("& ");
+    expect(hook.timeoutSec).toBe(5);
+  });
+
+  it("prints a top-level additionalContext in an indexed project only", () => {
+    installCopilotSessionStartHook(hooksDir(), home);
+
+    const inside = sessionStart(project);
+    expect(inside.exitCode).toBe(0);
+    const output = JSON.parse(inside.stdout);
+    expect(output.additionalContext).toContain("code_query");
+    expect(output.hookSpecificOutput).toBeUndefined();
+
+    const elsewhere = path.join(root, "not-indexed");
+    fs.mkdirSync(elsewhere);
+    expect(sessionStart(elsewhere).stdout).toBe("");
+  });
+
+  it("rewrites its own file without touching other hook files", () => {
+    fs.mkdirSync(hooksDir(), { recursive: true });
+    fs.writeFileSync(path.join(hooksDir(), "mine.json"), '{"version":1,"hooks":{}}');
+
+    installCopilotSessionStartHook(hooksDir(), home);
+    installCopilotSessionStartHook(hooksDir(), home);
+
+    expect(hookFile().hooks.sessionStart).toHaveLength(1);
+    expect(fs.readFileSync(path.join(hooksDir(), "mine.json"), "utf8")).toBe(
+      '{"version":1,"hooks":{}}',
+    );
   });
 });
