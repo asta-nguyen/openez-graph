@@ -4,7 +4,11 @@ import path from "node:path";
 
 import { describe, expect, it } from "bun:test";
 
-import { ensureOpenezIgnore, scanWorkspaceFiles } from "../packages/indexer/src/scanner";
+import {
+  detectTranslatedDocs,
+  ensureOpenezIgnore,
+  scanWorkspaceFiles,
+} from "../packages/indexer/src/scanner";
 import { rmTempDir } from "./helpers/temp-cleanup";
 
 describe("ensureOpenezIgnore", () => {
@@ -34,6 +38,54 @@ describe("ensureOpenezIgnore", () => {
 
       const files = await scanWorkspaceFiles({ rootPath: root });
       expect(files.map((f) => f.relativePath)).toEqual(["app.js"]);
+    } finally {
+      rmTempDir(root);
+    }
+  });
+});
+
+describe("detectTranslatedDocs", () => {
+  function makeDocs(root: string, dirs: string[]): void {
+    for (const dir of dirs) {
+      fs.mkdirSync(path.join(root, dir), { recursive: true });
+      fs.writeFileSync(path.join(root, dir, "index.md"), "# Page\n");
+    }
+  }
+
+  it("suggests translations in a commented block and keeps indexing them", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "openez-i18n-"));
+    try {
+      makeDocs(root, ["docs/en", "docs/es", "docs/zh-hant", "docs/img", "docs/js"]);
+
+      expect(detectTranslatedDocs(root)).toEqual({
+        docsDir: "docs",
+        translations: ["docs/es/", "docs/zh-hant/"],
+      });
+
+      ensureOpenezIgnore(root);
+      const content = fs.readFileSync(path.join(root, ".openezignore"), "utf8");
+      expect(content).toContain("# docs/es/\n# docs/zh-hant/\n");
+
+      const files = (await scanWorkspaceFiles({ rootPath: root })).map((f) =>
+        f.relativePath.replace(/\\/g, "/"),
+      );
+      expect(files).toContain("docs/es/index.md");
+      expect(files).toContain("docs/zh-hant/index.md");
+    } finally {
+      rmTempDir(root);
+    }
+  });
+
+  it("needs English and at least two other languages", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "openez-i18n-"));
+    try {
+      makeDocs(root, ["docs/en", "docs/de", "docs/api"]);
+      expect(detectTranslatedDocs(root)).toBeNull();
+
+      ensureOpenezIgnore(root);
+      expect(fs.readFileSync(path.join(root, ".openezignore"), "utf8")).not.toContain(
+        "Translated docs",
+      );
     } finally {
       rmTempDir(root);
     }
