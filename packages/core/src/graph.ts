@@ -2,6 +2,8 @@ import { createRegistryRepository, createWorkspaceRepository } from "@openez-gra
 
 import { countTokens, truncateToTokenLimit } from "./tokenizer";
 import type { CodeContextResult, CodeSymbolContext, GraphNeighborResult } from "./types";
+/** Label of a caller that is a file's top-level code. */
+export const MODULE_CALLER_LABEL = "top-level code";
 
 function metadata(node: Record<string, unknown>): Record<string, unknown> {
   return typeof node.metadata === "object" && node.metadata !== null
@@ -184,11 +186,22 @@ export async function codeContext(input: {
     return result;
   };
 
+  // A file node calls when its top-level code (statements outside any
+  // function, test callbacks) makes the call.
+  const describeModule = (node: Record<string, unknown>): CodeSymbolContext => ({
+    symbol: String(node.label),
+    label: MODULE_CALLER_LABEL,
+    path: String(metadata(node).path ?? node.label),
+    scope: "module",
+  });
+
   const raw: CodeContextResult = {
     symbol: symbol ? describeSymbol(symbol) : undefined,
     callers: callerEdges.edges
-      .filter((entry) => entry.node.type === "symbol")
-      .map((entry) => describeSymbol(entry.node, false)),
+      .filter((entry) => entry.node.type === "symbol" || entry.node.type === "file")
+      .map((entry) =>
+        entry.node.type === "file" ? describeModule(entry.node) : describeSymbol(entry.node, false),
+      ),
     callees: calleeEdges.edges
       .filter((entry) => entry.node.type === "symbol")
       .map((entry) => describeSymbol(entry.node, false)),
@@ -277,7 +290,9 @@ export interface SymbolCard {
    *  other definitions, then the definition's numbered source. */
   text: string;
   symbol: CodeSymbolContext;
-  callers: Array<CodeSymbolContext & { callLine?: number }>;
+  /** `callLine` is the first call site; top-level code (scope "module") can
+   *  call several times and lists every line in `callLines`. */
+  callers: Array<CodeSymbolContext & { callLine?: number; callLines?: number[] }>;
   callees: CodeSymbolContext[];
   totalCallers: number;
   totalCallees: number;
@@ -297,6 +312,10 @@ function shortName(label: string): string {
   return parts[parts.length - 1] || label;
 }
 
+function callPattern(name: string): RegExp {
+  return new RegExp(`(^|[^\\w$])${escapeRegExp(name)}\\s*(<[^>()]*>\\s*)?\\(`);
+}
+
 /** First line in `[start, end]` that calls `name`, else undefined. */
 function findCallLine(
   lines: string[] | null,
@@ -305,12 +324,36 @@ function findCallLine(
   end?: number,
 ): number | undefined {
   if (!lines || !start) return undefined;
-  const pattern = new RegExp(`(^|[^\\w$])${escapeRegExp(name)}\\s*(<[^>()]*>\\s*)?\\(`);
+  const pattern = callPattern(name);
   const last = Math.min(lines.length, end && end >= start ? end : start);
   for (let line = start; line <= last; line++) {
     if (pattern.test(lines[line - 1] ?? "")) return line;
   }
   return undefined;
+}
+
+/** Every line of a file that calls `name` outside the given symbol ranges
+ *  (those calls belong to the symbols). */
+function findModuleCallLines(
+  lines: string[] | null,
+  name: string,
+  symbolRanges: Array<{ startLine?: number; endLine?: number }>,
+): number[] {
+  if (!lines) return [];
+  const pattern = callPattern(name);
+  const inSymbol = (line: number) =>
+    symbolRanges.some(
+      (range) =>
+        range.startLine !== undefined &&
+        range.endLine !== undefined &&
+        line >= range.startLine &&
+        line <= range.endLine,
+    );
+  const found: number[] = [];
+  for (let line = 1; line <= lines.length; line++) {
+    if (pattern.test(lines[line - 1] ?? "") && !inSymbol(line)) found.push(line);
+  }
+  return found;
 }
 
 /**
@@ -340,12 +383,24 @@ export async function symbolCard(input: {
   if (!symbol?.path) return null;
 
   const name = shortName(symbol.label);
-  const callers = context.callers.slice(0, listLimit).map((caller) => ({
-    ...caller,
-    callLine: caller.path
-      ? findCallLine(input.readLines(caller.path), name, caller.startLine, caller.endLine)
-      : undefined,
-  }));
+  type CardCaller = SymbolCard["callers"][number];
+  const callers = context.callers.slice(0, listLimit).map((caller): CardCaller => {
+    if (caller.scope === "module") {
+      const callLines = caller.path
+        ? findModuleCallLines(input.readLines(caller.path), name, [
+            ...context.callers.filter((other) => other.path === caller.path),
+            ...(symbol.path === caller.path ? [symbol] : []),
+          ])
+        : [];
+      return { ...caller, callLine: callLines[0], callLines };
+    }
+    return {
+      ...caller,
+      callLine: caller.path
+        ? findCallLine(input.readLines(caller.path), name, caller.startLine, caller.endLine)
+        : undefined,
+    };
+  });
   const callees = context.callees.slice(0, listLimit);
   const totalCallers = context.totalCallers ?? callers.length;
   const totalCallees = context.totalCallees ?? callees.length;
@@ -362,7 +417,11 @@ export async function symbolCard(input: {
   if (totalCallers > 0) {
     head.push(listLine("Callers", callers.length, totalCallers));
     for (const caller of callers)
-      head.push(`- ${location(caller, caller.callLine)} ${caller.label}`);
+      head.push(
+        caller.callLines && caller.callLines.length > 1
+          ? `- ${caller.path}:${caller.callLines.join(",")} ${caller.label}`
+          : `- ${location(caller, caller.callLine)} ${caller.label}`,
+      );
   } else {
     head.push("Callers: none found in the index.");
   }

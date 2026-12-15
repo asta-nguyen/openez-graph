@@ -559,7 +559,18 @@ function collectBlockScopeNames(
  * valid import resolution. Calls nested inside a nested callable declaration
  * are skipped so they attribute to the inner function instead.
  */
-function extractCalls(symbolAsts: SymbolAst[]): {
+/**
+ * Caller name for calls made outside every function, method and class body:
+ * module top-level code, test callbacks (`it("…", () => …)`), and object
+ * literals passed to calls (`register({ perform: () => … })`). The graph
+ * attributes these to the file node.
+ */
+export const MODULE_CALLER = "";
+
+function extractCalls(
+  symbolAsts: SymbolAst[],
+  program?: OxcNode,
+): {
   callExpressions: Array<{
     callerName: string;
     calleeName: string;
@@ -588,9 +599,33 @@ function extractCalls(symbolAsts: SymbolAst[]): {
       .map(({ symbol }) => symbol.name),
   );
 
-  for (const { symbol, node, capturesClassThis } of symbolAsts) {
-    // Only function-like symbols can contain calls.
-    if (symbol.symbolType !== "function" && symbol.symbolType !== "method") continue;
+  // Calls outside every symbol body belong to the module, and calls in a class
+  // body outside its methods (field initializers, static blocks) to the class.
+  const owners: SymbolAst[] = program
+    ? [
+        ...symbolAsts,
+        {
+          symbol: {
+            name: MODULE_CALLER,
+            symbolType: "module",
+            type: "module",
+            exported: false,
+            startLine: 1,
+            endLine: 1,
+          },
+          node: program,
+        },
+      ]
+    : symbolAsts;
+  for (const { symbol, node, capturesClassThis } of owners) {
+    // Only function-like symbols, classes and the module can contain calls.
+    if (
+      symbol.symbolType !== "function" &&
+      symbol.symbolType !== "method" &&
+      symbol.symbolType !== "class" &&
+      symbol.symbolType !== "module"
+    )
+      continue;
     const skippedScopes = new WeakSet<object>(
       symbolAsts.filter((entry) => entry.node !== node).map((entry) => entry.node),
     );
@@ -601,8 +636,9 @@ function extractCalls(symbolAsts: SymbolAst[]): {
       visited: new WeakSet<object>(),
       collectedDecls: new WeakSet<object>(),
       rootNode: node,
-      requireBindings: scopedRequireBindings,
-      requirePaths: scopedRequirePaths,
+      // Top-level requires are module bindings already (extractModuleBindings).
+      requireBindings: symbol.symbolType === "module" ? [] : scopedRequireBindings,
+      requirePaths: symbol.symbolType === "module" ? [] : scopedRequirePaths,
     };
     // The symbol's own function scope: params, self-name, hoisted `var`s.
     const rootFrame: ScopeFrame = {
@@ -717,11 +753,18 @@ function extractCalls(symbolAsts: SymbolAst[]): {
 
       if (current.type === "CallExpression") {
         const rawName = calleeName(current.callee as OxcNode);
-        const className = symbol.name.includes(".") ? symbol.name.split(".")[0] : null;
+        const className =
+          symbol.symbolType === "class"
+            ? symbol.name
+            : symbol.name.includes(".")
+              ? symbol.name.split(".")[0]
+              : null;
         let name = rawName;
         if (
           rawName?.startsWith("this.") &&
-          (symbol.symbolType === "method" || capturesClassThis === true) &&
+          (symbol.symbolType === "method" ||
+            symbol.symbolType === "class" ||
+            capturesClassThis === true) &&
           className
         ) {
           const memberName = rawName.slice("this.".length);
@@ -1254,7 +1297,7 @@ export class OxcParser implements CodeParser {
     const allSymbolAsts = [...symbolAsts, ...bindings.extraSymbolAsts, ...nestedCallables];
     const allSymbols = allSymbolAsts.map((s) => s.symbol);
     const { callExpressions, calledIdentifiers, scopedRequireBindings, scopedRequirePaths } =
-      extractCalls(allSymbolAsts);
+      extractCalls(allSymbolAsts, result.program as unknown as OxcNode);
     // Function-local `const x = require("...")` bindings carry the byte range
     // of their owning scope — call sites match by position, innermost wins.
     for (const binding of scopedRequireBindings) bindings.importBindings.push(binding);

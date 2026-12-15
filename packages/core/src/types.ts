@@ -25,7 +25,8 @@ export interface CodeQueryResult {
     endLine?: number;
     totalCallers: number;
     totalCallees: number;
-    callers: Array<{ label: string; path?: string; line?: number }>;
+    /** `lines` lists every call site when one caller (top-level code) calls more than once. */
+    callers: Array<{ label: string; path?: string; line?: number; lines?: number[] }>;
     callees: Array<{ label: string; path?: string; line?: number }>;
   };
 }
@@ -55,6 +56,9 @@ export interface CodeSymbolContext {
   startLine?: number;
   endLine?: number;
   snippet?: string;
+  /** "module" when the caller is a file's top-level code (statements outside
+   *  any function, test callbacks); `label` is then "top-level code". */
+  scope?: "module";
 }
 
 export interface CodeContextResult {

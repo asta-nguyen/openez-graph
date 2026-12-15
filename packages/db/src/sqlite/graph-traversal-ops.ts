@@ -182,7 +182,9 @@ export function createGraphTraversalOps(native: NativeDatabase, _stmts: GraphStm
              FROM graph_edges e
              JOIN graph_nodes n ON n.id = e.${otherColumn}
             WHERE e.${matchColumn} IN (${placeholders}) AND e.type = ?
-            ORDER BY json_extract(n.metadata, '$.filePath'), n.label
+            ORDER BY n.type = 'file',
+                     coalesce(json_extract(n.metadata, '$.filePath'), json_extract(n.metadata, '$.path')),
+                     n.label
             LIMIT ?`,
         )
         .all(...nodeIds, edgeType, limit) as Array<Record<string, unknown>>;

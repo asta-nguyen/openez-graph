@@ -78,7 +78,7 @@ describe("CLI query and callers", () => {
     const found = run("callers", "roundCents");
     expect(found.status).toBe(0);
     expect(found.stdout.trim().split("\n")).toEqual([
-      "roundCents (src/money.ts:1): 1 caller",
+      "roundCents (src/money.ts:1): 1 caller, 1 call site",
       "src/cart.ts:4 total",
     ]);
 
