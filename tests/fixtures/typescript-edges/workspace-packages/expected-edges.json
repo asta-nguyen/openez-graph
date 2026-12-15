@@ -1,0 +1,25 @@
+{
+  "canary": {
+    "from": "packages/app/src/scene.ts#Scene.mutate",
+    "to": "packages/core/src/mutate.ts#mutate"
+  },
+  "edges": [
+    {
+      "from": "packages/app/src/scene.ts#Scene.mutate",
+      "to": "packages/core/src/mutate.ts#mutate"
+    },
+    {
+      "from": "packages/app/src/scene.ts#Scene.render",
+      "to": "packages/core/src/format.ts#format"
+    },
+    {
+      "from": "packages/app/src/scene.ts#Scene.render",
+      "to": "packages/app/src/scene.ts#Scene.mutate"
+    },
+    { "from": "packages/app/src/scene.ts#useAll", "to": "packages/legacy/index.ts#legacyHelper" },
+    {
+      "from": "packages/core/src/mutate.ts#mutateTwice",
+      "to": "packages/core/src/mutate.ts#mutate"
+    }
+  ]
+}

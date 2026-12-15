@@ -411,10 +411,26 @@ export interface WorkspaceRepository {
     label: string,
     depth: number,
     limit?: number,
+    options?: { edgeTypes?: string[] },
   ): Promise<{
     nodes: Array<Record<string, unknown>>;
     edges: Array<Record<string, unknown>>;
   }>;
+
+  /** Nodes a node id, label, or `path#label` / `path:label` reference names. */
+  findGraphNodes(reference: string, limit?: number): Array<Record<string, unknown>>;
+
+  /** Edges of one type into (`in`) or out of (`out`) the given nodes, each
+   *  with the node at the other end; `total` is the uncapped count. */
+  symbolEdges(
+    nodeIds: string[],
+    edgeType: string,
+    direction: "in" | "out",
+    limit?: number,
+  ): {
+    total: number;
+    edges: Array<{ edge: Record<string, unknown>; node: Record<string, unknown> }>;
+  };
 
   insertMemory(input: {
     title: string;

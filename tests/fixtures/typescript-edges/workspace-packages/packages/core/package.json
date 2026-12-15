@@ -1,0 +1,14 @@
+{
+  "name": "@demo/core",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "demo-source": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./*": {
+      "demo-source": "./src/*.js",
+      "default": "./dist/*.js"
+    }
+  }
+}

@@ -43,9 +43,10 @@ export async function graphNeighbors(input: {
     searchLabel,
     input.depth ?? 1,
     limit,
+    { edgeTypes: input.edgeTypes },
   );
-  const nodes = result.nodes.map(compactNode);
-  const labels = new Map(nodes.map((node) => [node.id, node.label]));
+  const allNodes = result.nodes.map(compactNode);
+  const labels = new Map(allNodes.map((node) => [node.id, node.label]));
   const edgeTypes = input.edgeTypes?.length ? new Set(input.edgeTypes) : undefined;
   const edges = result.edges
     .filter((edge) => !edgeTypes || edgeTypes.has(String(edge.type)))
@@ -59,7 +60,25 @@ export async function graphNeighbors(input: {
     })
     .slice(0, limit);
 
+  // Keep the seeds plus the nodes the kept edges touch, so truncating edges
+  // does not leave unconnected nodes behind.
+  const seedIds = new Set(
+    result.nodes
+      .filter((node) => node.id === searchLabel || node.label === searchLabel)
+      .map((node) => String(node.id)),
+  );
+  const keptLabels = new Set(edges.flatMap((edge) => [edge.from, edge.to]));
+  const nodes = allNodes.filter(
+    (node, index) => index === 0 || seedIds.has(node.id) || keptLabels.has(node.label),
+  );
   return { nodes, edges };
+}
+
+const TEST_PATH =
+  /(^|\/)(__tests__|tests?|spec|__mocks__)\/|\.(test|spec)\.[^/]+$|(^|\/)test_[^/]+\.py$|_test\.(go|py)$/;
+
+function isTestPath(filePath: string): boolean {
+  return TEST_PATH.test(filePath);
 }
 
 function parseJson(value: unknown): Record<string, unknown> {
@@ -83,35 +102,65 @@ export async function codeContext(input: {
 
   const repo = createWorkspaceRepository(workspace.rootPath);
   const limit = input.limit ?? 50;
-  const neighbors = await repo.graphNeighbors(
-    input.symbolOrPath,
-    input.hops ?? 1,
-    Math.min(limit * 3, 200),
-  );
-  const nodesById = new Map(neighbors.nodes.map((node) => [String(node.id), node]));
-  const symbol = neighbors.nodes.find(
-    (node) =>
-      node.type === "symbol" &&
-      (node.label === input.symbolOrPath || node.id === input.symbolOrPath),
-  );
+
+  // Pick the target symbol. A label shared by several symbols resolves to
+  // the most-called one (non-test paths first); the rest are listed in
+  // `otherDefinitions` so the caller can ask again with `path#symbol`.
+  const matches = repo.findGraphNodes(input.symbolOrPath, 200);
+  const symbolMatches = matches.filter((node) => node.type === "symbol");
+  const rankedSymbols = symbolMatches
+    .map((node) => ({
+      node,
+      callers: repo.symbolEdges([String(node.id)], "calls", "in", 0).total,
+      test: isTestPath(String(metadata(node).filePath ?? "")),
+    }))
+    .sort(
+      (a, b) =>
+        Number(a.test) - Number(b.test) ||
+        b.callers - a.callers ||
+        String(metadata(a.node).filePath ?? "").localeCompare(
+          String(metadata(b.node).filePath ?? ""),
+        ),
+    );
+  const symbol = rankedSymbols[0]?.node;
+  const seedId = symbol ? String(symbol.id) : matches[0] ? String(matches[0].id) : undefined;
+  const neighbors = seedId
+    ? await repo.graphNeighbors(seedId, input.hops ?? 1, Math.min(limit * 3, 200))
+    : { nodes: [], edges: [] };
+
+  const callerEdges = symbol
+    ? repo.symbolEdges([String(symbol.id)], "calls", "in", limit)
+    : { total: 0, edges: [] };
+  const calleeEdges = symbol
+    ? repo.symbolEdges([String(symbol.id)], "calls", "out", limit)
+    : { total: 0, edges: [] };
+
   const referencedChunkIds = [
     ...new Set(
-      neighbors.nodes
+      [
+        ...neighbors.nodes,
+        ...callerEdges.edges.map((entry) => entry.node),
+        ...calleeEdges.edges.map((entry) => entry.node),
+        ...(symbol ? [symbol] : []),
+      ]
         .filter((node) => node.type === "symbol")
         .map((node) => node.ref_id)
         .filter((id): id is string => typeof id === "string" && id.length > 0),
     ),
   ];
-  const chunkRows =
-    referencedChunkIds.length === 0
-      ? []
-      : await repo.queryRaw(
-          `SELECT chunks.id, chunks.content, chunks.heading, chunks.metadata, documents.path
+  const chunkRows: Array<Record<string, unknown>> = [];
+  for (let index = 0; index < referencedChunkIds.length; index += 500) {
+    const batch = referencedChunkIds.slice(index, index + 500);
+    chunkRows.push(
+      ...(await repo.queryRaw(
+        `SELECT chunks.id, chunks.content, chunks.heading, chunks.metadata, documents.path
      FROM chunks
      INNER JOIN documents ON documents.id = chunks.document_id
-     WHERE chunks.id IN (${referencedChunkIds.map(() => "?").join(",")})`,
-          referencedChunkIds,
-        );
+     WHERE chunks.id IN (${batch.map(() => "?").join(",")})`,
+        batch,
+      )),
+    );
+  }
   const chunksById = new Map(chunkRows.map((row) => [String(row.id), row]));
 
   const describeSymbol = (
@@ -124,29 +173,23 @@ export async function codeContext(input: {
     const result: CodeSymbolContext = { symbol: String(node.label), label: String(node.label) };
     const filePath = meta.filePath ?? chunk?.path;
     if (typeof filePath === "string") result.path = filePath;
-    if (typeof chunkMeta.startLine === "number") result.startLine = chunkMeta.startLine;
-    if (typeof chunkMeta.endLine === "number") result.endLine = chunkMeta.endLine;
+    const startLine = chunkMeta.startLine ?? meta.startLine;
+    const endLine = chunkMeta.endLine ?? meta.endLine;
+    if (typeof startLine === "number") result.startLine = startLine;
+    if (typeof endLine === "number") result.endLine = endLine;
     if (includeSnippet && typeof chunk?.content === "string")
       result.snippet = String(chunk.content);
     return result;
   };
 
-  const callEdges = neighbors.edges.filter((edge) => edge.type === "calls");
-  const symbolId = symbol ? String(symbol.id) : "";
   const raw: CodeContextResult = {
     symbol: symbol ? describeSymbol(symbol) : undefined,
-    callers: callEdges
-      .filter((edge) => String(edge.to_node_id) === symbolId)
-      .flatMap((edge) => {
-        const node = nodesById.get(String(edge.from_node_id));
-        return node?.type === "symbol" ? [describeSymbol(node, false)] : [];
-      }),
-    callees: callEdges
-      .filter((edge) => String(edge.from_node_id) === symbolId)
-      .flatMap((edge) => {
-        const node = nodesById.get(String(edge.to_node_id));
-        return node?.type === "symbol" ? [describeSymbol(node, false)] : [];
-      }),
+    callers: callerEdges.edges
+      .filter((entry) => entry.node.type === "symbol")
+      .map((entry) => describeSymbol(entry.node, false)),
+    callees: calleeEdges.edges
+      .filter((entry) => entry.node.type === "symbol")
+      .map((entry) => describeSymbol(entry.node, false)),
     files: neighbors.nodes
       .filter((node) => node.type === "file")
       .map((node) => ({ path: String(node.label) })),
@@ -167,20 +210,32 @@ export async function codeContext(input: {
         ];
       }),
   };
+  const otherDefinitions = rankedSymbols.slice(1).map(({ node }) => {
+    const described = describeSymbol(node, false);
+    return { path: described.path, startLine: described.startLine };
+  });
 
   const maxTokens = input.maxTokens ?? 4000;
   const selected: CodeContextResult = { files: [], callers: [], callees: [], relatedChunks: [] };
+  if (symbol) {
+    selected.totalCallers = callerEdges.total;
+    selected.totalCallees = calleeEdges.total;
+  }
+  if (otherDefinitions.length > 0) selected.otherDefinitions = otherDefinitions.slice(0, 20);
   let usedTokens = countTokens(JSON.stringify(selected));
+  // `limit` caps the total number of records (symbol, callers, callees,
+  // files, chunks). Callers and callees are taken in turn so neither
+  // direction is starved by the other.
   let selectedCount = 0;
-  const take = <T>(items: T[]): T[] =>
-    items.filter((item) => {
-      if (selectedCount >= limit || usedTokens >= maxTokens) return false;
-      const tokens = countTokens(JSON.stringify(item));
-      if (usedTokens + tokens > maxTokens) return false;
-      usedTokens += tokens;
-      selectedCount += 1;
-      return true;
-    });
+  const fits = (item: unknown): boolean => {
+    if (selectedCount >= limit || usedTokens >= maxTokens) return false;
+    const tokens = countTokens(JSON.stringify(item));
+    if (usedTokens + tokens > maxTokens) return false;
+    usedTokens += tokens;
+    selectedCount += 1;
+    return true;
+  };
+  const take = <T>(items: T[]): T[] => items.filter((item) => fits(item));
 
   if (raw.symbol) {
     const budgetedSymbol = {
@@ -204,8 +259,12 @@ export async function codeContext(input: {
     usedTokens += countTokens(JSON.stringify(selected.symbol));
     selectedCount += 1;
   }
-  selected.callers = take(raw.callers);
-  selected.callees = take(raw.callees);
+  for (let index = 0; index < Math.max(raw.callers.length, raw.callees.length); index++) {
+    const caller = raw.callers[index];
+    if (caller && fits(caller)) selected.callers.push(caller);
+    const callee = raw.callees[index];
+    if (callee && fits(callee)) selected.callees.push(callee);
+  }
   selected.files = take(raw.files);
   selected.relatedChunks = take(raw.relatedChunks);
   return selected;

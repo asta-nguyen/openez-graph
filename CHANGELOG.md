@@ -27,6 +27,9 @@ Run `openez setup <agent>` again after upgrading so the MCP entry moves to where
 - Setup no longer replaces an agent config it cannot parse with an empty file; it stops with an error and leaves the file untouched.
 - Setup keeps comments in the configs it edits: `//` and `/* */` comments in JSON configs that allow them (Gemini CLI `settings.json`, `opencode.jsonc` and others) and `#` comments in Codex `config.toml`. Only the changed entries are rewritten.
 - Setup checks every config file it will edit before writing any of them, so a broken file stops it with a one-line error and no half-finished setup. Config files are replaced atomically and keep their permissions; symlinked configs are written through the link.
+- `code_context` now finds callers that were missing: TypeScript/JavaScript imports of workspace packages (`import { x } from "@scope/pkg"` in a monorepo) resolve through the package's `package.json` (`exports`, `source`, `main`, `src/index`), and a bare call inside a class method no longer resolves to a same-named method of that class. On excalidraw, `calls` edges grew from 4,872 to 7,448 and `mutateElement` callers from 10 to 18. Run `openez reindex <path>` to rebuild an existing graph.
+- `code_context` and `graph_neighbors` read each edge type and direction with its own limit, so `defines`/`imports` edges no longer push out callers, and `graph_neighbors` filters `edgeTypes` before the limit.
+- A name shared by several symbols no longer silently picks one: `code_context` uses the most-called definition, lists the others in `otherDefinitions`, and accepts `path#symbol` (or `path:symbol`) to choose one; `graph_neighbors` starts from every match.
 
 ## [1.7.1] - 2026-11-07
 

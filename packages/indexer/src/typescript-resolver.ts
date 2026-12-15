@@ -12,6 +12,15 @@ import path from "node:path";
  * `compilerOptions.paths` only, at most one `*` per paths key, ordered target
  * arrays, exact keys before longest-prefix wildcards, and workspace-only
  * targets.
+ *
+ * Bare specifiers that no `paths`/`baseUrl` entry resolves fall back to
+ * workspace packages: a `package.json` inside the workspace whose `name`
+ * matches the specifier's package name (monorepo packages that a package
+ * manager would symlink into `node_modules`). The entry file comes from
+ * `exports` (every condition is tried, source-looking targets before build
+ * output), then `source`/`module`/`main`/`types`, then `src/index` and
+ * `index`. A package name declared by more than one `package.json` is
+ * ambiguous and resolves to nothing.
  */
 
 /** Extensions probed for a TypeScript module specifier, in order. Trailing
@@ -167,6 +176,98 @@ function readConfigFile(absPath: string): CompilerOptions | null {
   };
 }
 
+interface PackageManifest {
+  name: string;
+  exports?: unknown;
+  source?: unknown;
+  module?: unknown;
+  main?: unknown;
+  types?: unknown;
+}
+
+interface WorkspacePackage extends PackageManifest {
+  dirAbs: string;
+}
+
+function readPackageManifest(absPath: string): PackageManifest | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(fs.readFileSync(absPath, "utf8"));
+  } catch {
+    return null;
+  }
+  if (!raw || typeof raw !== "object") return null;
+  const manifest = raw as Record<string, unknown>;
+  if (typeof manifest.name !== "string" || manifest.name.length === 0) return null;
+  return {
+    name: manifest.name,
+    exports: manifest.exports,
+    source: manifest.source,
+    module: manifest.module,
+    main: manifest.main,
+    types: manifest.types ?? manifest.typings,
+  };
+}
+
+/** Every string target a package `exports` value maps `key` to, in
+ *  declaration order across all conditions. Supports the string and
+ *  condition-object shorthands for ".", exact subpath keys, and subpath
+ *  patterns with one `*`. */
+export function exportTargets(exportsField: unknown, key: string): string[] {
+  const collect = (value: unknown, star?: string): string[] => {
+    if (typeof value === "string") {
+      return [star === undefined ? value : value.split("*").join(star)];
+    }
+    if (Array.isArray(value)) return value.flatMap((item) => collect(item, star));
+    if (value && typeof value === "object") {
+      return Object.values(value as Record<string, unknown>).flatMap((item) => collect(item, star));
+    }
+    return [];
+  };
+  if (typeof exportsField === "string" || Array.isArray(exportsField)) {
+    return key === "." ? collect(exportsField) : [];
+  }
+  if (!exportsField || typeof exportsField !== "object") return [];
+  const entries = exportsField as Record<string, unknown>;
+  const keys = Object.keys(entries);
+  // A condition object at the top level (no "." keys) is the "." export.
+  if (keys.length > 0 && keys.every((entry) => !entry.startsWith("."))) {
+    return key === "." ? collect(entries) : [];
+  }
+  if (Object.hasOwn(entries, key)) return collect(entries[key]);
+  let best: { prefix: string; value: unknown; star: string } | null = null;
+  for (const pattern of keys) {
+    const starIndex = pattern.indexOf("*");
+    if (starIndex < 0 || pattern.indexOf("*", starIndex + 1) >= 0) continue;
+    const prefix = pattern.slice(0, starIndex);
+    const suffix = pattern.slice(starIndex + 1);
+    if (!key.startsWith(prefix) || !key.endsWith(suffix)) continue;
+    if (key.length < prefix.length + suffix.length) continue;
+    if (best && prefix.length <= best.prefix.length) continue;
+    best = {
+      prefix,
+      value: entries[pattern],
+      star: key.slice(prefix.length, key.length - suffix.length),
+    };
+  }
+  return best ? collect(best.value, best.star) : [];
+}
+
+const BUILD_OUTPUT_SEGMENT = /(^|\/)(dist|build|lib|out|esm|cjs|types)\//;
+
+/** Source-looking targets first, build output (`dist/`, `build/`, …) and
+ *  declaration files last; order is otherwise kept. */
+function orderTargets(targets: string[]): string[] {
+  const unique = [...new Set(targets)];
+  const rank = (target: string) =>
+    (BUILD_OUTPUT_SEGMENT.test(target.replace(/^\.\//, "")) ? 1 : 0) +
+    (target.endsWith(".d.ts") ? 1 : 0);
+  return unique
+    .map((target, index) => ({ target, index, rank: rank(target) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map((entry) => entry.target);
+}
+
 export interface TypeScriptModuleResolver {
   /** Resolve a module specifier written in `importerRelPath` to a
    *  workspace-relative file path, or null. */
@@ -181,9 +282,80 @@ export interface TypeScriptModuleResolver {
 export function createTypeScriptModuleResolver(options: {
   workspaceRoot: string;
   workspaceRelativeFor: (absolutePath: string) => string | null;
+  /** Workspace-relative paths of indexed files. Their ancestor directories
+   *  are searched for `package.json` files to find workspace packages. */
+  knownFiles?: Iterable<string>;
 }): TypeScriptModuleResolver {
   const { workspaceRoot, workspaceRelativeFor } = options;
   const configCache = new Map<string, EffectiveTsConfig | null>();
+  let workspacePackages: Map<string, WorkspacePackage | null> | null = null;
+
+  /** name → package, or null when two package.json files declare the name. */
+  function loadWorkspacePackages(): Map<string, WorkspacePackage | null> {
+    if (workspacePackages) return workspacePackages;
+    const packages = new Map<string, WorkspacePackage | null>();
+    const seenDirs = new Set<string>();
+    for (const file of options.knownFiles ?? []) {
+      let dir = normalizeRelativePath(path.dirname(file));
+      for (;;) {
+        if (seenDirs.has(dir)) break;
+        seenDirs.add(dir);
+        if (!dir.split("/").includes("node_modules")) {
+          const manifest = readPackageManifest(path.join(workspaceRoot, dir, "package.json"));
+          if (manifest) {
+            const pkg = { ...manifest, dirAbs: path.join(workspaceRoot, dir) };
+            packages.set(manifest.name, packages.has(manifest.name) ? null : pkg);
+          }
+        }
+        if (dir === "." || dir === "" || dir === "/") break;
+        const parent = normalizeRelativePath(path.dirname(dir));
+        if (parent === dir) break;
+        dir = parent;
+      }
+    }
+    workspacePackages = packages;
+    return packages;
+  }
+
+  function resolveWorkspacePackage(specifier: string): string | null {
+    const parts = specifier.split("/");
+    const nameLength = specifier.startsWith("@") ? 2 : 1;
+    if (parts.length < nameLength || parts.slice(0, nameLength).some((part) => !part)) return null;
+    const name = parts.slice(0, nameLength).join("/");
+    const pkg = loadWorkspacePackages().get(name);
+    if (!pkg) return null;
+    const subpath = parts.slice(nameLength).join("/");
+    const exportKey = subpath ? `./${subpath}` : ".";
+    if (pkg.exports !== undefined) {
+      const targets = exportTargets(pkg.exports, exportKey);
+      // `exports` is authoritative when it maps the subpath; an unmapped
+      // subpath still falls through to the plain file lookup below, which is
+      // what a bundler alias or a source checkout usually serves.
+      for (const target of orderTargets(targets)) {
+        const hit = probeCandidate(path.resolve(pkg.dirAbs, target));
+        if (hit) return hit;
+      }
+    }
+    if (subpath) {
+      return (
+        probeCandidate(path.resolve(pkg.dirAbs, subpath)) ??
+        probeCandidate(path.resolve(pkg.dirAbs, "src", subpath))
+      );
+    }
+    const fields = orderTargets(
+      [pkg.source, pkg.module, pkg.main, pkg.types].filter(
+        (value): value is string => typeof value === "string",
+      ),
+    );
+    for (const field of fields) {
+      const hit = probeCandidate(path.resolve(pkg.dirAbs, field));
+      if (hit) return hit;
+    }
+    return (
+      probeCandidate(path.join(pkg.dirAbs, "src", "index")) ??
+      probeCandidate(path.join(pkg.dirAbs, "index"))
+    );
+  }
 
   function loadEffectiveConfig(configAbsPath: string): EffectiveTsConfig | null {
     const child = readConfigFile(configAbsPath);
@@ -331,11 +503,11 @@ export function createTypeScriptModuleResolver(options: {
         return probeCandidate(path.resolve(importerDirAbs, specifier));
       }
       const config = configForFile(importerRelPath);
-      if (!config) return null;
-      return (
-        resolvePaths(specifier, config) ??
-        (config.baseUrlAbs ? probeCandidate(path.resolve(config.baseUrlAbs, specifier)) : null)
-      );
+      const viaConfig = config
+        ? (resolvePaths(specifier, config) ??
+          (config.baseUrlAbs ? probeCandidate(path.resolve(config.baseUrlAbs, specifier)) : null))
+        : null;
+      return viaConfig ?? resolveWorkspacePackage(specifier);
     },
   };
 }
