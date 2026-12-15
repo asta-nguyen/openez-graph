@@ -72,7 +72,7 @@ function writeInstructionFileAtomic(instructionsPath: string, content: string): 
 
 export function installAgentInstructions(
   rootPath: string,
-  fileName: "AGENTS.md" | "CLAUDE.md",
+  fileName: "AGENTS.md" | "CLAUDE.md" | "GEMINI.md",
 ): string {
   const instructionsPath = path.join(rootPath, fileName);
 

@@ -29,13 +29,13 @@ OpenEZ Graph indexes your codebase into a local SQLite database, builds a code g
 
 ```bash
 npm install -g @openez-graph/cli
-openez setup claude    # or: codex, opencode, windsurf, devin
+openez setup claude    # or: codex, opencode, windsurf, devin, gemini, antigravity, cursor, kiro, copilot
 ```
 
 Or run without installing:
 
 ```bash
-npx @openez-graph/cli setup claude    # or: codex, opencode, windsurf, devin
+npx @openez-graph/cli setup claude    # or: codex, opencode, windsurf, devin, gemini, antigravity, cursor, kiro, copilot
 ```
 
 Restart your agent. Done.
@@ -52,11 +52,16 @@ openez setup codex        # Codex
 openez setup opencode     # OpenCode
 openez setup windsurf     # Windsurf / Devin Desktop
 openez setup devin        # Devin CLI
+openez setup gemini       # Gemini CLI
+openez setup antigravity  # Antigravity CLI (agy)
+openez setup cursor       # Grok Build CLI (grok), formerly Cursor
+openez setup kiro         # Kiro CLI (kiro-cli)
+openez setup copilot      # GitHub Copilot CLI (copilot)
 
 # 3. Restart your agent — it will auto-index (auto-sync opt-in via OPENEZ_MCP_WATCH=1)
 ```
 
-Every `setup` writes the OpenEZ instructions block into the project's `AGENTS.md` or `CLAUDE.md`. `openez setup claude` also adds a PreToolUse hook to the project's `.claude/settings.local.json`: once per session, before the agent greps or runs `grep`/`rg` in an indexed project, it reminds the agent to try `code_query` first. It never blocks a tool call. `openez setup codex` and `openez setup devin` add a SessionStart hook (user-level `~/.codex/hooks.json`, or `$CODEX_HOME/hooks.json` when set, and `~/.config/devin/config.json`) that adds the same reminder when a session starts in an indexed project, because their PreToolUse hooks cannot add context without blocking; Codex runs it only after you trust it with `/hooks`. OpenCode and Windsurf rely on the instructions block.
+Every `setup` writes the OpenEZ instructions block into the project's `AGENTS.md`, `CLAUDE.md` (Claude Code) or `GEMINI.md` (Gemini CLI). `openez setup claude` also adds a PreToolUse hook to the project's `.claude/settings.local.json`: once per session, before the agent greps or runs `grep`/`rg` in an indexed project, it reminds the agent to try `code_query` first. It never blocks a tool call. `openez setup codex` and `openez setup devin` add a SessionStart hook (user-level `~/.codex/hooks.json`, or `$CODEX_HOME/hooks.json` when set, and `~/.config/devin/config.json`) that adds the same reminder when a session starts in an indexed project, because their PreToolUse hooks cannot add context without blocking; Codex runs it only after you trust it with `/hooks`. `openez setup gemini` adds the same SessionStart reminder to `~/.gemini/settings.json`, and `openez setup copilot` adds it as the Copilot CLI user hook file `~/.copilot/hooks/openez.json`. OpenCode, Windsurf, Antigravity CLI, Grok Build CLI and Kiro CLI rely on the instructions block.
 
 ## Commands
 
@@ -77,6 +82,11 @@ openez setup codex              # wire up Codex
 openez setup opencode           # wire up OpenCode
 openez setup windsurf           # wire up Windsurf / Devin Desktop
 openez setup devin              # wire up Devin CLI
+openez setup gemini             # wire up Gemini CLI
+openez setup antigravity        # wire up Antigravity CLI (agy)
+openez setup cursor             # wire up Grok Build CLI (grok), formerly Cursor
+openez setup kiro               # wire up Kiro CLI (kiro-cli)
+openez setup copilot            # wire up GitHub Copilot CLI
 openez config get [key]         # show embedding config (all if no key)
 openez config set <key> <value> # set embedding config value
 openez config list              # list all DB-stored config overrides
@@ -119,7 +129,7 @@ Valid config keys: `embedding.provider`, `embedding.openai_api_key`, `embedding.
 
 ## How it works
 
-1. **`openez setup <agent>`** writes MCP server config to the file each agent reads at user scope (`~/.claude.json` for Claude Code, `~/.codex/config.toml` for Codex, `~/.config/opencode/opencode.json` for OpenCode, `~/.config/devin/mcp_config.json` for Devin CLI, `~/.codeium/windsurf/mcp_config.json` for Windsurf) and installs agent instructions (`AGENTS.md` or `CLAUDE.md`) in the project root. These instruction files tell the agent to prefer OpenEZ MCP tools over grep/ripgrep. They are safe to commit or gitignore — `openez setup` will update them idempotently if already present.
+1. **`openez setup <agent>`** writes MCP server config to the file each agent reads at user scope (`~/.claude.json` for Claude Code, `~/.codex/config.toml` for Codex, `~/.config/opencode/opencode.json` for OpenCode, `~/.config/devin/mcp_config.json` for Devin CLI, `~/.codeium/windsurf/mcp_config.json` for Windsurf, `~/.gemini/settings.json` for Gemini CLI, `~/.gemini/config/mcp_config.json` for Antigravity CLI, `~/.cursor/mcp.json` for Grok Build CLI (formerly Cursor), `~/.kiro/settings/mcp.json` for Kiro CLI, `~/.copilot/mcp-config.json` for GitHub Copilot CLI) and installs agent instructions (`AGENTS.md`, `CLAUDE.md` or `GEMINI.md`) in the project root. These instruction files tell the agent to prefer OpenEZ MCP tools over grep/ripgrep. They are safe to commit or gitignore — `openez setup` will update them idempotently if already present.
 2. When Claude Code starts, it launches the MCP server via `openez serve --mcp`
 3. The MCP server auto-registers the current project as a workspace
 4. It auto-indexes if the workspace has no documents yet

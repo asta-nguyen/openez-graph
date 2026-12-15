@@ -5,6 +5,7 @@ import { installSessionStartHook } from "./agent-hooks";
 import { resolveCliInvocation } from "./resolve-cli";
 import {
   MCP_SERVER_LABEL,
+  assertJsonConfigsReadable,
   removeJsonMcpServer,
   resolveProjectDir,
   upsertJsonMcpServer,
@@ -35,6 +36,8 @@ export async function setupDevin(rootPath: string): Promise<void> {
   const mcpConfigPath = path.join(configDir, "mcp_config.json");
   const settingsPath = path.join(configDir, "config.json");
 
+  // Check every file setup will edit before changing any of them.
+  assertJsonConfigsReadable(mcpConfigPath, settingsPath);
   upsertJsonMcpServer(mcpConfigPath, "mcpServers", { command, args }, label);
   const removedLegacy = removeJsonMcpServer(settingsPath, "mcpServers", label);
 

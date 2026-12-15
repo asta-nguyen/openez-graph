@@ -55,6 +55,7 @@ export default defineConfig({
     "chokidar",
     "commander",
     "smol-toml",
+    "jsonc-parser",
     "zod",
     "fast-glob",
     "github-slugger",
