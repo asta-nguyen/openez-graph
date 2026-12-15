@@ -5,6 +5,19 @@ All notable changes to OpenEZ Graph are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Run `openez setup <agent>` again after upgrading so the MCP entry moves to where the agent reads it.
+
+### Fixed
+
+- `openez setup claude` writes the MCP server to `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`), the user-scope file Claude Code reads, instead of `~/.claude/settings.json`, which Claude Code ignores for MCP servers. The stale entry in `~/.claude/settings.json` is removed.
+- `openez setup devin` writes the MCP server to `~/.config/devin/mcp_config.json` (`%APPDATA%\devin` on Windows) and removes the old entry from `config.json`; the SessionStart hook stays in `config.json`.
+- `openez setup opencode` keeps an existing OpenCode 2 `mcp.servers` layout, edits `opencode.jsonc` when that is the only global config, and never adds a second file.
+- `openez setup codex` honors `$CODEX_HOME`.
+- The MCP server command that setup writes always runs under Bun. From a source checkout without a build it used `tsx` on Node, which cannot load `bun:sqlite`, and a source run of `serve --mcp` also failed on the missing build id, so agents saw the server exit before the handshake.
+- Setup no longer replaces an agent config it cannot parse with an empty file; it stops with an error and leaves the file untouched.
+
 ## [1.7.1] - 2026-11-07
 
 Run `openez prune` after upgrading to list workspaces that earlier versions left in the registry.

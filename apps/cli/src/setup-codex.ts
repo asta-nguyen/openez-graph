@@ -4,43 +4,32 @@ import path from "node:path";
 
 import { installSessionStartHook } from "./agent-hooks";
 import { resolveCliInvocation } from "./resolve-cli";
+import { MCP_SERVER_LABEL, resolveProjectDir } from "./setup-config";
 import { installAgentInstructions } from "./setup-instructions";
 import { parse, stringify } from "smol-toml";
 
-function getCodexConfigPath(): string {
-  return path.join(os.homedir(), ".codex", "config.toml");
+/** Codex reads `config.toml` and `hooks.json` from `$CODEX_HOME`, which defaults to `~/.codex`. */
+export function getCodexHome(homeDir = os.homedir(), env: NodeJS.ProcessEnv = process.env): string {
+  const codexHome = env.CODEX_HOME?.trim();
+  return codexHome ? path.resolve(codexHome) : path.join(homeDir, ".codex");
 }
 
 export async function setupCodex(rootPath: string): Promise<void> {
-  const resolvedPath = path.resolve(rootPath);
-
-  if (!fs.existsSync(resolvedPath)) {
-    console.error(`Error: path does not exist: ${resolvedPath}`);
-    process.exit(1);
-  }
-
-  if (!fs.statSync(resolvedPath).isDirectory()) {
-    console.error(`Error: path is not a directory: ${resolvedPath}`);
-    process.exit(1);
-  }
-
+  const resolvedPath = resolveProjectDir(rootPath);
   const { command, args, repoRoot } = resolveCliInvocation();
-  const label = "openez";
+  const label = MCP_SERVER_LABEL;
 
-  const configPath = getCodexConfigPath();
-  const configDir = path.dirname(configPath);
-
-  if (!fs.existsSync(configDir)) {
-    fs.mkdirSync(configDir, { recursive: true, mode: 0o755 });
-  }
+  const codexHome = getCodexHome();
+  const configPath = path.join(codexHome, "config.toml");
+  fs.mkdirSync(codexHome, { recursive: true, mode: 0o755 });
 
   let config: Record<string, unknown> = {};
   if (fs.existsSync(configPath)) {
-    const raw = fs.readFileSync(configPath, "utf-8");
     try {
-      config = parse(raw) as Record<string, unknown>;
+      config = parse(fs.readFileSync(configPath, "utf-8")) as Record<string, unknown>;
     } catch {
-      console.error(`Warning: could not parse ${configPath}, overwriting.`);
+      // Never replace a config we cannot read: it holds the user's models, profiles and auth.
+      throw new Error(`Could not parse ${configPath} as TOML; fix it, then rerun setup.`);
     }
   }
 
@@ -50,20 +39,16 @@ export async function setupCodex(rootPath: string): Promise<void> {
 
   const mcpServers = config.mcp_servers as Record<string, unknown>;
 
-  const entry = {
+  mcpServers[label] = {
     command,
     args,
     startup_timeout_sec: 120,
   };
 
-  mcpServers[label] = entry;
-
-  const output = stringify(config);
-
   // Owner-only when created; an existing file keeps the permissions its owner chose.
-  fs.writeFileSync(configPath, output, { encoding: "utf-8", mode: 0o600 });
+  fs.writeFileSync(configPath, stringify(config), { encoding: "utf-8", mode: 0o600 });
   const instructionsPath = installAgentInstructions(resolvedPath, "AGENTS.md");
-  const hooksPath = installSessionStartHook(path.join(os.homedir(), ".codex", "hooks.json"));
+  const hooksPath = installSessionStartHook(path.join(codexHome, "hooks.json"));
 
   console.log(`Codex MCP server configured: '${label}'`);
   console.log("  Mode:    shared multi-workspace MCP");
@@ -74,4 +59,5 @@ export async function setupCodex(rootPath: string): Promise<void> {
   console.log("           Codex runs it only after you trust it: open Codex and run /hooks.");
   console.log("");
   console.log("Restart Codex or open a new session for the changes to take effect.");
+  console.log("Check with: codex mcp list");
 }
