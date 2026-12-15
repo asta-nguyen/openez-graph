@@ -3,12 +3,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { resolveCliInvocation } from "./resolve-cli";
-import {
-  MCP_SERVER_LABEL,
-  readJsonConfig,
-  resolveProjectDir,
-  writeJsonConfig,
-} from "./setup-config";
+import { MCP_SERVER_LABEL, resolveProjectDir, updateJsonConfig } from "./setup-config";
 import { installAgentInstructions } from "./setup-instructions";
 
 /**
@@ -59,9 +54,10 @@ export async function setupOpenCode(rootPath: string): Promise<void> {
   const label = MCP_SERVER_LABEL;
 
   const configPath = getOpenCodeConfigPath();
-  const config = readJsonConfig(configPath);
-  const layout = addOpenCodeServer(config, [command, ...args], label);
-  writeJsonConfig(configPath, config);
+  let layout = "v1" as "v1" | "v2";
+  updateJsonConfig(configPath, (config) => {
+    layout = addOpenCodeServer(config, [command, ...args], label);
+  });
   const instructionsPath = installAgentInstructions(resolvedPath, "AGENTS.md");
 
   console.log(`OpenCode MCP server configured: '${label}'`);

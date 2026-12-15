@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { readJsonConfig, writeJsonConfig } from "./setup-config";
+import { updateJsonConfig, writeJsonConfig } from "./setup-config";
 
 const SEARCH_HOOK_FILE = "claude-search-reminder.mjs";
 const SESSION_HOOK_FILE = "session-start-reminder.mjs";
@@ -75,6 +75,14 @@ function writeHookScript(homeDir: string, fileName: string, script: string): str
   return scriptPath;
 }
 
+// The config's `hooks` object, created (or replacing a value that is not an object) when needed.
+function hooksObject(config: Record<string, any>): Record<string, unknown> {
+  if (!config.hooks || typeof config.hooks !== "object" || Array.isArray(config.hooks)) {
+    config.hooks = {};
+  }
+  return config.hooks;
+}
+
 // The event's hook groups without the ones OpenEZ wrote before, so re-running setup replaces them.
 function withoutOurs(groups: unknown, fileName: string): unknown[] {
   return (Array.isArray(groups) ? groups : []).filter(
@@ -91,30 +99,35 @@ function withoutOurs(groups: unknown, fileName: string): unknown[] {
  * entry in <project>/.claude/settings.local.json, which is personal and kept out of Git because it
  * holds this machine's absolute paths. Re-running replaces the previous OpenEZ entry.
  */
+/** The project settings file that holds the Claude Code search hook. */
+export function getClaudeHookSettingsPath(projectPath: string): string {
+  return path.join(projectPath, ".claude", "settings.local.json");
+}
+
 export function installClaudeSearchHook(
   projectPath: string,
   homeDir = os.homedir(),
   runtime = process.execPath,
 ): string {
   const scriptPath = writeHookScript(homeDir, SEARCH_HOOK_FILE, SEARCH_HOOK_SCRIPT);
-  const settingsPath = path.join(projectPath, ".claude", "settings.local.json");
-  const settings = readJsonConfig(settingsPath);
+  const settingsPath = getClaudeHookSettingsPath(projectPath);
   const handler = { type: "command", command: `"${runtime}" "${scriptPath}"`, timeout: 5 };
-  settings.hooks ??= {};
-  settings.hooks.PreToolUse = [
-    ...withoutOurs(settings.hooks.PreToolUse, SEARCH_HOOK_FILE),
-    { matcher: "Grep", hooks: [handler] },
-    // `if` (permission-rule syntax) keeps Claude Code from starting the hook for other Bash
-    // commands; versions without `if` still start it, and the script filters the command itself.
-    {
-      matcher: "Bash",
-      hooks: [
-        { ...handler, if: "Bash(grep *)" },
-        { ...handler, if: "Bash(rg *)" },
-      ],
-    },
-  ];
-  writeJsonConfig(settingsPath, settings);
+  updateJsonConfig(settingsPath, (settings) => {
+    const hooks = hooksObject(settings);
+    hooks.PreToolUse = [
+      ...withoutOurs(hooks.PreToolUse, SEARCH_HOOK_FILE),
+      { matcher: "Grep", hooks: [handler] },
+      // `if` (permission-rule syntax) keeps Claude Code from starting the hook for other Bash
+      // commands; versions without `if` still start it, and the script filters the command itself.
+      {
+        matcher: "Bash",
+        hooks: [
+          { ...handler, if: "Bash(grep *)" },
+          { ...handler, if: "Bash(rg *)" },
+        ],
+      },
+    ];
+  });
 
   // Keep the machine-specific file out of commits without editing the tracked .gitignore.
   const exclude = path.join(projectPath, ".git", "info", "exclude");
@@ -143,13 +156,13 @@ export function installSessionStartHook(
   timeout = 5,
 ): string {
   const scriptPath = writeHookScript(homeDir, SESSION_HOOK_FILE, SESSION_HOOK_SCRIPT);
-  const config = readJsonConfig(configPath);
-  config.hooks ??= {};
-  config.hooks.SessionStart = [
-    ...withoutOurs(config.hooks.SessionStart, SESSION_HOOK_FILE),
-    { hooks: [{ type: "command", command: `"${runtime}" "${scriptPath}"`, timeout }] },
-  ];
-  writeJsonConfig(configPath, config);
+  updateJsonConfig(configPath, (config) => {
+    const hooks = hooksObject(config);
+    hooks.SessionStart = [
+      ...withoutOurs(hooks.SessionStart, SESSION_HOOK_FILE),
+      { hooks: [{ type: "command", command: `"${runtime}" "${scriptPath}"`, timeout }] },
+    ];
+  });
   return configPath;
 }
 
