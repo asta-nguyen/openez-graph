@@ -723,7 +723,7 @@ setup
 setup
   .command("gemini")
   .description(
-    "Add or update the shared OpenEZ MCP server entry in ~/.gemini/settings.json (Gemini CLI)",
+    "Add or update the shared OpenEZ MCP server entry in ~/.gemini/settings.json (Gemini CLI, `gemini`)",
   )
   .argument("[path]", "path to the project directory", process.cwd())
   .action(async (targetPath) => {
@@ -734,7 +734,7 @@ setup
 setup
   .command("antigravity")
   .description(
-    "Add or update the shared OpenEZ MCP server entry in ~/.gemini/config/mcp_config.json (Antigravity app, IDE and CLI)",
+    "Add or update the shared OpenEZ MCP server entry in ~/.gemini/config/mcp_config.json (Antigravity CLI, `agy`)",
   )
   .argument("[path]", "path to the project directory", process.cwd())
   .action(async (targetPath) => {
@@ -744,7 +744,9 @@ setup
 
 setup
   .command("cursor")
-  .description("Add or update the shared OpenEZ MCP server entry in ~/.cursor/mcp.json")
+  .description(
+    "Add or update the shared OpenEZ MCP server entry in ~/.cursor/mcp.json (Grok Build CLI, `grok`, formerly Cursor)",
+  )
   .argument("[path]", "path to the project directory", process.cwd())
   .action(async (targetPath) => {
     const { setupCursor } = await import("./setup-cursor");
@@ -754,7 +756,7 @@ setup
 setup
   .command("kiro")
   .description(
-    "Add or update the shared OpenEZ MCP server entry in ~/.kiro/settings/mcp.json (Kiro IDE and CLI)",
+    "Add or update the shared OpenEZ MCP server entry in ~/.kiro/settings/mcp.json (Kiro CLI, `kiro-cli`)",
   )
   .argument("[path]", "path to the project directory", process.cwd())
   .action(async (targetPath) => {
@@ -765,7 +767,7 @@ setup
 setup
   .command("copilot")
   .description(
-    "Add or update the shared OpenEZ MCP server entry in $COPILOT_HOME/mcp-config.json (default ~/.copilot; Copilot CLI and VS Code)",
+    "Add or update the shared OpenEZ MCP server entry in $COPILOT_HOME/mcp-config.json (default ~/.copilot; GitHub Copilot CLI, `copilot`)",
   )
   .argument("[path]", "path to the project directory", process.cwd())
   .action(async (targetPath) => {

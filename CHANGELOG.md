@@ -12,10 +12,10 @@ Run `openez setup <agent>` again after upgrading so the MCP entry moves to where
 ### Added
 
 - `openez setup gemini` writes the MCP server to `~/.gemini/settings.json`, the OpenEZ block to `GEMINI.md` and a SessionStart reminder hook to the same settings file.
-- `openez setup antigravity` writes the MCP server to `~/.gemini/config/mcp_config.json`, which the Antigravity app, IDE and `agy` CLI share.
-- `openez setup cursor` writes the MCP server to `~/.cursor/mcp.json`.
-- `openez setup kiro` writes the MCP server to `~/.kiro/settings/mcp.json`, which the Kiro IDE and Kiro CLI share.
-- `openez setup copilot` writes the MCP server to `$COPILOT_HOME/mcp-config.json` (default `~/.copilot`), which Copilot CLI reads and VS Code discovers, and a SessionStart reminder as the user hook file `hooks/openez.json`.
+- `openez setup antigravity` writes the MCP server to `~/.gemini/config/mcp_config.json`, which the Antigravity CLI (`agy`) reads.
+- `openez setup cursor` writes the MCP server to `~/.cursor/mcp.json`, which the Grok Build CLI (`grok`, formerly Cursor) loads through its Cursor compatibility source.
+- `openez setup kiro` writes the MCP server to `~/.kiro/settings/mcp.json`, which Kiro CLI (`kiro-cli`) reads.
+- `openez setup copilot` writes the MCP server to `$COPILOT_HOME/mcp-config.json` (default `~/.copilot`), which GitHub Copilot CLI reads, and a SessionStart reminder as the user hook file `hooks/openez.json`.
 
 ### Fixed
 

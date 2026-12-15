@@ -6,8 +6,8 @@ import { MCP_SERVER_LABEL, resolveProjectDir, upsertJsonMcpServer } from "./setu
 import { installAgentInstructions } from "./setup-instructions";
 
 /**
- * Antigravity (the app, the IDE and the `agy` CLI) reads global MCP servers from
- * `~/.gemini/config/mcp_config.json`. It is a separate file from Gemini CLI's settings.json.
+ * The Antigravity CLI (`agy`) reads global MCP servers from `~/.gemini/config/mcp_config.json`; the
+ * Antigravity app and IDE share the file. It is a separate file from Gemini CLI's settings.json.
  */
 export function getAntigravityMcpConfigPath(homeDir = os.homedir()): string {
   return path.join(homeDir, ".gemini", "config", "mcp_config.json");
@@ -20,7 +20,7 @@ export async function setupAntigravity(rootPath: string): Promise<void> {
 
   const configPath = getAntigravityMcpConfigPath();
   upsertJsonMcpServer(configPath, "mcpServers", { command, args }, label);
-  // Antigravity loads both AGENTS.md and GEMINI.md from the workspace; AGENTS.md is shared with
+  // agy loads both AGENTS.md and GEMINI.md from the workspace; AGENTS.md is shared with
   // the other agents.
   const instructionsPath = installAgentInstructions(resolvedPath, "AGENTS.md");
 
@@ -30,6 +30,6 @@ export async function setupAntigravity(rootPath: string): Promise<void> {
   console.log(`  Config:  ${configPath}`);
   console.log(`  Rules:   ${instructionsPath}`);
   console.log("");
-  console.log("Restart Antigravity or open a new conversation for the changes to take effect.");
-  console.log("Check with: agy mcp list (or /mcp in the agent panel)");
+  console.log("Restart agy or open a new session for the changes to take effect.");
+  console.log("Check with: agy mcp list");
 }
