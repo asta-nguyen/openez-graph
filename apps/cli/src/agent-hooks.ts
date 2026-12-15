@@ -40,8 +40,8 @@ try {
     remind(
       "PreToolUse",
       "[OpenEZ] This project is indexed. For questions about concepts or behavior (where is X " +
-        "handled, how does Y work), call the openez code_query MCP tool before grepping; use " +
-        "code_context for callers and callees. Grep is still the right tool for exact strings and regex.",
+        "handled, how does Y work), call the openez code_query MCP tool before grepping; it " +
+        "also answers 'what calls X' with call-site lines. Grep is still the right tool for exact strings and regex.",
     );
   }
 } catch {}
@@ -57,7 +57,7 @@ try {
   if (indexed(event.cwd ?? process.cwd())) {
     const context =
       "[OpenEZ] This project is indexed. Before grepping for concepts or behavior, call the openez " +
-      "code_query MCP tool; use code_context for callers and callees and memory_recall for earlier " +
+      "code_query MCP tool (it also answers 'what calls X') and memory_recall for earlier " +
       "decisions. Grep is still the right tool for exact strings and regex.";
     if (process.argv.includes("--flat")) {
       process.stdout.write(JSON.stringify({ additionalContext: context }));

@@ -86,7 +86,7 @@ For questions about a codebase that has been indexed:
 1. Use MCP tools before reading files directly.
 2. Start with `code_query` for broad code/documentation questions.
 3. Use `code_outline` for a cheap AST-level outline of a single file (functions, classes, exports with line numbers) before reading the full file.
-4. Use `code_context` for symbol- or file-specific follow-up.
+4. Ask `code_query` for a symbol name, `path#symbol` or `what calls X` to get the definition with numbered source, callers with call-site lines, and callees in one call. `code_context` returns the same graph data as structured JSON.
 5. Use `graph_neighbors` when relationship inspection is needed.
 6. Use `memory_recall` for previously stored technical decisions and agent notes.
 7. Only fall back to direct file reads when MCP results are insufficient or need verification.
@@ -110,7 +110,7 @@ These rules apply to ALL agents working in this repository. Violating them waste
 
 - **ALWAYS** use `code_query` instead of `grep`/`ripgrep`/`find` when searching for code by concept, function name, or behavior. `code_query` returns ranked, token-budgeted chunks — not entire files.
 - **ALWAYS** use `code_outline` before reading a full file when you only need its structure (functions, classes, methods, exports with line numbers).
-- **ALWAYS** use `code_context` when you need to understand what calls/imports a specific symbol or file.
+- **ALWAYS** ask `code_query` for the symbol (or `what calls X`) when you need to understand what calls a specific symbol; use `code_context` for structured JSON or related files.
 - **ALWAYS** use `memory_recall` at the start of a session to load prior architectural decisions.
 - **ALWAYS** use `memory_write` when the user makes an architectural decision or you discover a non-obvious technical constraint.
 

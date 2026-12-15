@@ -9,12 +9,12 @@
  */
 export const SERVER_INSTRUCTIONS = `OpenEZ keeps a local index of this project's code and docs: a ranked search index plus a symbol and call graph. Use it to find and understand code before grep, find, or reading whole files.
 
-Call code_query first. For any question about where something lives, how something works, or what calls what, call code_query with a plain-language question or a symbol name. It returns ranked snippets with file paths and line numbers. Read only the ranges it points to. Do not repeat its search with grep or hand the same search to a subagent.
+Call code_query first. For any question about where something lives, how something works, or what calls what, call code_query with a plain-language question or a symbol name. It returns ranked snippets with file paths and numbered lines. A symbol name, path#symbol, or 'what calls X' also returns the symbol's definition, its callers with call-site lines, and what it calls, in one call. Read only the ranges it points to. Do not repeat its search with grep or hand the same search to a subagent.
 
 Then, as needed:
-- code_context: callers, callees and related files of a symbol or file.
+- code_context: structured JSON about a symbol or file (related files within N hops, longer caller lists).
 - code_outline: functions, classes and exports of one file with line numbers, before reading a large file.
-- graph_neighbors: raw graph nodes and edges, when code_context does not answer a relationship question.
+- graph_neighbors: raw graph nodes and edges, when code_query does not answer a relationship question.
 - diff_context: symbols changed in the git diff and their callers, for reviews.
 - memory_recall: at the start of a task, recall past decisions with 1-3 keywords. memory_write: save a confirmed decision or non-obvious constraint.
 - list_workspaces: only to find a workspace id when working across several projects.

@@ -664,7 +664,7 @@ export function createMcpServer(options?: McpServerOptions) {
       {
         name: "code_query",
         description:
-          "PRIMARY TOOL: call this first to find or understand code, before grep, find, or reading files. Ask in plain language or by symbol name (e.g. 'where are workspaces resolved', 'what calls removeWorkspace'). Returns ranked code and doc snippets with file paths and line numbers; read only those ranges. Questions shaped 'what calls X' / 'what does X call' put X's callers/callees first. Supports one or many workspaces.",
+          "PRIMARY TOOL: call this first to find or understand code, before grep, find, or reading files. Ask in plain language or by symbol name (e.g. 'where are workspaces resolved', 'what calls removeWorkspace'). Returns ranked code and doc snippets with file paths and numbered lines; read only those ranges. A query that names a symbol ('mutateElement', 'src/scene.ts#Scene', 'what calls X', 'where is X defined') also returns a symbol card first: its definition with numbered source, its callers with call-site lines, and what it calls. Supports one or many workspaces.",
         inputSchema: {
           type: "object",
           properties: {
@@ -698,7 +698,7 @@ export function createMcpServer(options?: McpServerOptions) {
       {
         name: "code_context",
         description:
-          "Follow-up after code_query: callers, callees and related files of one symbol or file path, within N hops. Use when you need how a symbol is connected, not more search hits. Supports one or many workspaces.",
+          "Usually not needed: code_query already returns a symbol's definition, callers and callees. Use this for structured JSON about one symbol or file path (related files and chunks within N hops, or more callers than code_query lists). Supports one or many workspaces.",
         inputSchema: {
           type: "object",
           properties: {
@@ -740,7 +740,7 @@ export function createMcpServer(options?: McpServerOptions) {
       {
         name: "graph_neighbors",
         description:
-          "Low-level: raw graph nodes and edges around a label or node id. Use only when code_query and code_context do not answer a relationship question. Supports one or many workspaces.",
+          "Low-level: raw graph nodes and edges around a label or node id. Use only when code_query does not answer a relationship question. Supports one or many workspaces.",
         inputSchema: {
           type: "object",
           properties: {

@@ -3,7 +3,9 @@ import { createRegistryRepository, createWorkspaceRepository, queryTerms } from 
 
 import { embeddingStorageModel, formatEmbeddingInput, getEmbeddingProvider } from "./embeddings";
 import type { EmbeddingProvider } from "./embeddings";
+import { symbolCard } from "./graph";
 import { reciprocalRankFusion } from "./rrf";
+import { createSourceReader, numberChunk } from "./source-lines";
 import { countTokens } from "./tokenizer";
 import type { CodeQueryResult, QuerySource } from "./types";
 
@@ -30,12 +32,71 @@ function sourceFromChunk(chunk: ChunkHit, reason: string): QuerySource {
   };
 }
 
-function formatContextBlock(chunk: ChunkHit): string {
+function formatContextBlock(
+  chunk: ChunkHit,
+  readLines?: (relativePath: string) => string[] | null,
+): string {
   const meta = chunk.metadata ?? {};
   const startLine = typeof meta.startLine === "number" ? meta.startLine : "?";
   const endLine = typeof meta.endLine === "number" ? meta.endLine : "?";
+  // Code is shown with line numbers when the file on disk still matches the
+  // index, so an agent can cite or edit lines without reading the file.
+  const numbered =
+    readLines && typeof meta.startLine === "number" && isCodeFile(chunk.path)
+      ? numberChunk(chunk.content, meta.startLine, readLines(chunk.path))
+      : null;
 
-  return `[source: ${chunk.path}:${startLine}-${endLine} | score: ${chunk.score.toFixed(3)}]\n${chunk.content}`;
+  return `[source: ${chunk.path}:${startLine}-${endLine} | score: ${chunk.score.toFixed(3)}]\n${numbered ?? chunk.content}`;
+}
+
+const SYMBOL_REFERENCE = String.raw`((?:[\w./@-]+\.[A-Za-z0-9]+#)?[A-Za-z_$][\w$]*(?:(?:::|\.)[A-Za-z_$][\w$]*)*)`;
+const SYMBOL_QUERIES = [
+  new RegExp(String.raw`^\`?${SYMBOL_REFERENCE}(?:\(\))?\`?\??$`),
+  new RegExp(
+    String.raw`^(?:what|who|which \w+) (?:calls|uses|invokes) ${SYMBOL_REFERENCE}\??$`,
+    "i",
+  ),
+  new RegExp(
+    String.raw`^(?:callers|callees|usages|uses|definition) of ${SYMBOL_REFERENCE}\??$`,
+    "i",
+  ),
+  new RegExp(String.raw`^what does ${SYMBOL_REFERENCE} (?:call|use|invoke|do)\??$`, "i"),
+  new RegExp(String.raw`^where is ${SYMBOL_REFERENCE} (?:defined|declared|used|called)\??$`, "i"),
+  new RegExp(String.raw`^(?:who|what) uses ${SYMBOL_REFERENCE}\??$`, "i"),
+];
+
+/** The symbol a query asks about directly ("X", "path#X", "what calls X",
+ *  "where is X defined"), or undefined for any other query. */
+export function symbolReferenceFromQuery(query: string): string | undefined {
+  return symbolQuery(query)?.reference;
+}
+
+/** `relation` is true when the query asks about callers, callees or usages
+ *  rather than the symbol itself. */
+function symbolQuery(query: string): { reference: string; relation: boolean } | undefined {
+  const q = query.trim().replace(/\s+/g, " ");
+  for (const pattern of SYMBOL_QUERIES) {
+    const match = q.match(pattern);
+    if (match?.[1]) {
+      return {
+        reference: match[1],
+        relation: !/^(?:definition of|where is \S+ (?:defined|declared))|^[^\s]+$/i.test(q),
+      };
+    }
+  }
+  return undefined;
+}
+
+function overlaps(
+  chunk: ChunkHit,
+  definition: { path: string; startLine?: number; endLine?: number },
+): boolean {
+  if (chunk.path !== definition.path || !definition.startLine) return false;
+  const meta = chunk.metadata ?? {};
+  const start = typeof meta.startLine === "number" ? meta.startLine : undefined;
+  const end = typeof meta.endLine === "number" ? meta.endLine : start;
+  if (start === undefined || end === undefined) return false;
+  return start <= (definition.endLine ?? definition.startLine) && end >= definition.startLine;
 }
 
 export function cosineSimilarity(left: number[], right: number[]): number {
@@ -611,26 +672,61 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
     ];
   }
 
-  const selected: ChunkHit[] = [];
-  let usedTokens = 0;
+  const readLines = createSourceReader(workspace.rootPath);
+
+  // A query that names a symbol gets a symbol card first: where it is defined,
+  // who calls it (with call-site lines), what it calls, and its numbered
+  // source. The card takes at most half the budget; ranked snippets fill the rest.
+  const asked = input.skipGraphExpand ? undefined : symbolQuery(input.query);
+  const reference = asked?.reference;
+  const card = reference
+    ? await symbolCard({
+        workspaceId: input.workspaceId,
+        reference,
+        maxTokens: Math.floor(maxTokens / 2),
+        readLines,
+      })
+    : null;
+
+  const selected: Array<ChunkHit & { block: string }> = [];
+  let usedTokens = card ? countTokens(card.text) : 0;
   const seenPaths = new Set<string>();
 
   for (const entry of fused) {
     if (selected.length >= finalLimit) break;
-
-    const tokenCount = countTokens(entry.item.content);
-    if (usedTokens + tokenCount > maxTokens) continue;
     if (seenPaths.has(entry.item.path)) continue;
+    // The card already shows the definition.
+    if (card && overlaps(entry.item, card.definition)) continue;
 
-    selected.push({ ...entry.item, score: entry.score });
+    const chunk = { ...entry.item, score: entry.score };
+    const block = formatContextBlock(chunk, readLines);
+    const tokenCount = countTokens(block);
+    if (usedTokens + tokenCount > maxTokens) continue;
+
+    selected.push({ ...chunk, block });
     usedTokens += tokenCount;
     seenPaths.add(entry.item.path);
   }
 
   const sources = selected.map((chunk) => sourceFromChunk(chunk, "retrieved-context"));
-  const uniquePaths = new Set(selected.map((s) => s.path));
+  if (card) {
+    const definition = {
+      path: card.definition.path,
+      startLine: card.definition.startLine,
+      endLine: card.definition.endLine,
+      score: 1,
+      reason: "symbol-definition",
+    };
+    // For "what calls X" the callers are the answer; X's own file comes after them.
+    if (asked?.relation) sources.push(definition);
+    else sources.unshift(definition);
+  }
+  const uniquePaths = new Set(sources.map((source) => source.path));
   const allCandidatePaths = new Set(fused.map((e) => e.item.path));
-  const answerContext = selected.map(formatContextBlock).join("\n\n");
+  const answerContext = [
+    ...(card ? [card.text] : []),
+    ...selected.map((chunk) => chunk.block),
+  ].join("\n\n");
   const retrievalTokens = countTokens(JSON.stringify({ answerContext, sources }));
   const selectedFullFileTokens =
     uniquePaths.size === 0
@@ -668,7 +764,33 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
     });
   }
 
-  return { answerContext, sources, metrics };
+  return {
+    answerContext,
+    sources,
+    metrics,
+    ...(card
+      ? {
+          symbol: {
+            label: card.symbol.label,
+            path: card.definition.path,
+            startLine: card.definition.startLine,
+            endLine: card.definition.endLine,
+            totalCallers: card.totalCallers,
+            totalCallees: card.totalCallees,
+            callers: card.callers.map((caller) => ({
+              label: caller.label,
+              path: caller.path,
+              line: caller.callLine ?? caller.startLine,
+            })),
+            callees: card.callees.map((callee) => ({
+              label: callee.label,
+              path: callee.path,
+              line: callee.startLine,
+            })),
+          },
+        }
+      : {}),
+  };
 }
 
 /** @deprecated Use codeQuery. */
