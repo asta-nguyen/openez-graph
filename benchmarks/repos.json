@@ -2,11 +2,13 @@
   "excalidraw": {
     "url": "https://github.com/excalidraw/excalidraw.git",
     "commit": "0d0121807d4ba7ec50b87f70f2cfcb9dc8817a91",
-    "language": "typescript"
+    "language": "typescript",
+    "touchFile": "packages/element/src/mutateElement.ts"
   },
   "fastapi": {
     "url": "https://github.com/fastapi/fastapi.git",
     "commit": "fa942656050bc6f5db4b0191f8edb54cabc8a7af",
-    "language": "python"
+    "language": "python",
+    "touchFile": "fastapi/routing.py"
   }
 }
