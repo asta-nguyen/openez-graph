@@ -61,7 +61,7 @@ openez setup copilot      # GitHub Copilot CLI (copilot)
 # 3. Restart your agent — it will auto-index (auto-sync opt-in via OPENEZ_MCP_WATCH=1)
 ```
 
-Every `setup` writes the OpenEZ instructions block into the project's `AGENTS.md`, `CLAUDE.md` (Claude Code) or `GEMINI.md` (Gemini CLI). `openez setup claude` also adds a PreToolUse hook to the project's `.claude/settings.local.json`: once per session, before the agent greps or runs `grep`/`rg` in an indexed project, it reminds the agent to try `code_query` first. It never blocks a tool call. `openez setup codex` and `openez setup devin` add a SessionStart hook (user-level `~/.codex/hooks.json`, or `$CODEX_HOME/hooks.json` when set, and `~/.config/devin/config.json`) that adds the same reminder when a session starts in an indexed project, because their PreToolUse hooks cannot add context without blocking; Codex runs it only after you trust it with `/hooks`. `openez setup gemini` adds the same SessionStart reminder to `~/.gemini/settings.json`, and `openez setup copilot` adds it as the Copilot CLI user hook file `~/.copilot/hooks/openez.json`. OpenCode, Windsurf, Antigravity CLI, Grok Build CLI and Kiro CLI rely on the instructions block.
+Every `setup` writes the OpenEZ instructions block into the project's `AGENTS.md`, `CLAUDE.md` (Claude Code) or `GEMINI.md` (Gemini CLI). `openez setup claude` also adds two hooks to the project's `.claude/settings.local.json`: a UserPromptSubmit hook that adds one short line before each prompt in an indexed project (slash commands and replies under four words get nothing), and a PreToolUse hook that, once per session before the agent greps or runs `grep`/`rg`, reminds it to try `code_query` first. Neither blocks anything. It adds allow rules for the read-only OpenEZ tools and for `openez query`/`openez callers` to `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`) so they run without a permission prompt; `memory_write`, `index_workspace` and `remove_workspace` still ask. The server marks `code_query` to load upfront, so Claude Code's tool search does not hide it. `openez setup codex` and `openez setup devin` add a SessionStart hook (user-level `~/.codex/hooks.json`, or `$CODEX_HOME/hooks.json` when set, and `~/.config/devin/config.json`) that adds the same reminder when a session starts in an indexed project, because their PreToolUse hooks cannot add context without blocking; Codex runs it only after you trust it with `/hooks`. `openez setup gemini` adds the same SessionStart reminder to `~/.gemini/settings.json`, and `openez setup copilot` adds it as the Copilot CLI user hook file `~/.copilot/hooks/openez.json`. OpenCode, Windsurf, Antigravity CLI, Grok Build CLI and Kiro CLI rely on the instructions block.
 
 ## Commands
 
@@ -75,6 +75,8 @@ openez serve --mcp              # start MCP server (auto-index; auto-sync opt-in
 openez serve --web              # start web dashboard (default port 17881)
 openez serve --web --port 8080  # start web dashboard on custom port
 openez status [path]            # show workspace status
+openez query "<question>"   # code_query from the shell: snippets with line numbers, symbol card (--json)
+openez callers <symbol>     # callers of a symbol with call-site lines (--json, --limit)
 openez diff [ref]               # review git diff with affected AST symbols & callers (--staged, --json)
 openez list                     # list registered workspaces
 openez setup claude             # wire up Claude Code

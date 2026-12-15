@@ -100,7 +100,29 @@ describe("openez setup claude", () => {
     expect(entry.env).toEqual({});
     // The Codex-style field is not part of Claude Code's server schema.
     expect(entry.startupTimeoutSec).toBeUndefined();
-    expect(fs.existsSync(legacySettings())).toBe(false);
+    // ~/.claude/settings.json holds only the allow rules, never an MCP entry.
+    expect(readJson(legacySettings()).mcpServers).toBeUndefined();
+  });
+
+  it("allows the read-only OpenEZ tools once and keeps the user's own rules", async () => {
+    writeJson(legacySettings(), {
+      permissions: { allow: ["Bash(ls *)", "mcp__openez__code_query"], deny: ["Read(.env)"] },
+    });
+
+    await expectSetupOk("claude");
+    const { stdout } = await expectSetupOk("claude");
+
+    const permissions = readJson(legacySettings()).permissions;
+    expect(permissions.deny).toEqual(["Read(.env)"]);
+    expect(permissions.allow[0]).toBe("Bash(ls *)");
+    expect(permissions.allow).toContain("mcp__openez__code_outline");
+    expect(permissions.allow).toContain("Bash(openez query *)");
+    expect(permissions.allow).not.toContain("mcp__openez__memory_write");
+    expect(permissions.allow).not.toContain("mcp__openez__remove_workspace");
+    expect(
+      permissions.allow.filter((rule: string) => rule === "mcp__openez__code_query"),
+    ).toHaveLength(1);
+    expect(stdout).toContain("rules already present");
   });
 
   it("keeps Claude Code's own state and other servers in ~/.claude.json", async () => {
@@ -151,6 +173,9 @@ describe("openez setup claude", () => {
     await expectSetupOk("claude", { CLAUDE_CONFIG_DIR: configDir });
 
     expect(readJson(path.join(configDir, ".claude.json")).mcpServers.openez).toBeDefined();
+    expect(readJson(path.join(configDir, "settings.json")).permissions.allow).toContain(
+      "mcp__openez__code_query",
+    );
     expect(fs.existsSync(claudeJson())).toBe(false);
   });
 

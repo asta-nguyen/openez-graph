@@ -8,6 +8,7 @@ import {
   assertJsonConfigsReadable,
   removeJsonMcpServer,
   resolveProjectDir,
+  updateJsonConfig,
   upsertJsonMcpServer,
 } from "./setup-config";
 import { installAgentInstructions } from "./setup-instructions";
@@ -25,6 +26,55 @@ export function getClaudeMcpConfigPath(
   return configDir ? path.join(configDir, ".claude.json") : path.join(homeDir, ".claude.json");
 }
 
+/** Claude Code's user settings file, which holds permission rules for every project. */
+export function getClaudeUserSettingsPath(
+  homeDir = os.homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const configDir = env.CLAUDE_CONFIG_DIR?.trim();
+  return configDir
+    ? path.join(configDir, "settings.json")
+    : path.join(homeDir, ".claude", "settings.json");
+}
+
+/**
+ * Read-only OpenEZ tools and CLI fallbacks that run without a permission prompt. Tools that
+ * write (memory_write, index_workspace) or delete (remove_workspace) still ask.
+ */
+export const CLAUDE_ALLOWED_TOOLS = [
+  ...[
+    "code_query",
+    "code_outline",
+    "code_context",
+    "graph_neighbors",
+    "diff_context",
+    "memory_recall",
+    "list_workspaces",
+  ].map((tool) => `mcp__${MCP_SERVER_LABEL}__${tool}`),
+  "Bash(openez query *)",
+  "Bash(openez callers *)",
+];
+
+/** Adds the OpenEZ allow rules to `permissions.allow`, keeping every other rule. */
+export function allowClaudeTools(settingsPath: string): string[] {
+  const added: string[] = [];
+  updateJsonConfig(settingsPath, (settings) => {
+    if (!settings.permissions || typeof settings.permissions !== "object")
+      settings.permissions = {};
+    const current: unknown[] = Array.isArray(settings.permissions.allow)
+      ? settings.permissions.allow
+      : [];
+    for (const rule of CLAUDE_ALLOWED_TOOLS) {
+      if (!current.includes(rule)) {
+        current.push(rule);
+        added.push(rule);
+      }
+    }
+    settings.permissions.allow = current;
+  });
+  return added;
+}
+
 /** Where `openez setup claude` wrote the MCP entry before it moved to `~/.claude.json`. */
 export function getLegacyClaudeSettingsPath(homeDir = os.homedir()): string {
   return path.join(homeDir, ".claude", "settings.json");
@@ -40,13 +90,20 @@ export async function setupClaude(rootPath: string): Promise<void> {
   const configPath = getClaudeMcpConfigPath();
   const legacyPath = getLegacyClaudeSettingsPath();
   // Check every file setup will edit before changing any of them.
-  assertJsonConfigsReadable(configPath, legacyPath, getClaudeHookSettingsPath(resolvedPath));
+  const userSettingsPath = getClaudeUserSettingsPath();
+  assertJsonConfigsReadable(
+    configPath,
+    legacyPath,
+    userSettingsPath,
+    getClaudeHookSettingsPath(resolvedPath),
+  );
   upsertJsonMcpServer(configPath, "mcpServers", { type: "stdio", command, args, env: {} }, label);
 
   const removedLegacy = removeJsonMcpServer(legacyPath, "mcpServers", label);
 
   const instructionsPath = installAgentInstructions(resolvedPath, "CLAUDE.md");
   const hookSettingsPath = installClaudeSearchHook(resolvedPath);
+  const addedRules = allowClaudeTools(userSettingsPath);
 
   console.log(`Claude Code MCP server configured: '${label}'`);
   console.log("  Mode:    shared multi-workspace MCP (user scope)");
@@ -56,7 +113,12 @@ export async function setupClaude(rootPath: string): Promise<void> {
     console.log(`  Cleanup: removed the unused '${label}' entry from ${legacyPath}`);
   }
   console.log(`  Rules:   ${instructionsPath}`);
-  console.log(`  Hook:    ${hookSettingsPath} (code_query reminder before grep)`);
+  console.log(
+    `  Hooks:   ${hookSettingsPath} (code_query reminder before each prompt and before grep)`,
+  );
+  console.log(
+    `  Allow:   ${userSettingsPath} (${addedRules.length > 0 ? `added ${addedRules.length} rules` : "rules already present"}: read-only OpenEZ tools, openez query/callers)`,
+  );
   console.log("");
   console.log("Restart Claude Code or open a new session for the changes to take effect.");
   console.log("Check with: claude mcp list");

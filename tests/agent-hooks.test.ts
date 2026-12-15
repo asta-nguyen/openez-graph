@@ -213,3 +213,49 @@ describe("SessionStart reminder hook (Copilot CLI)", () => {
     );
   });
 });
+
+function runPromptHook(prompt: string, cwd = project) {
+  const { command } = settings().hooks.UserPromptSubmit.at(-1).hooks[0];
+  const started = performance.now();
+  const result = Bun.spawnSync(["sh", "-c", command], {
+    stdin: new TextEncoder().encode(
+      JSON.stringify({ session_id: "s", cwd, hook_event_name: "UserPromptSubmit", prompt }),
+    ),
+  });
+  return {
+    stdout: result.stdout.toString(),
+    exitCode: result.exitCode,
+    ms: performance.now() - started,
+  };
+}
+
+describe("Claude prompt reminder hook", () => {
+  it("adds one short line before a real prompt in an indexed project", () => {
+    installClaudeSearchHook(project, home);
+
+    const result = runPromptHook("where do we validate the upload size?");
+    expect(result.exitCode).toBe(0);
+    const output = JSON.parse(result.stdout).hookSpecificOutput;
+    expect(output.hookEventName).toBe("UserPromptSubmit");
+    expect(output.additionalContext).toContain("code_query");
+    expect(output.additionalContext).toContain('openez query "<question>"');
+    expect(output.additionalContext.length).toBeLessThan(400);
+  });
+
+  it("stays silent for slash commands, short replies and unindexed folders", () => {
+    installClaudeSearchHook(project, home);
+    const elsewhere = path.join(root, "elsewhere");
+    fs.mkdirSync(elsewhere);
+
+    expect(runPromptHook("/compact").stdout).toBe("");
+    expect(runPromptHook("yes go on").stdout).toBe("");
+    expect(runPromptHook("where do we validate the upload size?", elsewhere).stdout).toBe("");
+  });
+
+  it("is replaced, not duplicated, when setup runs again", () => {
+    installClaudeSearchHook(project, home);
+    installClaudeSearchHook(project, home);
+
+    expect(settings().hooks.UserPromptSubmit).toHaveLength(1);
+  });
+});

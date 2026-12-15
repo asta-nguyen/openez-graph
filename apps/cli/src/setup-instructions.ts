@@ -7,12 +7,14 @@ const MANAGED_BLOCK = `${START_MARKER}
 
 ## OpenEZ workflow
 
-- Before code work in a new session, call \`memory_recall\` with 1–3 keywords from the current task.
-- Use \`code_outline\` for a cheap AST-level outline of a single file (functions, classes, exports with line numbers) before reading the full file.
-- Use \`code_query\` before filesystem search. Asking it for a symbol name or \`what calls X\` returns the definition, callers and callees in one call.
-- Use \`graph_neighbors\` for relationship lookups between symbols, files, and edges.
-- Call \`memory_write\` after an architectural decision or non-obvious constraint is confirmed.
-- Use explicit workspace scope for cross-workspace work.
+This project is indexed by OpenEZ (a search index plus a symbol and call graph).
+
+- For any question about where code lives, how it works or what calls what, call \`code_query\` before grep, find or reading whole files. A symbol name, \`path#symbol\` or \`what calls X\` returns the definition with numbered source, callers with call-site lines, and callees in one call.
+- Read only the line ranges it returns. Do not repeat its search with grep, and do not hand the same lookup to a search subagent (such as Explore).
+- Use \`code_outline\` for the functions, classes and exports of one file before reading it in full.
+- Before code work in a new session, call \`memory_recall\` with 1–3 keywords from the task. Call \`memory_write\` after a decision or non-obvious constraint is confirmed.
+- If the OpenEZ MCP tools are not loaded, run \`openez query "<question>"\` or \`openez callers <symbol>\` in the shell instead.
+- If a tool says the project is not indexed, or results are clearly unrelated, use your normal tools. Grep is still right for exact strings and regexes.
 ${END_MARKER}`;
 
 function readInstructionFile(instructionsPath: string): string {

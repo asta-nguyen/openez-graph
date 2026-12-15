@@ -325,25 +325,28 @@ export async function symbolCard(input: {
   reference: string;
   maxTokens: number;
   readLines: (relativePath: string) => string[] | null;
+  /** Most callers and callees to list (default 60). */
+  listLimit?: number;
 }): Promise<SymbolCard | null> {
+  const listLimit = Math.max(1, Math.min(200, input.listLimit ?? SYMBOL_LIST_LIMIT));
   const context = await codeContext({
     workspaceId: input.workspaceId,
     symbolOrPath: input.reference,
     hops: 1,
-    limit: SYMBOL_LIST_LIMIT * 2 + 1,
+    limit: listLimit * 2 + 1,
     maxTokens: 1_000_000,
   });
   const symbol = context.symbol;
   if (!symbol?.path) return null;
 
   const name = shortName(symbol.label);
-  const callers = context.callers.slice(0, SYMBOL_LIST_LIMIT).map((caller) => ({
+  const callers = context.callers.slice(0, listLimit).map((caller) => ({
     ...caller,
     callLine: caller.path
       ? findCallLine(input.readLines(caller.path), name, caller.startLine, caller.endLine)
       : undefined,
   }));
-  const callees = context.callees.slice(0, SYMBOL_LIST_LIMIT);
+  const callees = context.callees.slice(0, listLimit);
   const totalCallers = context.totalCallers ?? callers.length;
   const totalCallees = context.totalCallees ?? callees.length;
   const location = (entry: { path?: string; startLine?: number }, line?: number) =>

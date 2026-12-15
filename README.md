@@ -69,6 +69,8 @@ openez embed [path]         # create configured provider vectors
 openez reindex [path]       # rebuild the index (removes vectors; run embed after)
 openez watch [path]         # keep an index synchronized
 openez status [path]        # show workspace and graph counts
+openez query "<question>"   # code_query from the shell: snippets with line numbers, symbol card (--json)
+openez callers <symbol>     # callers of a symbol with call-site lines (--json, --limit)
 openez diff [ref]           # review git diff with affected AST symbols & callers (--staged, --json)
 openez list                 # list registered workspaces
 openez serve --mcp          # start the MCP server

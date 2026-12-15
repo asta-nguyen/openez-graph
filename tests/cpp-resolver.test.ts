@@ -35,14 +35,7 @@ function makeResolver(options: {
 
 describe("cpp quoted-include resolution", () => {
   const resolver = makeResolver({
-    files: [
-      "src/a.cpp",
-      "src/b.h",
-      "root.h",
-      "include/shared/util.h",
-      "dup/x.h",
-      "other/x.h",
-    ],
+    files: ["src/a.cpp", "src/b.h", "root.h", "include/shared/util.h", "dup/x.h", "other/x.h"],
   });
 
   test("importer directory wins, then workspace root, then unique suffix", () => {
