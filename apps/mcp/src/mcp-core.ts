@@ -37,6 +37,8 @@ import {
   waitForFts,
 } from "@openez-graph/indexer";
 
+import { SERVER_INSTRUCTIONS } from "./server-instructions";
+
 const MIN_RESPONSE_TOKENS = 32;
 
 const codeQuerySchema = z.object({
@@ -270,7 +272,24 @@ function createWorkspaceResolver(options?: { defaultPath?: string }) {
   };
 }
 
-type McpServerOptions = { defaultPath?: string; version?: string; build?: string };
+type McpServerOptions = {
+  defaultPath?: string;
+  version?: string;
+  build?: string;
+  /**
+   * List admin tools (currently remove_workspace) to clients. Defaults to the
+   * OPENEZ_MCP_ADMIN_TOOLS env var. Hidden admin tools also refuse calls, so an
+   * agent cannot reach them by name; the CLI (`openez remove`) is the normal path.
+   */
+  adminTools?: boolean;
+};
+
+/** Tools that change or delete workspace data and are hidden from agents by default. */
+export const ADMIN_TOOL_NAMES: ReadonlySet<string> = new Set(["remove_workspace"]);
+
+function adminToolsEnabledByEnv(): boolean {
+  return ["1", "true", "yes"].includes((process.env.OPENEZ_MCP_ADMIN_TOOLS ?? "").toLowerCase());
+}
 
 function jsonResponse(result: unknown, maxTokens?: number) {
   const value = maxTokens ? fitToTokenBudget(result, maxTokens) : result;
@@ -623,6 +642,7 @@ async function ensureGraphReadySafely(workspaceId: string, warnings?: string[]):
 
 export function createMcpServer(options?: McpServerOptions) {
   const resolver = createWorkspaceResolver(options);
+  const adminTools = options?.adminTools ?? adminToolsEnabledByEnv();
 
   const server = new Server(
     {
@@ -635,24 +655,16 @@ export function createMcpServer(options?: McpServerOptions) {
       capabilities: {
         tools: {},
       },
+      instructions: SERVER_INSTRUCTIONS,
     },
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: [
       {
-        name: "list_workspaces",
-        description: "List registered workspaces and their current status.",
-        inputSchema: {
-          type: "object",
-          properties: {},
-          required: [],
-        },
-      },
-      {
         name: "code_query",
         description:
-          "Retrieve ranked code and documentation context for a user query. Supports one or many workspaces. Questions shaped 'what calls X' / 'what does X call' put X's callers/callees first; for other relationship questions use code_context.",
+          "PRIMARY TOOL: call this first to find or understand code, before grep, find, or reading files. Ask in plain language or by symbol name (e.g. 'where are workspaces resolved', 'what calls removeWorkspace'). Returns ranked code and doc snippets with file paths and line numbers; read only those ranges. Questions shaped 'what calls X' / 'what does X call' put X's callers/callees first. Supports one or many workspaces.",
         inputSchema: {
           type: "object",
           properties: {
@@ -668,7 +680,10 @@ export function createMcpServer(options?: McpServerOptions) {
               description: "Filesystem paths to registered workspaces",
             },
             path: { type: "string", description: "Filesystem path to a registered workspace" },
-            query: { type: "string" },
+            query: {
+              type: "string",
+              description: "Plain-language question or symbol name, e.g. 'how is auth checked'",
+            },
             limit: { type: "number" },
             maxTokens: {
               type: "number",
@@ -683,7 +698,7 @@ export function createMcpServer(options?: McpServerOptions) {
       {
         name: "code_context",
         description:
-          "Fetch graph-adjacent context for a symbol or file path. Supports one or many workspaces.",
+          "Follow-up after code_query: callers, callees and related files of one symbol or file path, within N hops. Use when you need how a symbol is connected, not more search hits. Supports one or many workspaces.",
         inputSchema: {
           type: "object",
           properties: {
@@ -707,9 +722,25 @@ export function createMcpServer(options?: McpServerOptions) {
         },
       },
       {
+        name: "code_outline",
+        description:
+          "List the functions, classes and exported symbols of one file with line numbers (about 50 tokens instead of about 3,000 for the whole file). Use before reading a large file, then read only the ranges you need.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            workspaceId: { type: "string", description: "ID of a registered workspace" },
+            path: {
+              type: "string",
+              description: "Relative or absolute path to the file inside the workspace",
+            },
+          },
+          required: ["path"],
+        },
+      },
+      {
         name: "graph_neighbors",
         description:
-          "Inspect raw graph nodes and edges around a label or node id. Supports one or many workspaces.",
+          "Low-level: raw graph nodes and edges around a label or node id. Use only when code_query and code_context do not answer a relationship question. Supports one or many workspaces.",
         inputSchema: {
           type: "object",
           properties: {
@@ -732,61 +763,9 @@ export function createMcpServer(options?: McpServerOptions) {
         },
       },
       {
-        name: "memory_write",
-        description:
-          "Persist a technical decision or learned memory. Call after an architectural decision or non-obvious constraint is confirmed.",
-        inputSchema: {
-          type: "object",
-          properties: {
-            workspaceId: { type: "string" },
-            path: { type: "string" },
-            title: { type: "string" },
-            content: { type: "string" },
-            tags: { type: "array", items: { type: "string" } },
-            supersedesId: { type: "string" },
-          },
-          required: ["title", "content"],
-        },
-      },
-      {
-        name: "memory_recall",
-        description:
-          "Recall active technical decisions and learned memories. Before code work in a new session, query with 1–3 task keywords. Supports one or many workspaces.",
-        inputSchema: {
-          type: "object",
-          properties: {
-            workspaceIds: { type: "array", items: { type: "string" } },
-            workspaceId: { type: "string" },
-            paths: { type: "array", items: { type: "string" } },
-            path: { type: "string" },
-            query: { type: "string" },
-            limit: { type: "number" },
-            maxTokens: {
-              type: "number",
-              minimum: MIN_RESPONSE_TOKENS,
-              description: "Maximum tokens for the complete serialized tool response",
-            },
-          },
-          required: ["query"],
-        },
-      },
-      {
-        name: "index_workspace",
-        description: "Run indexing for a workspace.",
-        inputSchema: {
-          type: "object",
-          properties: {
-            workspaceId: { type: "string" },
-            path: { type: "string" },
-            mode: { type: "string", enum: ["incremental", "full"] },
-          },
-          required: [],
-        },
-      },
-      {
         name: "diff_context",
         description:
-          "Analyze git diff changes and retrieve affected AST symbols and their caller/callee dependencies for intelligent code reviews.",
+          "For reviewing changes: the symbols touched by the current git diff (working tree, staged, or a ref) and their callers and callees. Untracked files are not included.",
         inputSchema: {
           type: "object",
           properties: {
@@ -827,19 +806,66 @@ export function createMcpServer(options?: McpServerOptions) {
         },
       },
       {
-        name: "code_outline",
+        name: "memory_recall",
         description:
-          "Inspect the AST structure, functions, classes, and exported symbols of a file with line numbers (50 tokens vs 3,000 for reading the whole file).",
+          "Recall active technical decisions and learned memories. Before code work in a new session, query with 1–3 task keywords. Supports one or many workspaces.",
         inputSchema: {
           type: "object",
           properties: {
-            workspaceId: { type: "string", description: "ID of a registered workspace" },
-            path: {
-              type: "string",
-              description: "Relative or absolute path to the file inside the workspace",
+            workspaceIds: { type: "array", items: { type: "string" } },
+            workspaceId: { type: "string" },
+            paths: { type: "array", items: { type: "string" } },
+            path: { type: "string" },
+            query: { type: "string" },
+            limit: { type: "number" },
+            maxTokens: {
+              type: "number",
+              minimum: MIN_RESPONSE_TOKENS,
+              description: "Maximum tokens for the complete serialized tool response",
             },
           },
-          required: ["path"],
+          required: ["query"],
+        },
+      },
+      {
+        name: "memory_write",
+        description:
+          "Persist a technical decision or learned memory. Call after an architectural decision or non-obvious constraint is confirmed.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            workspaceId: { type: "string" },
+            path: { type: "string" },
+            title: { type: "string" },
+            content: { type: "string" },
+            tags: { type: "array", items: { type: "string" } },
+            supersedesId: { type: "string" },
+          },
+          required: ["title", "content"],
+        },
+      },
+      {
+        name: "list_workspaces",
+        description:
+          "List registered workspaces and their index status. Only needed to find a workspaceId or path when working across several projects; other tools default to the current project.",
+        inputSchema: {
+          type: "object",
+          properties: {},
+          required: [],
+        },
+      },
+      {
+        name: "index_workspace",
+        description:
+          "Maintenance: run indexing for one workspace. Rarely needed, because read tools index changed files on their own. Use 'full' only to rebuild a broken index.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            workspaceId: { type: "string" },
+            path: { type: "string" },
+            mode: { type: "string", enum: ["incremental", "full"] },
+          },
+          required: [],
         },
       },
       {
@@ -856,10 +882,16 @@ export function createMcpServer(options?: McpServerOptions) {
           required: ["confirm"],
         },
       },
-    ],
+    ].filter((tool) => adminTools || !ADMIN_TOOL_NAMES.has(tool.name)),
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest) => {
+    if (!adminTools && ADMIN_TOOL_NAMES.has(request.params.name)) {
+      return jsonResponse({
+        error: `${request.params.name} is an admin tool and is disabled on this MCP server.`,
+        hint: "Use the openez CLI instead (e.g. 'openez remove <path>'), or restart the MCP server with OPENEZ_MCP_ADMIN_TOOLS=1.",
+      });
+    }
     switch (request.params.name) {
       case "list_workspaces": {
         const registry = createRegistryRepository();
