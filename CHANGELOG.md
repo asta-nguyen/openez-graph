@@ -21,6 +21,7 @@ Run `openez setup <agent>` again after upgrading so the MCP entry moves to where
 - `openez setup claude` now also adds a UserPromptSubmit hook that puts one short OpenEZ line before each prompt in an indexed project (about 35 ms, nothing for slash commands or short replies), and allow rules in `~/.claude/settings.json` for the read-only OpenEZ tools and `openez query`/`openez callers`, so they run without a permission prompt. Tools that write or delete still ask. The MCP server marks `code_query` with `anthropic/alwaysLoad`, so Claude Code loads it upfront instead of behind tool search.
 - The OpenEZ block that setup writes to `AGENTS.md`/`CLAUDE.md`/`GEMINI.md` now says to call `code_query` before grep, not to repeat its search with grep or a search subagent, to use `openez query` when the MCP tools are not loaded, and to fall back to normal tools when a project is not indexed.
 - Code snippets in `code_query` are shown with line numbers (`42<TAB>code`) when the file on disk still matches the index, so agents can cite and edit lines without reading the file first.
+- `code_query` starts its answer with a warning line when a file it returns, or a caller it lists, changed or was deleted after the last index update (for example, edited in the seconds before the query), and lists those files in `staleFiles`. A file that was only touched is not reported.
 
 ### Fixed
 

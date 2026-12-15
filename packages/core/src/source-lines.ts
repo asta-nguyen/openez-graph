@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 
 /** Per-call cache of workspace files split into lines. A file that cannot be
@@ -58,4 +59,52 @@ export function numberChunk(
     if (!matches) return null;
   }
   return numberLines(chunkLines, startLine);
+}
+
+export interface IndexedFileState {
+  path: string;
+  sizeBytes: number;
+  mtimeMs: number;
+  contentHash: string;
+}
+
+/**
+ * Whether a file differs on disk from what was indexed: "deleted" when it is
+ * gone, "changed" when its content hash differs, null when it is current. The
+ * hash is only computed when size or mtime moved, so a touched but unchanged
+ * file is still current.
+ */
+export function fileChangedSinceIndex(
+  rootPath: string,
+  indexed: IndexedFileState,
+): "changed" | "deleted" | null {
+  const absolute = path.resolve(rootPath, indexed.path);
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(absolute);
+  } catch {
+    return "deleted";
+  }
+  if (!stat.isFile()) return "deleted";
+  if (stat.size === indexed.sizeBytes && stat.mtimeMs === indexed.mtimeMs) return null;
+  try {
+    const content = fs.readFileSync(absolute, "utf8");
+    return createHash("sha256").update(content).digest("hex") === indexed.contentHash
+      ? null
+      : "changed";
+  } catch {
+    return "deleted";
+  }
+}
+
+/** One line telling the reader which result files changed after indexing. */
+export function formatStaleWarning(
+  stale: Array<{ path: string; state: "changed" | "deleted" }>,
+): string {
+  const shown = stale
+    .slice(0, 10)
+    .map((file) => (file.state === "deleted" ? `${file.path} (deleted)` : file.path));
+  const more = stale.length > 10 ? ` and ${stale.length - 10} more` : "";
+  const noun = stale.length === 1 ? "file has" : "files have";
+  return `Warning: ${stale.length} ${noun} changed since indexing, so code and line numbers from ${stale.length === 1 ? "it" : "them"} may be out of date; read ${stale.length === 1 ? "it" : "them"} directly: ${shown.join(", ")}${more}.`;
 }

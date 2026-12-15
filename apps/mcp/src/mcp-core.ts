@@ -938,6 +938,9 @@ export function createMcpServer(options?: McpServerOptions) {
           )
           .sort((left, right) => right.score - left.score);
 
+        const staleFiles = results.flatMap(({ workspace, result }) =>
+          (result.staleFiles ?? []).map((file) => ({ ...file, workspaceId: workspace.id })),
+        );
         const answerContext =
           results.length === 1
             ? results[0].result.answerContext
@@ -953,6 +956,7 @@ export function createMcpServer(options?: McpServerOptions) {
             answerContext,
             sources: mergedSources,
             warnings: graphWarnings.length > 0 ? graphWarnings : undefined,
+            staleFiles: staleFiles.length > 0 ? staleFiles : undefined,
             workspaces: results.map(({ workspace }) => ({
               workspaceId: workspace.id,
               workspaceName: workspace.name,
