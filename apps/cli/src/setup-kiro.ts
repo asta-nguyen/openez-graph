@@ -5,7 +5,7 @@ import { resolveCliInvocation } from "./resolve-cli";
 import { MCP_SERVER_LABEL, resolveProjectDir, upsertJsonMcpServer } from "./setup-config";
 import { installAgentInstructions } from "./setup-instructions";
 
-/** The Kiro IDE and Kiro CLI both read user-level MCP servers from `~/.kiro/settings/mcp.json`. */
+/** Kiro CLI (`kiro-cli`) reads user-level MCP servers from `~/.kiro/settings/mcp.json`; the Kiro IDE shares it. */
 export function getKiroMcpConfigPath(homeDir = os.homedir()): string {
   return path.join(homeDir, ".kiro", "settings", "mcp.json");
 }
@@ -28,6 +28,6 @@ export async function setupKiro(rootPath: string): Promise<void> {
   console.log(`  Config:  ${configPath}`);
   console.log(`  Rules:   ${instructionsPath}`);
   console.log("");
-  console.log("Restart Kiro or open a new session for the changes to take effect.");
+  console.log("Restart kiro-cli or open a new session for the changes to take effect.");
   console.log("Check with: kiro-cli mcp list");
 }

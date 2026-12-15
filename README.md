@@ -19,7 +19,7 @@ npm install -g @openez-graph/cli
 openez setup codex .
 ```
 
-Replace `codex` with `claude`, `opencode`, `windsurf`, `devin`, `gemini` (Gemini CLI), `antigravity`, `cursor`, `kiro`, or `copilot` (GitHub Copilot CLI and VS Code). Restart the agent after setup.
+Replace `codex` with `claude`, `opencode`, `windsurf`, `devin`, `gemini` (Gemini CLI), `antigravity` (Antigravity CLI, `agy`), `cursor` (Grok Build CLI, `grok`, formerly Cursor), `kiro` (Kiro CLI), or `copilot` (GitHub Copilot CLI). Restart the agent after setup.
 
 Without a global install:
 
