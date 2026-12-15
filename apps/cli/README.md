@@ -115,9 +115,9 @@ Valid config keys: `embedding.provider`, `embedding.openai_api_key`, `embedding.
 
 | Tool              | Description                                                                                         |
 | ----------------- | --------------------------------------------------------------------------------------------------- |
-| `list_workspaces` | List all registered workspaces                                                                      |
+| `code_query`      | Primary tool: hybrid FTS/vector search + exact symbol-name matching + graph expansion               |
 | `code_outline`    | Inspect file AST structure, functions, classes, and exported symbols with line numbers (~50 tokens) |
-| `code_query`      | Hybrid FTS/vector search + exact symbol-name matching + graph expansion over indexed code and docs  |
+| `list_workspaces` | List all registered workspaces                                                                      |
 | `code_context`    | Get budgeted symbol context with callers, callees, and related files (limit: 50/workspace, max 200) |
 | `diff_context`    | Analyze git diff changes and retrieve affected AST symbols & caller/callee dependencies             |
 | `graph_neighbors` | Traverse graph edges from a node or label                                                           |
@@ -126,6 +126,8 @@ Valid config keys: `embedding.provider`, `embedding.openai_api_key`, `embedding.
 | `index_workspace` | Trigger indexing for a workspace                                                                    |
 
 `memory_query` is accepted as a deprecated compatibility alias for `code_query`, but is not advertised to new clients.
+
+The server sends MCP server instructions telling agents to call `code_query` first and to fall back to their normal tools when a project is not indexed. `remove_workspace` is hidden from agents and refused unless the server runs with `OPENEZ_MCP_ADMIN_TOOLS=1`; use `openez remove` instead.
 
 ## How it works
 

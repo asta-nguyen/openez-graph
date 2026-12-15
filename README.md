@@ -46,8 +46,8 @@ Coding agents repeatedly spend context reading the same files. OpenEZ creates a 
 
 | Tool              | Purpose                                                                                        |
 | ----------------- | ---------------------------------------------------------------------------------------------- |
+| `code_query`      | Primary tool: ranked code and documentation context; agents are told to call it first          |
 | `code_outline`    | Inspect file AST structure, functions, classes, and symbols with line numbers (~50 tokens)     |
-| `code_query`      | Retrieve ranked code and documentation context                                                 |
 | `code_context`    | Get graph-adjacent context for a symbol or file (limit: 50/workspace, max 200, token-budgeted) |
 | `diff_context`    | Analyze git diff changes and retrieve affected AST symbols & caller/callee dependencies        |
 | `graph_neighbors` | Inspect nearby graph nodes and edges                                                           |
@@ -57,6 +57,8 @@ Coding agents repeatedly spend context reading the same files. OpenEZ creates a 
 | `index_workspace` | Run an incremental or full index                                                               |
 
 Read tools support one or many workspaces. Write and index operations remain scoped to one workspace.
+
+The server also sends MCP server instructions that tell agents to call `code_query` before grep or whole-file reads, what the other tools are for, and to fall back to their normal tools when a project is not indexed. The destructive `remove_workspace` tool is hidden from agents unless the server runs with `OPENEZ_MCP_ADMIN_TOOLS=1`; use `openez remove` instead.
 
 ## CLI
 

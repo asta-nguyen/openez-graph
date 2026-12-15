@@ -7,7 +7,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 
-import { autoIndexAndSync, createMcpServer } from "../apps/mcp/src/mcp-core";
+import { ADMIN_TOOL_NAMES, autoIndexAndSync, createMcpServer } from "../apps/mcp/src/mcp-core";
+import { SERVER_INSTRUCTIONS } from "../apps/mcp/src/server-instructions";
 import { countTokens } from "../packages/core/src/tokenizer";
 import {
   closeAllWorkspaceDbs,
@@ -59,8 +60,8 @@ async function createIndexedWorkspace(id: string, rootPath: string) {
   return workspace;
 }
 
-async function connectClient(defaultPath: string) {
-  const server = createMcpServer({ defaultPath, version: "test", build: "test" });
+async function connectClient(defaultPath: string, options?: { adminTools?: boolean }) {
+  const server = createMcpServer({ defaultPath, version: "test", build: "test", ...options });
   const client = new Client({ name: "test-client", version: "1.0.0" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
@@ -747,7 +748,7 @@ describe("remove_workspace", () => {
   it("refuses when confirm is not true", async () => {
     const rootPath = path.join(tempRoot, "victim");
     await createIndexedWorkspace("victim", rootPath);
-    const { client } = await connectClient(tempRoot);
+    const { client } = await connectClient(tempRoot, { adminTools: true });
 
     const result = await client.callTool({
       name: "remove_workspace",
@@ -762,7 +763,7 @@ describe("remove_workspace", () => {
   it("removes registry entry and .openez dir when confirm is true", async () => {
     const rootPath = path.join(tempRoot, "victim2");
     await createIndexedWorkspace("victim2", rootPath);
-    const { client } = await connectClient(tempRoot);
+    const { client } = await connectClient(tempRoot, { adminTools: true });
 
     const result = await client.callTool({
       name: "remove_workspace",
@@ -779,7 +780,7 @@ describe("remove_workspace", () => {
   });
 
   it("errors without an explicit workspaceId or path", async () => {
-    const { client } = await connectClient(tempRoot);
+    const { client } = await connectClient(tempRoot, { adminTools: true });
 
     const result = await client.callTool({
       name: "remove_workspace",
@@ -787,5 +788,85 @@ describe("remove_workspace", () => {
     });
 
     expect(toolJson(result).error).toBeTruthy();
+  });
+});
+
+describe("MCP server instructions and tool list", () => {
+  afterEach(() => {
+    delete process.env.OPENEZ_MCP_ADMIN_TOOLS;
+  });
+
+  it("sends server instructions that point agents to code_query first", async () => {
+    const { client, server } = await connectClient(tempRoot);
+    try {
+      const instructions = client.getInstructions();
+      expect(instructions).toBe(SERVER_INSTRUCTIONS);
+      expect(instructions).toContain("Call code_query first");
+      expect(instructions).toMatch(/fallback/i);
+      // Clients may truncate long instructions; keep the text compact.
+      expect(instructions!.length).toBeLessThan(2500);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("names only tools that the server lists, and every listed tool", async () => {
+    const { client, server } = await connectClient(tempRoot);
+    try {
+      const names = (await client.listTools()).tools.map((tool) => tool.name);
+      const mentioned = new Set(SERVER_INSTRUCTIONS.match(/\b[a-z]+_[a-z_]+\b/g) ?? []);
+      for (const name of mentioned) expect(names).toContain(name);
+      for (const name of names) expect(mentioned.has(name)).toBe(true);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("lists code_query first as the primary tool", async () => {
+    const { client, server } = await connectClient(tempRoot);
+    try {
+      const tools = (await client.listTools()).tools;
+      expect(tools[0]?.name).toBe("code_query");
+      expect(tools[0]?.description).toStartWith("PRIMARY TOOL");
+      for (const tool of tools) expect(tool.description?.length ?? 0).toBeGreaterThan(40);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("hides admin tools by default and refuses calls to them", async () => {
+    const rootPath = path.join(tempRoot, "kept");
+    await createIndexedWorkspace("kept", rootPath);
+    const { client, server } = await connectClient(tempRoot);
+    try {
+      const names = (await client.listTools()).tools.map((tool) => tool.name);
+      for (const admin of ADMIN_TOOL_NAMES) expect(names).not.toContain(admin);
+
+      const result = await client.callTool({
+        name: "remove_workspace",
+        arguments: { workspaceId: "kept", confirm: true },
+      });
+      expect(String(toolJson(result).error)).toMatch(/disabled/);
+      expect(await createRegistryRepository().getWorkspace("kept")).not.toBeNull();
+      expect(fs.existsSync(path.join(rootPath, ".openez"))).toBe(true);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("lists admin tools when OPENEZ_MCP_ADMIN_TOOLS is set", async () => {
+    process.env.OPENEZ_MCP_ADMIN_TOOLS = "1";
+    const { client, server } = await connectClient(tempRoot);
+    try {
+      const names = (await client.listTools()).tools.map((tool) => tool.name);
+      expect(names).toContain("remove_workspace");
+    } finally {
+      await client.close();
+      await server.close();
+    }
   });
 });
