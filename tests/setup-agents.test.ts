@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 
 import { resolveCliInvocation } from "../apps/cli/src/resolve-cli";
+import { upsertCodexMcpServerText } from "../apps/cli/src/setup-codex";
 import { getCopilotHome } from "../apps/cli/src/setup-copilot";
 import { getDevinConfigDir } from "../apps/cli/src/setup-devin";
 import { addOpenCodeServer } from "../apps/cli/src/setup-opencode";
@@ -162,6 +163,21 @@ describe("openez setup claude", () => {
     expect(result.stderr).toContain("Could not parse");
     expect(fs.readFileSync(claudeJson(), "utf-8")).toBe("{ not json");
   });
+
+  it("changes nothing when a later file it edits cannot be parsed", async () => {
+    writeJson(claudeJson(), { numStartups: 3 });
+    const before = fs.readFileSync(claudeJson(), "utf-8");
+    fs.mkdirSync(path.dirname(legacySettings()), { recursive: true });
+    fs.writeFileSync(legacySettings(), "{ broken");
+
+    const result = await runSetup("claude");
+
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain(legacySettings());
+    expect(fs.readFileSync(claudeJson(), "utf-8")).toBe(before);
+    expect(fs.existsSync(path.join(project, "CLAUDE.md"))).toBe(false);
+    expect(fs.existsSync(path.join(project, ".claude"))).toBe(false);
+  });
 });
 
 describe("openez setup codex", () => {
@@ -204,6 +220,75 @@ describe("openez setup codex", () => {
 
     expect(result.exitCode).not.toBe(0);
     expect(fs.readFileSync(configPath, "utf-8")).toBe("model = \n");
+  });
+
+  it("keeps the comments in config.toml and replaces its own table on a rerun", async () => {
+    const configPath = path.join(home, ".codex", "config.toml");
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    fs.writeFileSync(
+      configPath,
+      [
+        "# my model",
+        'model = "gpt-5"',
+        "",
+        "[mcp_servers.openez]",
+        'command = "old"',
+        "",
+        "[mcp_servers.openez.env]",
+        'OLD = "1"',
+        "",
+        "# the other server",
+        "[mcp_servers.other]",
+        'command = "other-mcp" # inline note',
+        "",
+      ].join("\n"),
+    );
+
+    await expectSetupOk("codex");
+    const first = fs.readFileSync(configPath, "utf-8");
+    await expectSetupOk("codex");
+
+    const text = fs.readFileSync(configPath, "utf-8");
+    expect(text).toBe(first);
+    expect(text).toContain("# my model");
+    expect(text).toContain("# the other server\n[mcp_servers.other]");
+    expect(text).toContain("# inline note");
+    expect(text).not.toContain('"old"');
+    const config = Bun.TOML.parse(text) as any;
+    expect(config.model).toBe("gpt-5");
+    expect(config.mcp_servers.other.command).toBe("other-mcp");
+    expect(config.mcp_servers.openez.env).toBeUndefined();
+    expectServeArgs(config.mcp_servers.openez.args);
+  });
+
+  it("changes nothing when hooks.json cannot be parsed", async () => {
+    const codexHome = path.join(home, ".codex");
+    const configPath = path.join(codexHome, "config.toml");
+    fs.mkdirSync(codexHome, { recursive: true });
+    fs.writeFileSync(configPath, 'model = "gpt-5"\n');
+    fs.writeFileSync(path.join(codexHome, "hooks.json"), "{ broken");
+
+    const result = await runSetup("codex");
+
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain("hooks.json");
+    expect(fs.readFileSync(configPath, "utf-8")).toBe('model = "gpt-5"\n');
+    expect(fs.existsSync(path.join(project, "AGENTS.md"))).toBe(false);
+  });
+
+  it("gives up on in-place edits it cannot verify", () => {
+    const entry = { command: "bun", args: ["serve", "--mcp"], startup_timeout_sec: 120 };
+    // An inline table cannot take a [mcp_servers.openez] table after it.
+    expect(
+      upsertCodexMcpServerText('mcp_servers = { other = { command = "x" } }\n', "openez", entry),
+    ).toBeUndefined();
+    // Dotted keys for our own server would survive the cut and clash with the new table.
+    expect(
+      upsertCodexMcpServerText('[mcp_servers]\nopenez.command = "old"\n', "openez", entry),
+    ).toBeUndefined();
+    expect(upsertCodexMcpServerText("", "openez", entry)).toBe(
+      '[mcp_servers.openez]\ncommand = "bun"\nargs = [ "serve", "--mcp" ]\nstartup_timeout_sec = 120\n',
+    );
   });
 });
 
@@ -251,17 +336,18 @@ describe("openez setup opencode", () => {
     expectServeArgs(saved.mcp.openez.command);
   });
 
-  it("refuses to rewrite an opencode.jsonc that has comments", async () => {
+  it("keeps the comments in an opencode.jsonc", async () => {
     const jsonc = path.join(configDir(), "opencode.jsonc");
     fs.mkdirSync(configDir(), { recursive: true });
-    const original = '{\n  // my theme\n  "theme": "light"\n}\n';
-    fs.writeFileSync(jsonc, original);
+    fs.writeFileSync(jsonc, '{\n  // my theme\n  "theme": "light",\n}\n');
 
-    const result = await runSetup("opencode");
+    await expectSetupOk("opencode");
 
-    expect(result.exitCode).not.toBe(0);
-    expect(result.stderr).toContain("comments are not supported");
-    expect(fs.readFileSync(jsonc, "utf-8")).toBe(original);
+    const text = fs.readFileSync(jsonc, "utf-8");
+    expect(text).toContain("// my theme");
+    const saved = Bun.JSONC.parse(text) as any;
+    expect(saved.theme).toBe("light");
+    expectServeArgs(saved.mcp.openez.command);
   });
 
   it("replaces a non-object mcp value instead of crashing", () => {
@@ -347,6 +433,23 @@ describe("openez setup gemini", () => {
     expect(Object.keys(saved.mcpServers).sort()).toEqual(["openez", "other"]);
     expect(saved.hooks.SessionStart).toHaveLength(2);
     expect(saved.hooks.SessionStart[0].hooks[0].command).toBe("echo mine");
+  });
+
+  it("keeps the comments in settings.json, which Gemini CLI allows", async () => {
+    fs.mkdirSync(path.dirname(settingsPath()), { recursive: true });
+    fs.writeFileSync(
+      settingsPath(),
+      '{\n  // sign-in\n  "security": { "auth": { "selectedType": "oauth-personal" } }\n}\n',
+    );
+
+    await expectSetupOk("gemini");
+
+    const text = fs.readFileSync(settingsPath(), "utf-8");
+    expect(text).toContain("// sign-in");
+    const saved = Bun.JSONC.parse(text) as any;
+    expect(saved.security.auth.selectedType).toBe("oauth-personal");
+    expectServeArgs(saved.mcpServers.openez.args);
+    expect(saved.hooks.SessionStart).toHaveLength(1);
   });
 
   it("refuses to touch a settings.json it cannot parse", async () => {
@@ -439,6 +542,30 @@ describe("openez setup copilot", () => {
       path.resolve("/opt/copilot"),
     );
   });
+});
+
+describe("setup with an MCP config it cannot parse", () => {
+  const configs = {
+    antigravity: [".gemini", "config", "mcp_config.json"],
+    cursor: [".cursor", "mcp.json"],
+    kiro: [".kiro", "settings", "mcp.json"],
+    copilot: [".copilot", "mcp-config.json"],
+  } as const;
+
+  for (const [agent, parts] of Object.entries(configs)) {
+    it(`leaves ${parts.join("/")} and the project alone for ${agent}`, async () => {
+      const configPath = path.join(home, ...parts);
+      fs.mkdirSync(path.dirname(configPath), { recursive: true });
+      fs.writeFileSync(configPath, "{ broken");
+
+      const result = await runSetup(agent as keyof typeof setups);
+
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr).toContain("Could not parse");
+      expect(fs.readFileSync(configPath, "utf-8")).toBe("{ broken");
+      expect(fs.existsSync(path.join(project, "AGENTS.md"))).toBe(false);
+    });
+  }
 });
 
 describe("configured MCP server command", () => {

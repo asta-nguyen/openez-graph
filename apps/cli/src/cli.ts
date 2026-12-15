@@ -776,6 +776,11 @@ setup
   });
 
 program.parseAsync(process.argv).catch((error) => {
-  console.error(error);
+  // A config file setup refused to touch is the user's to fix; a stack trace would only hide that.
+  if (error instanceof Error && error.name === "ConfigFileError") {
+    console.error(`Error: ${error.message}`);
+  } else {
+    console.error(error);
+  }
   process.exit(1);
 });
