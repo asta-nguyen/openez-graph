@@ -16,6 +16,9 @@ export interface ParsedSymbol {
   endLine?: number;
   decorators?: string[];
   receiver?: string;
+  /** Classes and interfaces: the names after `extends` / `implements`, as
+   *  written (`Base`, `ns.Base`). Resolved to graph edges at build time. */
+  heritage?: Array<{ kind: "extends" | "implements"; target: string }>;
 }
 
 /**

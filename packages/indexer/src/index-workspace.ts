@@ -32,6 +32,7 @@ import { createCSharpResolver, type CSharpResolver } from "./csharp-resolver";
 import {
   createPythonModuleResolver,
   createPythonResolver,
+  attachPythonBases,
   extractPythonBindings,
   markPythonCallShadowing,
   type PythonModuleResolver,
@@ -60,9 +61,10 @@ const RESOLVABLE_SOURCE_EXTENSIONS = [
 // Parser version tags stored alongside cached parse results in
 // `parsed_documents`. Bump these when parser logic changes so stale cache
 // entries are invalidated on the next index/graph build.
-const PARSER_VERSION_OXC = "oxc-v6";
-const PARSER_VERSION_NATIVE = "native-v9";
-const PARSER_VERSION_FALLBACK = "fallback-v9";
+const PARSER_VERSION_OXC = "oxc-v7";
+const PARSER_VERSION_NATIVE = "native-v10";
+const PARSER_VERSION_FALLBACK = "fallback-v10";
+const GRAPH_PARSER_VERSIONS = `${PARSER_VERSION_OXC}|${PARSER_VERSION_NATIVE}|${PARSER_VERSION_FALLBACK}`;
 
 /** C++ headers reject the full native parse on any syntax error. */
 function nativeBatchLanguage(language: string, relativePath: string): string {
@@ -316,7 +318,7 @@ async function resetChangedFileArtifacts(
   const symbolNodes = await repo.getSymbolNodesByFilePath(relativePath);
   const existingSymbolNodes = new Map<string, string>();
   for (const sym of symbolNodes) {
-    repo.deleteOutgoingEdges(sym.id, ["represented_by", "calls"]);
+    repo.deleteOutgoingEdges(sym.id, ["represented_by", "calls", "extends", "implements"]);
     existingSymbolNodes.set(sym.label, sym.id);
   }
 
@@ -537,7 +539,10 @@ async function parseInline(
           lang === "go" || isPython || isRuby || isRust || lang === "csharp" || isCpp || isJava
             ? nr.callExpressions
             : nr.callExpressions.slice(0, 20);
-        if (isPython) markPythonCallShadowing(task.content, symbols, callExpressions);
+        if (isPython) {
+          markPythonCallShadowing(task.content, symbols, callExpressions);
+          attachPythonBases(task.content, symbols);
+        }
         if (isRust) markRustCallShadowing(task.content, symbols, callExpressions);
         results.set(task.id, {
           kind: "code",
@@ -714,6 +719,13 @@ export async function indexWorkspace(input: {
       await assertIndexingLease();
       repo.resetIndexArtifacts();
       await invalidateGraph();
+    }
+
+    // A parser upgrade changes what the graph holds (new edge kinds, better
+    // call extraction) even when no file changed: rebuild it once.
+    if (repo.getMeta("graph_parser_versions") !== GRAPH_PARSER_VERSIONS) {
+      await invalidateGraph();
+      repo.setMeta("graph_parser_versions", GRAPH_PARSER_VERSIONS);
     }
 
     const runId = await repo.createIndexRun({ mode: runMode });
@@ -1231,6 +1243,7 @@ export async function buildGraphGeneration(
       startLine?: number;
       endLine?: number;
       receiver?: string;
+      heritage?: Array<{ kind: "extends" | "implements"; target: string }>;
     }>;
     importPaths: string[];
     calledIdentifiers: string[];
@@ -1395,8 +1408,10 @@ export async function buildGraphGeneration(
             lang === "go" || isPython || isRuby || isRust || lang === "csharp" || isCpp || isJava
               ? nr.callExpressions
               : nr.callExpressions.slice(0, 20);
-          if (isPython)
+          if (isPython) {
             markPythonCallShadowing(batchItems[i].content, definedSymbols, callExpressions);
+            attachPythonBases(batchItems[i].content, definedSymbols);
+          }
           if (isRust) markRustCallShadowing(batchItems[i].content, definedSymbols, callExpressions);
           const importBindings = isPython
             ? extractPythonBindings(batchItems[i].content, definedSymbols)
@@ -2242,6 +2257,58 @@ export async function buildGraphGeneration(
       type: "calls",
       metadata: _callMeta,
     });
+  }
+
+  // Inheritance edges (JS/TS, Python): class -> base class (`extends`), class ->
+  // interface (`implements`), interface -> base interface (`extends`).
+  // Targets resolve like call targets, except that `import type` bindings
+  // count, since heritage clauses often name types only.
+  const resolveHeritageTarget = (filePath: string, target: string): string | null => {
+    const separator = target.indexOf(".");
+    if (separator < 0) {
+      const local = symbolNodeIdsByFileAndName.get(`${filePath}\0${target}`);
+      if (local) return local;
+      const binding = findImportBinding(filePath, target, undefined);
+      if (!binding || binding.imported === "*") return null;
+      const moduleFile = resolveModuleSpecifier(filePath, binding.module);
+      const resolved = moduleFile ? resolveUniqueModuleExport(moduleFile, binding.imported) : null;
+      return resolved
+        ? (symbolNodeIdsByFileAndName.get(`${resolved.filePath}\0${resolved.symbolName}`) ?? null)
+        : null;
+    }
+    const receiver = target.slice(0, separator);
+    const member = target.slice(separator + 1);
+    if (member.includes(".")) return null;
+    const binding = findImportBinding(filePath, receiver, undefined);
+    if (!binding || binding.imported !== "*") return null;
+    const moduleFile = resolveModuleSpecifier(filePath, binding.module);
+    const resolved = moduleFile ? resolveUniqueModuleExport(moduleFile, member) : null;
+    return resolved
+      ? (symbolNodeIdsByFileAndName.get(`${resolved.filePath}\0${resolved.symbolName}`) ?? null)
+      : null;
+  };
+  // Python bases resolve like a call to the base name from module scope.
+  const resolvePythonBase = (filePath: string, target: string): string | null => {
+    const resolved = pythonResolver?.resolveCall({ callerName: "", calleeName: target, filePath });
+    return resolved
+      ? (symbolNodeIdsByFileAndName.get(`${resolved.filePath}\0${resolved.symbolName}`) ?? null)
+      : null;
+  };
+  for (const [filePath, parsed] of parsedFiles) {
+    const isPython = parsed.language === "python";
+    if (!isPython && !OXC_GRAPH_LANGUAGES.has(parsed.language ?? "")) continue;
+    for (const symbol of parsed.definedSymbols) {
+      if (!symbol.heritage?.length) continue;
+      const fromNodeId = symbolNodeIdsByFileAndName.get(`${filePath}\0${symbol.name}`);
+      if (!fromNodeId) continue;
+      for (const { kind, target } of symbol.heritage) {
+        const toNodeId = isPython
+          ? resolvePythonBase(filePath, target)
+          : resolveHeritageTarget(filePath, target);
+        if (toNodeId && toNodeId !== fromNodeId)
+          allEdges.push({ fromNodeId, toNodeId, type: kind });
+      }
+    }
   }
 
   const uniqueEdges = [

@@ -70,6 +70,42 @@ function initializerFunction(init: OxcNode | undefined): OxcNode | null {
   return null;
 }
 
+/** `Base` or `ns.Base` from an Identifier / MemberExpression; null otherwise
+ *  (a call such as a mixin `extends mix(A)`, or a computed member). */
+function dottedName(node: OxcNode | undefined | null): string | null {
+  if (!node) return null;
+  if (node.type === "Identifier") return typeof node.name === "string" ? node.name : null;
+  if (node.type === "MemberExpression" && !node.computed) {
+    const object = dottedName(node.object as OxcNode);
+    const property = (node.property as OxcNode | undefined)?.name;
+    return object && typeof property === "string" ? `${object}.${property}` : null;
+  }
+  if (node.type === "TSQualifiedName") {
+    const left = dottedName(node.left as OxcNode);
+    const right = (node.right as OxcNode | undefined)?.name;
+    return left && typeof right === "string" ? `${left}.${right}` : null;
+  }
+  return null;
+}
+
+/** What a class extends and implements, or what an interface extends. */
+function extractHeritage(node: OxcNode): Array<{ kind: "extends" | "implements"; target: string }> {
+  const heritage: Array<{ kind: "extends" | "implements"; target: string }> = [];
+  const add = (kind: "extends" | "implements", expression: OxcNode | undefined | null) => {
+    const target = dottedName(expression);
+    if (target) heritage.push({ kind, target });
+  };
+  if (node.type === "ClassDeclaration" || node.type === "ClassExpression") {
+    add("extends", node.superClass as OxcNode | null);
+    for (const entry of (node.implements ?? []) as OxcNode[])
+      add("implements", entry.expression as OxcNode);
+  } else if (node.type === "TSInterfaceDeclaration") {
+    for (const entry of (node.extends ?? []) as OxcNode[])
+      add("extends", entry.expression as OxcNode);
+  }
+  return heritage;
+}
+
 function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
   const results: SymbolAst[] = [];
 
@@ -109,6 +145,7 @@ function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
               : "variable";
           const startLine = source.slice(0, decl.start).split("\n").length;
           const endLine = source.slice(0, decl.end).split("\n").length;
+          const heritage = isClass ? extractHeritage(decl) : [];
           results.push({
             symbol: {
               name: "default",
@@ -117,6 +154,7 @@ function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
               exported: true,
               startLine,
               endLine,
+              ...(heritage.length > 0 ? { heritage } : {}),
             },
             node: decl,
             defaultExport: true,
@@ -196,6 +234,7 @@ function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
 
     const startLine = source.slice(0, node.start).split("\n").length;
     const endLine = source.slice(0, node.end).split("\n").length;
+    const heritage = extractHeritage(node);
     results.push({
       symbol: {
         name,
@@ -204,6 +243,7 @@ function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
         exported,
         startLine,
         endLine,
+        ...(heritage.length > 0 ? { heritage } : {}),
       },
       node,
     });
@@ -785,6 +825,28 @@ function extractCalls(
             calleeName: name,
             start: current.start,
             ...(inScope(rootName) ? { shadowedLocal: true } : {}),
+          });
+          calledIdentifiers.add(name);
+        }
+      }
+
+      // `new Foo()` / `new ns.Foo()` calls Foo's constructor: link it like a
+      // call so a class lists where it is constructed.
+      if (current.type === "NewExpression") {
+        const callee = current.callee as OxcNode | undefined;
+        const name =
+          callee?.type === "Identifier" ||
+          (callee?.type === "MemberExpression" &&
+            !callee.computed &&
+            (callee.object as OxcNode | undefined)?.type === "Identifier")
+            ? calleeName(callee)
+            : null;
+        if (name) {
+          callExpressions.push({
+            callerName: symbol.name,
+            calleeName: name,
+            start: current.start,
+            ...(inScope(name.split(".")[0]) ? { shadowedLocal: true } : {}),
           });
           calledIdentifiers.add(name);
         }
