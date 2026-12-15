@@ -51,6 +51,11 @@ export interface CodeContextResult {
   files: Array<{ path: string }>;
   callers: CodeSymbolContext[];
   callees: CodeSymbolContext[];
+  /** Uncapped number of callers / callees of `symbol` in the graph. */
+  totalCallers?: number;
+  totalCallees?: number;
+  /** Other symbols with the same name; ask again with `path#symbol`. */
+  otherDefinitions?: Array<{ path?: string; startLine?: number }>;
   relatedChunks: Array<{
     path: string;
     startLine?: number;

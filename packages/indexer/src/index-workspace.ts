@@ -1420,6 +1420,7 @@ export async function buildGraphGeneration(
   const tsResolver = createTypeScriptModuleResolver({
     workspaceRoot: rootPath,
     workspaceRelativeFor: resolver.workspaceRelativeFor,
+    knownFiles: knownFiles.map((file) => file.relativePath),
   });
 
   // Go module/package resolution is reconstructed from go.mod and source at
@@ -1995,6 +1996,19 @@ export async function buildGraphGeneration(
     );
   };
 
+  const oxcClassNames = new Map<string, Set<string>>();
+  function oxcClassNamesFor(filePath: string): Set<string> {
+    let names = oxcClassNames.get(filePath);
+    if (!names) {
+      names = new Set(
+        (parsedFiles.get(filePath)?.definedSymbols ?? [])
+          .filter((symbol) => symbol.symbolType === "class")
+          .map((symbol) => symbol.name),
+      );
+      oxcClassNames.set(filePath, names);
+    }
+    return names;
+  }
   const _callMeta = `{"heuristic":true,"confidence":"low"}`;
   for (const call of pendingCallEdges) {
     const callerNodeId = symbolNodeIdsByFileAndName.get(`${call.filePath}\0${call.callerName}`);
@@ -2007,10 +2021,17 @@ export async function buildGraphGeneration(
     //    global symbol is never substituted for a missing import target
     //    Other languages: try global symbol map (cross-file resolution)
     const lexicalNames: string[] = [];
+    const callerClasses = OXC_GRAPH_LANGUAGES.has(parsedFiles.get(call.filePath)?.language ?? "")
+      ? oxcClassNamesFor(call.filePath)
+      : undefined;
     if (!call.calleeName.includes(".")) {
       let scope = call.callerName;
       for (;;) {
-        lexicalNames.push(`${scope}.${call.calleeName}`);
+        // A bare identifier in JS/TS never names a class member (that needs
+        // `this.`), so class scopes contribute no lexical candidate. Without
+        // this, `mutateElement()` inside `Scene.mutateElement` resolved to
+        // the method itself and the real import target was lost.
+        if (!callerClasses?.has(scope)) lexicalNames.push(`${scope}.${call.calleeName}`);
         const separator = scope.lastIndexOf(".");
         if (separator < 0) break;
         scope = scope.slice(0, separator);

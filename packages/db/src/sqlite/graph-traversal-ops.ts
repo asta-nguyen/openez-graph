@@ -3,70 +3,209 @@ import { safeParseJson } from "./utils";
 import { type GraphStmts } from "./graph-ops-shared";
 
 /** Graph traversal only. Graph lifecycle and construction live in the indexer. */
-export function createGraphTraversalOps(native: NativeDatabase, _stmts: GraphStmts) {
-  return {
-    async graphNeighbors(labelOrId: string, depth: number, limit = 50) {
-      const seedNodes = native
-        .prepare("SELECT * FROM graph_nodes WHERE id = ? OR label = ? ORDER BY id = ? DESC LIMIT 1")
-        .all(labelOrId, labelOrId, labelOrId) as Array<Record<string, unknown>>;
+/** Split `path#label` or `path:label` (path must end in a file extension)
+ *  into its parts; other references come back without a path. */
+export function splitGraphReference(reference: string): { path?: string; label: string } {
+  const hash = reference.lastIndexOf("#");
+  if (hash > 0 && hash < reference.length - 1) {
+    return { path: reference.slice(0, hash), label: reference.slice(hash + 1) };
+  }
+  const match = /^([^:]+\.[A-Za-z0-9]+):([^:].*)$/.exec(reference);
+  if (match) return { path: match[1], label: match[2]! };
+  return { label: reference };
+}
 
+export function createGraphTraversalOps(native: NativeDatabase, _stmts: GraphStmts) {
+  function parseNode(node: Record<string, unknown>): Record<string, unknown> {
+    return { ...node, metadata: safeParseJson(String(node.metadata ?? ""), {}) };
+  }
+
+  function loadNodes(ids: string[]): Array<Record<string, unknown>> {
+    const nodes: Array<Record<string, unknown>> = [];
+    for (let index = 0; index < ids.length; index += 500) {
+      const batch = ids.slice(index, index + 500);
+      nodes.push(
+        ...(native
+          .prepare(`SELECT * FROM graph_nodes WHERE id IN (${batch.map(() => "?").join(",")})`)
+          .all(...batch) as Array<Record<string, unknown>>),
+      );
+    }
+    const order = new Map(ids.map((id, index) => [id, index]));
+    return nodes.sort((a, b) => order.get(String(a.id))! - order.get(String(b.id))!);
+  }
+
+  function findSeedNodes(reference: string, limit: number): Array<Record<string, unknown>> {
+    const byId = native.prepare("SELECT * FROM graph_nodes WHERE id = ?").get(reference) as
+      | Record<string, unknown>
+      | undefined;
+    if (byId) return [byId];
+    const exact = native
+      .prepare(
+        `SELECT * FROM graph_nodes WHERE label = ?
+          ORDER BY type = 'symbol' DESC, json_extract(metadata, '$.filePath'), id LIMIT ?`,
+      )
+      .all(reference, Math.max(1, limit)) as Array<Record<string, unknown>>;
+    if (exact.length > 0) return exact;
+    const { path: filePath, label } = splitGraphReference(reference);
+    if (!filePath) return [];
+    const normalized = filePath.replace(/\\/g, "/").replace(/^\.\//, "");
+    return native
+      .prepare(
+        `SELECT * FROM graph_nodes WHERE type = 'symbol' AND label = ?
+            AND json_extract(metadata, '$.filePath') = ? ORDER BY id LIMIT ?`,
+      )
+      .all(label, normalized, Math.max(1, limit)) as Array<Record<string, unknown>>;
+  }
+
+  return {
+    /**
+     * Breadth-first neighbourhood of a node id or label. A label that names
+     * several symbols seeds the walk from every one of them (up to `limit`).
+     * Each hop reads edges per (edge type, direction) with its own `limit`,
+     * so one busy edge type (e.g. `defines` or `imports`) can no longer use
+     * up the room that `calls` edges in the other direction need. `edgeTypes`
+     * restricts the walk to those types.
+     */
+    async graphNeighbors(
+      labelOrId: string,
+      depth: number,
+      limit = 50,
+      options: { edgeTypes?: string[] } = {},
+    ) {
+      const seedNodes = findSeedNodes(labelOrId, limit);
       if (seedNodes.length === 0) return { nodes: [], edges: [] };
 
-      const seedId = String(seedNodes[0].id);
+      const edgeTypes = options.edgeTypes?.filter((type) => type.length > 0) ?? [];
+      const typeFilter =
+        edgeTypes.length > 0 ? ` AND type IN (${edgeTypes.map(() => "?").join(",")})` : "";
       const visited = new Set<string>();
-      const resultNodes: Array<Record<string, unknown>> = [
-        { ...seedNodes[0], metadata: safeParseJson(String(seedNodes[0].metadata ?? ""), {}) },
-      ];
+      const resultNodes: Array<Record<string, unknown>> = [];
+      for (const seed of seedNodes) {
+        visited.add(String(seed.id));
+        resultNodes.push(parseNode(seed));
+      }
       const resultEdges: Array<Record<string, unknown>> = [];
       const resultEdgeIds = new Set<string>();
-      let currentBatch = [seedId];
-      visited.add(seedId);
+      let currentBatch = seedNodes.map((seed) => String(seed.id));
 
       for (let hop = 0; hop < Math.max(0, depth); hop++) {
         if (currentBatch.length === 0) break;
         const placeholders = currentBatch.map(() => "?").join(",");
-        const edges = native
-          .prepare(
-            `SELECT * FROM graph_edges WHERE (from_node_id IN (${placeholders}) OR to_node_id IN (${placeholders})) LIMIT ?`,
-          )
-          .all(...currentBatch, ...currentBatch, limit) as Array<Record<string, unknown>>;
+        // One group per (direction, edge type), each capped at `limit`, then
+        // merged round-robin so a caller that truncates the edge list still
+        // sees every group.
+        const groups = new Map<string, Array<Record<string, unknown>>>();
+        for (const column of ["to_node_id", "from_node_id"] as const) {
+          const rows = native
+            .prepare(
+              `SELECT id, from_node_id, to_node_id, type, weight, metadata, created_at FROM (
+                 SELECT *, ROW_NUMBER() OVER (PARTITION BY type ORDER BY rowid) AS rn
+                   FROM graph_edges
+                  WHERE ${column} IN (${placeholders})${typeFilter}
+               ) WHERE rn <= ? ORDER BY rn`,
+            )
+            .all(...currentBatch, ...edgeTypes, limit) as Array<Record<string, unknown>>;
+          for (const row of rows) {
+            const key = `${column}\0${String(row.type)}`;
+            const group = groups.get(key);
+            if (group) group.push(row);
+            else groups.set(key, [row]);
+          }
+        }
+        const groupLists = [...groups.values()];
+        const longest = Math.max(0, ...groupLists.map((group) => group.length));
+        const edges: Array<Record<string, unknown>> = [];
+        for (let index = 0; index < longest; index++) {
+          for (const group of groupLists) if (group[index]) edges.push(group[index]!);
+        }
 
         const nextBatch: string[] = [];
         for (const edge of edges) {
           const fromId = String(edge.from_node_id);
           const toId = String(edge.to_node_id);
-          if (!visited.has(fromId) && visited.size < limit) {
-            nextBatch.push(fromId);
-            visited.add(fromId);
-          }
-          if (!visited.has(toId) && visited.size < limit) {
-            nextBatch.push(toId);
-            visited.add(toId);
+          for (const nodeId of [fromId, toId]) {
+            if (!visited.has(nodeId)) {
+              nextBatch.push(nodeId);
+              visited.add(nodeId);
+            }
           }
           const edgeId = String(edge.id);
-          if (
-            visited.has(fromId) &&
-            visited.has(toId) &&
-            !resultEdgeIds.has(edgeId) &&
-            resultEdges.length < limit
-          ) {
+          if (visited.has(fromId) && visited.has(toId) && !resultEdgeIds.has(edgeId)) {
             resultEdgeIds.add(edgeId);
             resultEdges.push(edge);
           }
         }
 
-        for (const nodeId of nextBatch) {
-          const node = native.prepare("SELECT * FROM graph_nodes WHERE id = ?").get(nodeId) as
-            | Record<string, unknown>
-            | undefined;
-          if (node) {
-            resultNodes.push({ ...node, metadata: safeParseJson(String(node.metadata ?? ""), {}) });
-          }
-        }
+        for (const node of loadNodes(nextBatch)) resultNodes.push(parseNode(node));
         currentBatch = nextBatch;
       }
 
       return { nodes: resultNodes, edges: resultEdges };
+    },
+
+    /** Graph nodes a node id, label, or `path#label` / `path:label`
+     *  reference names. An id match wins outright; a label match returns
+     *  every node with that label (symbols first). */
+    findGraphNodes(reference: string, limit = 50): Array<Record<string, unknown>> {
+      return findSeedNodes(reference, limit).map(parseNode);
+    },
+
+    /**
+     * Edges of one type touching any of `nodeIds`, in one direction, joined
+     * with the node at the other end. `direction: "in"` returns edges that
+     * point at the nodes (e.g. callers for `calls`), `"out"` edges leaving
+     * them (callees). `total` is the uncapped count.
+     */
+    symbolEdges(
+      nodeIds: string[],
+      edgeType: string,
+      direction: "in" | "out",
+      limit = 50,
+    ): {
+      total: number;
+      edges: Array<{ edge: Record<string, unknown>; node: Record<string, unknown> }>;
+    } {
+      if (nodeIds.length === 0) return { total: 0, edges: [] };
+      const placeholders = nodeIds.map(() => "?").join(",");
+      const [matchColumn, otherColumn] =
+        direction === "in" ? ["to_node_id", "from_node_id"] : ["from_node_id", "to_node_id"];
+      const countRow = native
+        .prepare(
+          `SELECT count(*) AS c FROM graph_edges WHERE ${matchColumn} IN (${placeholders}) AND type = ?`,
+        )
+        .get(...nodeIds, edgeType) as { c: number } | undefined;
+      const rows = native
+        .prepare(
+          `SELECT e.id AS edge_id, e.from_node_id, e.to_node_id, e.type AS edge_type,
+                  e.weight AS edge_weight, e.metadata AS edge_metadata,
+                  n.id, n.type, n.label, n.ref_id, n.metadata
+             FROM graph_edges e
+             JOIN graph_nodes n ON n.id = e.${otherColumn}
+            WHERE e.${matchColumn} IN (${placeholders}) AND e.type = ?
+            ORDER BY json_extract(n.metadata, '$.filePath'), n.label
+            LIMIT ?`,
+        )
+        .all(...nodeIds, edgeType, limit) as Array<Record<string, unknown>>;
+      return {
+        total: Number(countRow?.c ?? 0),
+        edges: rows.map((row) => ({
+          edge: {
+            id: row.edge_id,
+            from_node_id: row.from_node_id,
+            to_node_id: row.to_node_id,
+            type: row.edge_type,
+            weight: row.edge_weight,
+            metadata: safeParseJson(String(row.edge_metadata ?? ""), {}),
+          },
+          node: parseNode({
+            id: row.id,
+            type: row.type,
+            label: row.label,
+            ref_id: row.ref_id,
+            metadata: row.metadata,
+          }),
+        })),
+      };
     },
 
     clearGraphArtifacts(): void {
