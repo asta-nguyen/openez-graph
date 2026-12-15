@@ -1,0 +1,25 @@
+/**
+ * Text sent to MCP clients in the `instructions` field of the initialize
+ * result. Clients such as Claude Code and Gemini CLI add it to the agent's
+ * context, so it is the one place that tells an agent, in every project,
+ * when to reach for OpenEZ instead of grep or whole-file reads.
+ *
+ * Keep it short (clients may truncate long instructions) and keep the tool
+ * names in sync with the advertised tool list; tests check both.
+ */
+export const SERVER_INSTRUCTIONS = `OpenEZ keeps a local index of this project's code and docs: a ranked search index plus a symbol and call graph. Use it to find and understand code before grep, find, or reading whole files.
+
+Call code_query first. For any question about where something lives, how something works, or what calls what, call code_query with a plain-language question or a symbol name. It returns ranked snippets with file paths and line numbers. Read only the ranges it points to. Do not repeat its search with grep or hand the same search to a subagent.
+
+Then, as needed:
+- code_context: callers, callees and related files of a symbol or file.
+- code_outline: functions, classes and exports of one file with line numbers, before reading a large file.
+- graph_neighbors: raw graph nodes and edges, when code_context does not answer a relationship question.
+- diff_context: symbols changed in the git diff and their callers, for reviews.
+- memory_recall: at the start of a task, recall past decisions with 1-3 keywords. memory_write: save a confirmed decision or non-obvious constraint.
+- list_workspaces: only to find a workspace id when working across several projects.
+- index_workspace: rarely needed; read tools pick up changed files on their own.
+
+Scope: with no workspaceId or path, tools use the current project's workspace. Pass path (a project root) to target another registered project.
+
+Fallback: if a tool says the project is not registered or not indexed, or results are empty or clearly unrelated, use your normal search and file tools. Use grep for exact strings and regexes (error messages, config keys). Index results are navigation: read the current source before you edit.`;

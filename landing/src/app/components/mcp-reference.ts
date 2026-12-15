@@ -217,7 +217,7 @@ export const mcpReferenceGroups: McpToolGroup[] = [
         name: "remove_workspace",
         desc: "Delete a workspace",
         summary:
-          "Removes a workspace from the registry and deletes its .openez data directory. This is destructive and cannot be undone.",
+          "Removes a workspace from the registry and deletes its .openez data directory. This is destructive and cannot be undone. Hidden from agents unless the server runs with OPENEZ_MCP_ADMIN_TOOLS=1; use openez remove instead.",
         when: "the user has explicitly approved it. Never call it on your own initiative.",
         scope: "single",
         needsConfirm: true,
