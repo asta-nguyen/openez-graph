@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import { createRegistryRepository } from "@openez-graph/db";
 import type { RegistryRepository } from "@openez-graph/db";
 
-import { buildGraphGeneration } from "./index-workspace";
+import { buildGraphGeneration, indexWorkspace } from "./index-workspace";
 
 export interface GraphServiceDeps {
   registry: Pick<
@@ -195,3 +195,23 @@ const defaultGraphService = createGraphService({
 });
 
 export const ensureGraphReady = defaultGraphService.ensureGraphReady;
+
+/**
+ * Index a workspace, then build its call graph when the index changed, so the
+ * next graph-aware query does not pay for the build. A graph failure is
+ * logged and leaves the graph pending for the next query; it does not fail
+ * indexing.
+ */
+export async function indexWorkspaceWithGraph(
+  input: Parameters<typeof indexWorkspace>[0],
+): Promise<Awaited<ReturnType<typeof indexWorkspace>>> {
+  const summary = await indexWorkspace(input);
+  try {
+    await ensureGraphReady(summary.workspaceId);
+  } catch (error) {
+    process.stderr.write(
+      `[openez] Graph build after indexing failed; it will be retried on the next query: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+  }
+  return summary;
+}

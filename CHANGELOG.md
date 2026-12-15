@@ -22,6 +22,7 @@ Run `openez setup <agent>` again after upgrading so the MCP entry moves to where
 - The OpenEZ block that setup writes to `AGENTS.md`/`CLAUDE.md`/`GEMINI.md` now says to call `code_query` before grep, not to repeat its search with grep or a search subagent, to use `openez query` when the MCP tools are not loaded, and to fall back to normal tools when a project is not indexed.
 - Code snippets in `code_query` are shown with line numbers (`42<TAB>code`) when the file on disk still matches the index, so agents can cite and edit lines without reading the file first.
 - `code_query` starts its answer with a warning line when a file it returns, or a caller it lists, changed or was deleted after the last index update (for example, edited in the seconds before the query), and lists those files in `staleFiles`. A file that was only touched is not reported.
+- `openez init`, `openez index`, `openez watch`, the `index_workspace` tool, the MCP server's first index and its opt-in watcher, and the web UI's reindex now build the call graph right after indexing, so the first graph-aware query no longer waits for it. On excalidraw, `openez init` takes about 3.7 s instead of 2.9 s, and the first `openez callers` call after it 0.46 s instead of 1.0 s. A graph build failure is logged and retried on the next query.
 
 ### Fixed
 

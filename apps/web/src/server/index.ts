@@ -53,7 +53,7 @@ import {
   isFilesystemRoot,
   removeWorkspace,
 } from "@openez-graph/db";
-import { ensureGraphReady, indexWorkspace } from "@openez-graph/indexer";
+import { ensureGraphReady, indexWorkspaceWithGraph } from "@openez-graph/indexer";
 
 const app = new Hono();
 
@@ -402,7 +402,7 @@ app.post("/api/workspaces/:id/index", async (c) => {
 
   activeIndexRuns.add(id);
   try {
-    const summary = await indexWorkspace({ workspaceId: id, mode });
+    const summary = await indexWorkspaceWithGraph({ workspaceId: id, mode });
     return c.json({ ...summary, status: "completed" });
   } catch (error) {
     if (error instanceof Error && error.message.includes("already being indexed")) {
