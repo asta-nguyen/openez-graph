@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 
 import { resolveCliInvocation } from "../apps/cli/src/resolve-cli";
+import { getCopilotHome } from "../apps/cli/src/setup-copilot";
 import { getDevinConfigDir } from "../apps/cli/src/setup-devin";
 import { addOpenCodeServer } from "../apps/cli/src/setup-opencode";
 
@@ -29,6 +30,11 @@ const setups = {
   codex: ["./apps/cli/src/setup-codex.ts", "setupCodex"],
   opencode: ["./apps/cli/src/setup-opencode.ts", "setupOpenCode"],
   devin: ["./apps/cli/src/setup-devin.ts", "setupDevin"],
+  gemini: ["./apps/cli/src/setup-gemini.ts", "setupGemini"],
+  antigravity: ["./apps/cli/src/setup-antigravity.ts", "setupAntigravity"],
+  cursor: ["./apps/cli/src/setup-cursor.ts", "setupCursor"],
+  kiro: ["./apps/cli/src/setup-kiro.ts", "setupKiro"],
+  copilot: ["./apps/cli/src/setup-copilot.ts", "setupCopilot"],
 } as const;
 
 // Runs a setup in a child process so os.homedir() resolves to the sandbox HOME.
@@ -40,7 +46,14 @@ async function runSetup(
   const script = `const module = await import("${modulePath}"); await module.${exported}(process.argv[1]);`;
   const child = Bun.spawn([Bun.argv[0]!, "-e", script, project], {
     cwd: path.resolve(import.meta.dir, ".."),
-    env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", ...env },
+    env: {
+      ...process.env,
+      HOME: home,
+      CLAUDE_CONFIG_DIR: "",
+      CODEX_HOME: "",
+      COPILOT_HOME: "",
+      ...env,
+    },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -297,6 +310,133 @@ describe("openez setup devin", () => {
     ).toBe(path.join("C:\\Users\\u\\AppData\\Roaming", "devin"));
     expect(getDevinConfigDir("/home/u", "linux", {})).toBe(
       path.join("/home/u", ".config", "devin"),
+    );
+  });
+});
+
+describe("openez setup gemini", () => {
+  const settingsPath = () => path.join(home, ".gemini", "settings.json");
+
+  it("writes the server, the GEMINI.md block and a SessionStart hook", async () => {
+    await expectSetupOk("gemini");
+
+    const settings = readJson(settingsPath());
+    const entry = settings.mcpServers.openez;
+    expect(typeof entry.command).toBe("string");
+    expectServeArgs(entry.args);
+    const [group] = settings.hooks.SessionStart;
+    expect(group.hooks[0].type).toBe("command");
+    // Gemini CLI hook timeouts are milliseconds.
+    expect(group.hooks[0].timeout).toBe(5000);
+    expect(fs.readFileSync(path.join(project, "GEMINI.md"), "utf-8")).toContain("openez:start");
+    expect(fs.existsSync(path.join(project, "AGENTS.md"))).toBe(false);
+  });
+
+  it("keeps the rest of ~/.gemini/settings.json and registers the hook once", async () => {
+    writeJson(settingsPath(), {
+      security: { auth: { selectedType: "oauth-personal" } },
+      mcpServers: { other: { command: "other-mcp" } },
+      hooks: { SessionStart: [{ hooks: [{ type: "command", command: "echo mine" }] }] },
+    });
+
+    await expectSetupOk("gemini");
+    await expectSetupOk("gemini");
+
+    const saved = readJson(settingsPath());
+    expect(saved.security.auth.selectedType).toBe("oauth-personal");
+    expect(Object.keys(saved.mcpServers).sort()).toEqual(["openez", "other"]);
+    expect(saved.hooks.SessionStart).toHaveLength(2);
+    expect(saved.hooks.SessionStart[0].hooks[0].command).toBe("echo mine");
+  });
+
+  it("refuses to touch a settings.json it cannot parse", async () => {
+    fs.mkdirSync(path.dirname(settingsPath()), { recursive: true });
+    fs.writeFileSync(settingsPath(), "{ broken");
+
+    const result = await runSetup("gemini");
+
+    expect(result.exitCode).not.toBe(0);
+    expect(fs.readFileSync(settingsPath(), "utf-8")).toBe("{ broken");
+  });
+});
+
+describe("openez setup antigravity", () => {
+  const configPath = () => path.join(home, ".gemini", "config", "mcp_config.json");
+
+  it("writes ~/.gemini/config/mcp_config.json and leaves Gemini CLI settings alone", async () => {
+    writeJson(configPath(), { mcpServers: { github: { serverUrl: "https://example.com/mcp" } } });
+
+    await expectSetupOk("antigravity");
+
+    const servers = readJson(configPath()).mcpServers;
+    expect(servers.github.serverUrl).toBe("https://example.com/mcp");
+    expect(typeof servers.openez.command).toBe("string");
+    expectServeArgs(servers.openez.args);
+    expect(fs.existsSync(path.join(home, ".gemini", "settings.json"))).toBe(false);
+    expect(fs.readFileSync(path.join(project, "AGENTS.md"), "utf-8")).toContain("openez:start");
+  });
+});
+
+describe("openez setup cursor", () => {
+  it("writes a stdio server to ~/.cursor/mcp.json", async () => {
+    const configPath = path.join(home, ".cursor", "mcp.json");
+    writeJson(configPath, { mcpServers: { other: { url: "https://example.com/mcp" } } });
+
+    await expectSetupOk("cursor");
+
+    const servers = readJson(configPath).mcpServers;
+    expect(servers.other.url).toBe("https://example.com/mcp");
+    expect(servers.openez.type).toBe("stdio");
+    expectServeArgs(servers.openez.args);
+    expect(fs.readFileSync(path.join(project, "AGENTS.md"), "utf-8")).toContain("openez:start");
+  });
+});
+
+describe("openez setup kiro", () => {
+  it("writes ~/.kiro/settings/mcp.json with a connection timeout", async () => {
+    const configPath = path.join(home, ".kiro", "settings", "mcp.json");
+    writeJson(configPath, {
+      mcpServers: { fetch: { command: "uvx", args: ["mcp-server-fetch"] } },
+    });
+
+    await expectSetupOk("kiro");
+
+    const servers = readJson(configPath).mcpServers;
+    expect(servers.fetch.command).toBe("uvx");
+    expectServeArgs(servers.openez.args);
+    expect(servers.openez.timeout).toBe(120000);
+    expect(fs.readFileSync(path.join(project, "AGENTS.md"), "utf-8")).toContain("openez:start");
+  });
+});
+
+describe("openez setup copilot", () => {
+  it("writes ~/.copilot/mcp-config.json and a user hook file", async () => {
+    await expectSetupOk("copilot");
+
+    const entry = readJson(path.join(home, ".copilot", "mcp-config.json")).mcpServers.openez;
+    expect(entry.type).toBe("local");
+    expect(entry.tools).toEqual(["*"]);
+    expectServeArgs(entry.args);
+    const hook = readJson(path.join(home, ".copilot", "hooks", "openez.json"));
+    expect(hook.version).toBe(1);
+    expect(hook.hooks.sessionStart).toHaveLength(1);
+    expect(fs.readFileSync(path.join(project, "AGENTS.md"), "utf-8")).toContain("openez:start");
+  });
+
+  it("follows COPILOT_HOME", async () => {
+    const copilotHome = path.join(root, "copilot-home");
+
+    await expectSetupOk("copilot", { COPILOT_HOME: copilotHome });
+
+    expect(readJson(path.join(copilotHome, "mcp-config.json")).mcpServers.openez).toBeDefined();
+    expect(fs.existsSync(path.join(copilotHome, "hooks", "openez.json"))).toBe(true);
+    expect(fs.existsSync(path.join(home, ".copilot"))).toBe(false);
+  });
+
+  it("resolves the config directory", () => {
+    expect(getCopilotHome("/home/u", {})).toBe(path.join("/home/u", ".copilot"));
+    expect(getCopilotHome("/home/u", { COPILOT_HOME: "/opt/copilot" })).toBe(
+      path.resolve("/opt/copilot"),
     );
   });
 });

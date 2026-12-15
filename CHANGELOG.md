@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Run `openez setup <agent>` again after upgrading so the MCP entry moves to where the agent reads it.
 
+### Added
+
+- `openez setup gemini` writes the MCP server to `~/.gemini/settings.json`, the OpenEZ block to `GEMINI.md` and a SessionStart reminder hook to the same settings file.
+- `openez setup antigravity` writes the MCP server to `~/.gemini/config/mcp_config.json`, which the Antigravity app, IDE and `agy` CLI share.
+- `openez setup cursor` writes the MCP server to `~/.cursor/mcp.json`.
+- `openez setup kiro` writes the MCP server to `~/.kiro/settings/mcp.json`, which the Kiro IDE and Kiro CLI share.
+- `openez setup copilot` writes the MCP server to `$COPILOT_HOME/mcp-config.json` (default `~/.copilot`), which Copilot CLI reads and VS Code discovers, and a SessionStart reminder as the user hook file `hooks/openez.json`.
+
 ### Fixed
 
 - `openez setup claude` writes the MCP server to `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`), the user-scope file Claude Code reads, instead of `~/.claude/settings.json`, which Claude Code ignores for MCP servers. The stale entry in `~/.claude/settings.json` is removed.

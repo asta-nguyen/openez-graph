@@ -72,13 +72,64 @@ describe("agent setup instructions", () => {
       parse: JSON.parse,
       serverKey: "mcpServers",
     },
+    {
+      name: "gemini",
+      module: "./apps/cli/src/setup-gemini.ts",
+      exported: "setupGemini",
+      instructions: "GEMINI.md",
+      config: path.join(".gemini", "settings.json"),
+      parse: JSON.parse,
+      serverKey: "mcpServers",
+    },
+    {
+      name: "antigravity",
+      module: "./apps/cli/src/setup-antigravity.ts",
+      exported: "setupAntigravity",
+      instructions: "AGENTS.md",
+      config: path.join(".gemini", "config", "mcp_config.json"),
+      parse: JSON.parse,
+      serverKey: "mcpServers",
+    },
+    {
+      name: "cursor",
+      module: "./apps/cli/src/setup-cursor.ts",
+      exported: "setupCursor",
+      instructions: "AGENTS.md",
+      config: path.join(".cursor", "mcp.json"),
+      parse: JSON.parse,
+      serverKey: "mcpServers",
+    },
+    {
+      name: "kiro",
+      module: "./apps/cli/src/setup-kiro.ts",
+      exported: "setupKiro",
+      instructions: "AGENTS.md",
+      config: path.join(".kiro", "settings", "mcp.json"),
+      parse: JSON.parse,
+      serverKey: "mcpServers",
+    },
+    {
+      name: "copilot",
+      module: "./apps/cli/src/setup-copilot.ts",
+      exported: "setupCopilot",
+      instructions: "AGENTS.md",
+      config: path.join(".copilot", "mcp-config.json"),
+      parse: JSON.parse,
+      serverKey: "mcpServers",
+    },
   ] as const;
 
   async function runSetup(setupCase: (typeof cases)[number]): Promise<void> {
     const script = `const module = await import("${setupCase.module}"); await module.${setupCase.exported}(process.argv[1]);`;
     const childProcess = Bun.spawn([Bun.argv[0]!, "-e", script, projectPath], {
       cwd: path.resolve(import.meta.dir, ".."),
-      env: { ...process.env, HOME: homePath, CLAUDE_CONFIG_DIR: "", CODEX_HOME: "" },
+      env: {
+        ...process.env,
+        HOME: homePath,
+        CLAUDE_CONFIG_DIR: "",
+        CODEX_HOME: "",
+        COPILOT_HOME: "",
+      },
       stdout: "pipe",
       stderr: "pipe",
     });

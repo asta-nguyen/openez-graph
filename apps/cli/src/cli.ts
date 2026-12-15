@@ -654,11 +654,13 @@ configCmd
     }
   });
 
-// ── openez setup codex|claude|opencode|windsurf|devin [path] ──
+// ── openez setup <agent> [path] ──
 
 const setup = program
   .command("setup")
-  .description("Configure editor/agent integrations (codex, claude, opencode, windsurf, devin)")
+  .description(
+    "Configure editor/agent integrations (codex, claude, opencode, windsurf, devin, gemini, antigravity, cursor, kiro, copilot)",
+  )
   .hook("preAction", (_setup, action) => {
     createOpenezIgnore(path.resolve(String(action.processedArgs[0] ?? process.cwd())));
   });
@@ -716,6 +718,59 @@ setup
   .action(async (targetPath) => {
     const { setupDevin } = await import("./setup-devin");
     await setupDevin(targetPath);
+  });
+
+setup
+  .command("gemini")
+  .description(
+    "Add or update the shared OpenEZ MCP server entry in ~/.gemini/settings.json (Gemini CLI)",
+  )
+  .argument("[path]", "path to the project directory", process.cwd())
+  .action(async (targetPath) => {
+    const { setupGemini } = await import("./setup-gemini");
+    await setupGemini(targetPath);
+  });
+
+setup
+  .command("antigravity")
+  .description(
+    "Add or update the shared OpenEZ MCP server entry in ~/.gemini/config/mcp_config.json (Antigravity app, IDE and CLI)",
+  )
+  .argument("[path]", "path to the project directory", process.cwd())
+  .action(async (targetPath) => {
+    const { setupAntigravity } = await import("./setup-antigravity");
+    await setupAntigravity(targetPath);
+  });
+
+setup
+  .command("cursor")
+  .description("Add or update the shared OpenEZ MCP server entry in ~/.cursor/mcp.json")
+  .argument("[path]", "path to the project directory", process.cwd())
+  .action(async (targetPath) => {
+    const { setupCursor } = await import("./setup-cursor");
+    await setupCursor(targetPath);
+  });
+
+setup
+  .command("kiro")
+  .description(
+    "Add or update the shared OpenEZ MCP server entry in ~/.kiro/settings/mcp.json (Kiro IDE and CLI)",
+  )
+  .argument("[path]", "path to the project directory", process.cwd())
+  .action(async (targetPath) => {
+    const { setupKiro } = await import("./setup-kiro");
+    await setupKiro(targetPath);
+  });
+
+setup
+  .command("copilot")
+  .description(
+    "Add or update the shared OpenEZ MCP server entry in $COPILOT_HOME/mcp-config.json (default ~/.copilot; Copilot CLI and VS Code)",
+  )
+  .argument("[path]", "path to the project directory", process.cwd())
+  .action(async (targetPath) => {
+    const { setupCopilot } = await import("./setup-copilot");
+    await setupCopilot(targetPath);
   });
 
 program.parseAsync(process.argv).catch((error) => {
