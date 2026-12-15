@@ -1,0 +1,56 @@
+[
+  {
+    "query": "how is scene data encrypted before it is shared by link",
+    "expectedPaths": ["packages/excalidraw/data/encryption.ts"]
+  },
+  {
+    "query": "where are local and remote element versions merged during collaboration",
+    "expectedPaths": ["packages/excalidraw/data/reconcile.ts"]
+  },
+  {
+    "query": "how do undo and redo work",
+    "expectedPaths": [
+      "packages/history/src/history.ts",
+      "packages/excalidraw/actions/actionHistory.tsx"
+    ]
+  },
+  {
+    "query": "where is the text editing overlay created when a text element is edited",
+    "expectedPaths": ["packages/excalidraw/wysiwyg/textWysiwyg.tsx"]
+  },
+  {
+    "query": "how are elements snapped to nearby elements while dragging",
+    "expectedPaths": ["packages/excalidraw/snapping.ts"]
+  },
+  {
+    "query": "how does the eraser decide which elements to remove",
+    "expectedPaths": ["packages/excalidraw/eraser/index.ts"]
+  },
+  {
+    "query": "where is the drawing exported as an SVG image",
+    "expectedPaths": [
+      "packages/excalidraw/scene/export.ts",
+      "packages/excalidraw/renderer/staticSvgScene.ts"
+    ]
+  },
+  {
+    "query": "how is data from a loaded file checked and repaired before use",
+    "expectedPaths": ["packages/excalidraw/data/restore.ts"]
+  },
+  {
+    "query": "where are fonts loaded and registered for the canvas",
+    "expectedPaths": ["packages/excalidraw/fonts/Fonts.ts"]
+  },
+  {
+    "query": "how is element order kept consistent between clients when elements are moved",
+    "expectedPaths": ["packages/element/src/fractionalIndex.ts"]
+  },
+  {
+    "query": "how are right-angle arrows routed around shapes",
+    "expectedPaths": ["packages/element/src/elbowArrow.ts"]
+  },
+  {
+    "query": "where is freehand lasso selection implemented",
+    "expectedPaths": ["packages/excalidraw/lasso/index.ts"]
+  }
+]

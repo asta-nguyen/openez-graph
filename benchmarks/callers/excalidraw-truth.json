@@ -1,0 +1,7217 @@
+{
+  "packages/element/src/mutateElement.ts#mutateElement": {
+    "calls": [
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 757,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 1447,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/binding.ts",
+        "line": 1481,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/binding.ts",
+        "line": 1644,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/binding.ts",
+        "line": 2893,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/binding.ts",
+        "line": 2896,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/flowchart.ts",
+        "line": 673,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/fractionalIndex.ts",
+        "line": 208,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/fractionalIndex.ts",
+        "line": 231,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 72,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 626,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 705,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 231,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/Scene.ts",
+        "line": 440,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFrame.ts",
+        "line": 303,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/clipboard.ts",
+        "line": 181,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 10405,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 10415,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 10430,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 10441,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/ConvertElementTypePopup.tsx",
+        "line": 414,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/ConvertElementTypePopup.tsx",
+        "line": 502,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/ConvertElementTypePopup.tsx",
+        "line": 608,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/LayerUI.tsx",
+        "line": 867,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 219,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/collision.test.tsx",
+        "line": 519,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/collision.test.tsx",
+        "line": 676,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/duplicate.test.tsx",
+        "line": 99,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/ellipseArc.test.ts",
+        "line": 123,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/ellipseArc.test.ts",
+        "line": 178,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/newElement.test.ts",
+        "line": 37,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/sortElements.test.ts",
+        "line": 38,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 238,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 420,
+        "topLevel": false
+      },
+      {
+        "path": "packages/history/src/delta.ts",
+        "line": 1501,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 22
+  },
+  "packages/element/src/mutateElement.ts#newElementWith": {
+    "calls": [
+      {
+        "path": "excalidraw-app/App.tsx",
+        "line": 745,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/collab/Collab.tsx",
+        "line": 447,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/collab/Collab.tsx",
+        "line": 700,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/collab/Portal.tsx",
+        "line": 311,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/data/FileManager.ts",
+        "line": 288,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collab.test.tsx",
+        "line": 123,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collab.test.tsx",
+        "line": 127,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collab.test.tsx",
+        "line": 180,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabJoin.test.tsx",
+        "line": 189,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabJoin.test.tsx",
+        "line": 191,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 342,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 377,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 402,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 557,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 621,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 750,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 752,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 787,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 805,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 815,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 828,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 919,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 969,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 980,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 991,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 1086,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 1149,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 1174,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 1206,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 1338,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 1339,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 1379,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 1381,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 1400,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 1444,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 1616,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 1651,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 1667,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 1671,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 1678,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 1692,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 1696,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 1702,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/stickyNote.test.ts",
+        "line": 93,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/stickyNote.test.ts",
+        "line": 1117,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/stickyNote.test.ts",
+        "line": 1138,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/stickyNote.test.ts",
+        "line": 1147,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/fractionalIndex.ts",
+        "line": 250,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/newElement.ts",
+        "line": 203,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/newElement.ts",
+        "line": 230,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/newElement.ts",
+        "line": 282,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/newElement.ts",
+        "line": 299,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/newElement.ts",
+        "line": 401,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/positionElementsOnGrid.ts",
+        "line": 96,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/stickyNote.ts",
+        "line": 188,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/stickyNote.ts",
+        "line": 974,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/stickyNote.ts",
+        "line": 979,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionCanvas.tsx",
+        "line": 100,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionDeleteSelected.tsx",
+        "line": 80,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionDeleteSelected.tsx",
+        "line": 86,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionDeleteSelected.tsx",
+        "line": 200,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionElementLock.ts",
+        "line": 99,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionElementLock.ts",
+        "line": 182,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFinalize.tsx",
+        "line": 167,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFinalize.tsx",
+        "line": 182,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFinalize.tsx",
+        "line": 322,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFlip.ts",
+        "line": 128,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFlip.ts",
+        "line": 133,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionGroup.tsx",
+        "line": 163,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionGroup.tsx",
+        "line": 249,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionLinearEditor.tsx",
+        "line": 158,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 320,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 400,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 483,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 494,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 511,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 634,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 731,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 787,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 846,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 924,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 980,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1303,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1320,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1416,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1620,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1854,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1872,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1910,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 2012,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 2113,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 2313,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 2320,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 2435,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionStyles.ts",
+        "line": 120,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionStyles.ts",
+        "line": 154,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionStyles.ts",
+        "line": 164,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionStyles.ts",
+        "line": 189,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionStyles.ts",
+        "line": 194,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionStyles.ts",
+        "line": 205,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionTextAutoResize.ts",
+        "line": 106,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.clipboard.ts",
+        "line": 539,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.clipboard.ts",
+        "line": 575,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.clipboard.ts",
+        "line": 618,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.clipboard.ts",
+        "line": 793,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.duplicate.ts",
+        "line": 309,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.duplicate.ts",
+        "line": 427,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.text.ts",
+        "line": 268,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.text.ts",
+        "line": 271,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 3060,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 10462,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 10611,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 10707,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 10809,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/scene/export.ts",
+        "line": 132,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 43,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 84,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 189,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 252,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 272,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 288,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 297,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 301,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 313,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 325,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 328,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 341,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 352,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 362,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 366,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 376,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 380,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 396,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 424,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 425,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 440,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 454,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 460,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 461,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 486,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 910,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 926,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 937,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 938,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 952,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 953,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 953,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 969,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 970,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 970,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/collabMessageFormat.test.ts",
+        "line": 975,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/created.test.tsx",
+        "line": 55,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/created.test.tsx",
+        "line": 111,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/created.test.tsx",
+        "line": 143,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 1048,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 1089,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 1092,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/newElement.test.ts",
+        "line": 36,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/typeChecks.test.ts",
+        "line": 85,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 1653,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 2344,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 2392,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 2408,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 2549,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 2550,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 2561,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 2562,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 2602,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 2686,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 2763,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 2823,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 2826,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 2899,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 2902,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 2938,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 2941,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 3015,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 3018,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 3040,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 3043,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 3097,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 3100,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 3120,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 3240,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 3282,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 3321,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 3761,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 3764,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 3790,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 3794,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 3848,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 3851,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 3883,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 3951,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 3954,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 3988,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 3991,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4059,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4062,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4120,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4123,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4180,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4183,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4216,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4286,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4289,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4322,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4326,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4392,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4395,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4449,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4453,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4506,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4520,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4523,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4624,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4638,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4641,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4830,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4834,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4838,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4978,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 4979,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 5080,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 5083,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 5168,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 5180,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 5183,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 5309,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 5400,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 5445,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 59,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 60,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 98,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 124,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 144,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 151,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 154,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 157,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 167,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 173,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 205,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 230,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 288,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 289,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 312,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/onDuplicate.test.tsx",
+        "line": 72,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/onDuplicate.test.tsx",
+        "line": 205,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/onDuplicate.test.tsx",
+        "line": 249,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/onDuplicate.test.tsx",
+        "line": 585,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/onDuplicate.test.tsx",
+        "line": 591,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/onDuplicate.test.tsx",
+        "line": 596,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/onDuplicate.test.tsx",
+        "line": 647,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/wrap.test.tsx",
+        "line": 294,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/wysiwyg/textWysiwyg.outside.test.tsx",
+        "line": 67,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/wysiwyg/textWysiwyg.outside.test.tsx",
+        "line": 94,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/wysiwyg/textWysiwyg.outside.test.tsx",
+        "line": 174,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/wysiwyg/textWysiwyg.outside.test.tsx",
+        "line": 185,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/wysiwyg/textWysiwyg.outside.test.tsx",
+        "line": 209,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/wysiwyg/textWysiwyg.outside.test.tsx",
+        "line": 269,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/wysiwyg/textWysiwyg.test.tsx",
+        "line": 2993,
+        "topLevel": false
+      },
+      {
+        "path": "packages/history/src/delta.ts",
+        "line": 1299,
+        "topLevel": false
+      },
+      {
+        "path": "packages/history/src/delta.ts",
+        "line": 1360,
+        "topLevel": false
+      },
+      {
+        "path": "packages/history/src/delta.ts",
+        "line": 1492,
+        "topLevel": false
+      },
+      {
+        "path": "packages/history/src/storeSnapshot.ts",
+        "line": 88,
+        "topLevel": false
+      },
+      {
+        "path": "packages/history/src/storeSnapshot.ts",
+        "line": 315,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 41
+  },
+  "packages/element/src/mutateElement.ts#bumpVersion": {
+    "calls": [
+      {
+        "path": "packages/element/src/duplicate.ts",
+        "line": 117,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/duplicate.ts",
+        "line": 545,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/ConvertElementTypePopup.tsx",
+        "line": 568,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/ConvertElementTypePopup.tsx",
+        "line": 874,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/ConvertElementTypePopup.tsx",
+        "line": 894,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/ConvertElementTypePopup.tsx",
+        "line": 902,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/ConvertElementTypePopup.tsx",
+        "line": 914,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/ConvertElementTypePopup.tsx",
+        "line": 928,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/restore.ts",
+        "line": 638,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/restore.ts",
+        "line": 1046,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/restore.ts",
+        "line": 1222,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/wysiwyg/textWysiwyg.tsx",
+        "line": 1174,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 5
+  },
+  "packages/element/src/bounds.ts#getElementAbsoluteCoords": {
+    "calls": [
+      {
+        "path": "packages/element/src/bounds.ts",
+        "line": 184,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/bounds.ts",
+        "line": 335,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/bounds.ts",
+        "line": 1910,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/bounds.ts",
+        "line": 1927,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/convertToShape.ts",
+        "line": 563,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/cropElement.ts",
+        "line": 216,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 194,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 720,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 308,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 1220,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 1392,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 1409,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 1431,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 1458,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 1518,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/newElement.ts",
+        "line": 459,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/renderElement.ts",
+        "line": 239,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/renderElement.ts",
+        "line": 303,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/renderElement.ts",
+        "line": 819,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/renderElement.ts",
+        "line": 835,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/renderElement.ts",
+        "line": 924,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/renderElement.ts",
+        "line": 1155,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/renderElement.ts",
+        "line": 1200,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/renderElement.ts",
+        "line": 1234,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/renderElement.ts",
+        "line": 1346,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 231,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 468,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 539,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeTest.ts",
+        "line": 97,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/selection.ts",
+        "line": 72,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/shape.ts",
+        "line": 1282,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/shape.ts",
+        "line": 1304,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/transformHandles.ts",
+        "line": 317,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.selectionTool.ts",
+        "line": 924,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.text.ts",
+        "line": 840,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/ConvertElementTypePopup.tsx",
+        "line": 252,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/ElementCanvasButtons.tsx",
+        "line": 22,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/hyperlink/helpers.ts",
+        "line": 168,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/hyperlink/Hyperlink.tsx",
+        "line": 420,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/hyperlink/Hyperlink.tsx",
+        "line": 503,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/hyperlink/Hyperlink.tsx",
+        "line": 569,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/interactiveScene.ts",
+        "line": 1010,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/interactiveScene.ts",
+        "line": 1407,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/interactiveScene.ts",
+        "line": 1953,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/interactiveScene.ts",
+        "line": 2141,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/staticScene.ts",
+        "line": 244,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/staticSvgScene.ts",
+        "line": 114,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/staticSvgScene.ts",
+        "line": 120,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/scene/export.ts",
+        "line": 1133,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/snapping.ts",
+        "line": 219,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/bounds.test.ts",
+        "line": 65,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/bounds.test.ts",
+        "line": 71,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/bounds.test.ts",
+        "line": 77,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/bounds.test.ts",
+        "line": 83,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/flip.test.tsx",
+        "line": 206,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/flip.test.tsx",
+        "line": 208,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/laser.test.tsx",
+        "line": 48,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 25
+  },
+  "packages/element/src/bounds.ts#getCommonBounds": {
+    "calls": [
+      {
+        "path": "packages/element/src/__tests__/transform.test.ts",
+        "line": 1320,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/transform.test.ts",
+        "line": 1769,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/bounds.ts",
+        "line": 1354,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/bounds.ts",
+        "line": 1452,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/dragElements.ts",
+        "line": 106,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/dragElements.ts",
+        "line": 237,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 164,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/positionElementsOnGrid.ts",
+        "line": 45,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 540,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/transform.ts",
+        "line": 1217,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/viewport.ts",
+        "line": 64,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionCanvas.tsx",
+        "line": 339,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionCanvas.tsx",
+        "line": 342,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionCanvas.tsx",
+        "line": 382,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionCanvas.tsx",
+        "line": 385,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionCanvas.tsx",
+        "line": 422,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFrame.ts",
+        "line": 272,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFrame.ts",
+        "line": 290,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.clipboard.ts",
+        "line": 536,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.clipboard.ts",
+        "line": 557,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.clipboard.ts",
+        "line": 604,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.duplicate.ts",
+        "line": 292,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.selection.ts",
+        "line": 727,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.selectionTool.ts",
+        "line": 1307,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 2984,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 4821,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 8210,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.viewport.ts",
+        "line": 134,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.viewport.ts",
+        "line": 178,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/SearchMenu.tsx",
+        "line": 247,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/index.tsx",
+        "line": 163,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/MultiDimension.tsx",
+        "line": 215,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/MultiDimension.tsx",
+        "line": 331,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/MultiDimension.tsx",
+        "line": 480,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/MultiPosition.tsx",
+        "line": 88,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/MultiPosition.tsx",
+        "line": 154,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/MultiPosition.tsx",
+        "line": 239,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/stats.test.tsx",
+        "line": 1079,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/stats.test.tsx",
+        "line": 1123,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/stats.test.tsx",
+        "line": 1130,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/stats.test.tsx",
+        "line": 1136,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/UnlockPopup.tsx",
+        "line": 54,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/interactiveScene.ts",
+        "line": 1053,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/interactiveScene.ts",
+        "line": 1991,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/interactiveScene.ts",
+        "line": 2094,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/scene/export.ts",
+        "line": 1285,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/scene/scrollbars.ts",
+        "line": 29,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/snapping.ts",
+        "line": 348,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/snapping.ts",
+        "line": 1130,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/snapping.ts",
+        "line": 1217,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/clipboard.test.tsx",
+        "line": 392,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/helpers/ui.ts",
+        "line": 378,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/viewport.ts",
+        "line": 496,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 30
+  },
+  "packages/element/src/typeChecks.ts#isTextElement": {
+    "calls": [
+      {
+        "path": "packages/element/src/arrowStacking.ts",
+        "line": 27,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/binding.ts",
+        "line": 3104,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/binding.ts",
+        "line": 3199,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/bounds.ts",
+        "line": 290,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/bounds.ts",
+        "line": 400,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/collision.ts",
+        "line": 99,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/dragElements.ts",
+        "line": 377,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 392,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 475,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 908,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 952,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 1126,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/listMarker.ts",
+        "line": 267,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/listMarker.ts",
+        "line": 350,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/renderElement.ts",
+        "line": 140,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/renderElement.ts",
+        "line": 654,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/renderElement.ts",
+        "line": 915,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/renderElement.ts",
+        "line": 1051,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/renderElement.ts",
+        "line": 1207,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 167,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 782,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 782,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 1434,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 1471,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 1556,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/selection.ts",
+        "line": 271,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/stickyNote.ts",
+        "line": 104,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/stickyNote.ts",
+        "line": 125,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/stickyNote.ts",
+        "line": 946,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/textElement.ts",
+        "line": 643,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/textElement.ts",
+        "line": 763,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/typeChecks.ts",
+        "line": 331,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionBoundText.tsx",
+        "line": 155,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionBoundText.tsx",
+        "line": 155,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionBoundText.tsx",
+        "line": 191,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionBoundText.tsx",
+        "line": 331,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionBoundText.tsx",
+        "line": 345,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 315,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 348,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1070,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1083,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1270,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1283,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1289,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1290,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1316,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1348,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1412,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1540,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1638,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1648,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1735,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1909,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1968,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1981,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 2011,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 2067,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 2080,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionSelectAll.ts",
+        "line": 36,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionStyles.ts",
+        "line": 114,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionStyles.ts",
+        "line": 138,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionStyles.ts",
+        "line": 142,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionTextAutoResize.ts",
+        "line": 41,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionTextAutoResize.ts",
+        "line": 133,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionTextAutoResize.ts",
+        "line": 144,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionTextAutoResize.ts",
+        "line": 151,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/colorTargets.ts",
+        "line": 89,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.arrowText.ts",
+        "line": 142,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.clipboard.ts",
+        "line": 693,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.clipboard.ts",
+        "line": 779,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.duplicate.ts",
+        "line": 162,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.duplicate.ts",
+        "line": 258,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.fonts.ts",
+        "line": 335,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.fonts.ts",
+        "line": 399,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.fonts.ts",
+        "line": 437,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.fonts.ts",
+        "line": 478,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.fonts.ts",
+        "line": 532,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.fonts.ts",
+        "line": 566,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.text.ts",
+        "line": 236,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.text.ts",
+        "line": 270,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.text.ts",
+        "line": 296,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.text.ts",
+        "line": 469,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.text.ts",
+        "line": 499,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.text.ts",
+        "line": 527,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.text.ts",
+        "line": 673,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.text.ts",
+        "line": 903,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 3146,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 5534,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 5538,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 5613,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 6108,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 9927,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 10267,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.wrap.ts",
+        "line": 128,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.wrap.ts",
+        "line": 321,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/HintViewer.tsx",
+        "line": 191,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/SearchMenu.tsx",
+        "line": 490,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/SearchMenu.tsx",
+        "line": 805,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/FontSize.tsx",
+        "line": 51,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/FontSize.tsx",
+        "line": 89,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/MultiDimension.tsx",
+        "line": 75,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/MultiDimension.tsx",
+        "line": 95,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/MultiDimension.tsx",
+        "line": 131,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/MultiFontSize.tsx",
+        "line": 48,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/MultiPosition.tsx",
+        "line": 101,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/stats.test.tsx",
+        "line": 63,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/restore.ts",
+        "line": 840,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/restore.ts",
+        "line": 911,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/restore.ts",
+        "line": 957,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/restore.ts",
+        "line": 1079,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/restore.ts",
+        "line": 1087,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/fonts/Fonts.ts",
+        "line": 470,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/fonts/Fonts.ts",
+        "line": 1031,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/fonts/Fonts.ts",
+        "line": 1048,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/remoteTransforms.ts",
+        "line": 203,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/remoteTransforms.ts",
+        "line": 241,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/remoteTransforms.ts",
+        "line": 241,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/remoteTransforms.ts",
+        "line": 273,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/interactiveScene.ts",
+        "line": 1554,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/interactiveScene.ts",
+        "line": 2060,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/staticScene.ts",
+        "line": 534,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/staticSvgScene.ts",
+        "line": 117,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/staticSvgScene.ts",
+        "line": 785,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/staticSvgScene.ts",
+        "line": 877,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/scene/Renderer.ts",
+        "line": 151,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/scene/Renderer.ts",
+        "line": 378,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/arrowEndpointTextBinding.test.tsx",
+        "line": 750,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/arrowEndpointTextBinding.test.tsx",
+        "line": 928,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/arrowEndpointTextBinding.test.tsx",
+        "line": 965,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/helpers/ui.ts",
+        "line": 179,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/helpers/ui.ts",
+        "line": 596,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/wysiwyg/textWysiwyg.tsx",
+        "line": 392,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/wysiwyg/textWysiwyg.tsx",
+        "line": 1180,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/wysiwyg/textWysiwyg.tsx",
+        "line": 1438,
+        "topLevel": false
+      },
+      {
+        "path": "packages/history/src/delta.ts",
+        "line": 1047,
+        "topLevel": false
+      },
+      {
+        "path": "packages/history/src/delta.ts",
+        "line": 1402,
+        "topLevel": false
+      },
+      {
+        "path": "packages/history/src/delta.ts",
+        "line": 1430,
+        "topLevel": false
+      },
+      {
+        "path": "packages/history/src/delta.ts",
+        "line": 1605,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 55
+  },
+  "packages/element/src/typeChecks.ts#isBindingElement": {
+    "calls": [
+      {
+        "path": "packages/element/src/arrows/focus.ts",
+        "line": 232,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 442,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 449,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 466,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 639,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 646,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 689,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 695,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 719,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 255,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 497,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 974,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 1637,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFinalize.tsx",
+        "line": 95,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFinalize.tsx",
+        "line": 240,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFinalize.tsx",
+        "line": 282,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.drawshape.ts",
+        "line": 255,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.selectionTool.ts",
+        "line": 206,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 5458,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 5699,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 8590,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 8752,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 8832,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 8853,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 9273,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 10398,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 11176,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/utils.ts",
+        "line": 130,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 8
+  },
+  "packages/element/src/typeChecks.ts#isArrowElement": {
+    "calls": [
+      {
+        "path": "excalidraw-app/components/DebugCanvas.tsx",
+        "line": 223,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/arrowEndpointText.ts",
+        "line": 71,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/arrowEndpointText.ts",
+        "line": 271,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/binding.ts",
+        "line": 1463,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/binding.ts",
+        "line": 1463,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/binding.ts",
+        "line": 1535,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/binding.ts",
+        "line": 1780,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/binding.ts",
+        "line": 1811,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/binding.ts",
+        "line": 1898,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/binding.ts",
+        "line": 2010,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/binding.ts",
+        "line": 2993,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/binding.ts",
+        "line": 3093,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/bounds.ts",
+        "line": 294,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/bounds.ts",
+        "line": 351,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/bounds.ts",
+        "line": 1697,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/dragElements.ts",
+        "line": 125,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/duplicate.ts",
+        "line": 597,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/flowchart.ts",
+        "line": 114,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/flowchart.ts",
+        "line": 534,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 472,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 476,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 748,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 753,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 1130,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 1192,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 2034,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 2189,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 2494,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/renderElement.ts",
+        "line": 830,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/renderElement.ts",
+        "line": 1209,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/renderElement.ts",
+        "line": 1225,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 274,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 464,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 464,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 511,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 942,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 1589,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 1589,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/sizeHelpers.ts",
+        "line": 63,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/textElement.ts",
+        "line": 99,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/textElement.ts",
+        "line": 276,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/textElement.ts",
+        "line": 290,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/textElement.ts",
+        "line": 472,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/textElement.ts",
+        "line": 527,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/textElement.ts",
+        "line": 535,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/textElement.ts",
+        "line": 571,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/textElement.ts",
+        "line": 596,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/textElement.ts",
+        "line": 621,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/textElement.ts",
+        "line": 637,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/textElement.ts",
+        "line": 684,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/textElement.ts",
+        "line": 730,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/transform.ts",
+        "line": 344,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/transform.ts",
+        "line": 350,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/transform.ts",
+        "line": 366,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/transform.ts",
+        "line": 912,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/transform.ts",
+        "line": 917,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/transform.ts",
+        "line": 928,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/transform.ts",
+        "line": 1006,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/typeChecks.ts",
+        "line": 150,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/typeChecks.ts",
+        "line": 159,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/typeChecks.ts",
+        "line": 165,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/typeChecks.ts",
+        "line": 172,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/typeChecks.ts",
+        "line": 268,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionBoundText.tsx",
+        "line": 233,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionBoundText.tsx",
+        "line": 234,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFlip.ts",
+        "line": 123,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 2171,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 2421,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 2645,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 2655,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionStyles.ts",
+        "line": 187,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Actions.tsx",
+        "line": 377,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Actions.tsx",
+        "line": 386,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.arrowText.ts",
+        "line": 174,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.ellipseArc.ts",
+        "line": 148,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.ellipseArc.ts",
+        "line": 148,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.text.ts",
+        "line": 841,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.text.ts",
+        "line": 987,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.text.ts",
+        "line": 1006,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.text.ts",
+        "line": 1111,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.text.ts",
+        "line": 1117,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.textTool.ts",
+        "line": 61,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.textTool.ts",
+        "line": 270,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.wrap.ts",
+        "line": 224,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.wrap.ts",
+        "line": 358,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.wrap.ts",
+        "line": 394,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/ConvertElementTypePopup.tsx",
+        "line": 686,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/HintViewer.tsx",
+        "line": 242,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/Angle.tsx",
+        "line": 58,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/Angle.tsx",
+        "line": 86,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/MultiAngle.tsx",
+        "line": 62,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/MultiAngle.tsx",
+        "line": 96,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/restore.ts",
+        "line": 871,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/restore.ts",
+        "line": 1105,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/restore.ts",
+        "line": 1112,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/eraser/index.ts",
+        "line": 270,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/interactiveScene.ts",
+        "line": 1590,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/interactiveScene.ts",
+        "line": 1856,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/staticSvgScene.ts",
+        "line": 119,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/drawShape.test.tsx",
+        "line": 151,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/drawShape.test.tsx",
+        "line": 188,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/drawShape.test.tsx",
+        "line": 217,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/drawShape.test.tsx",
+        "line": 243,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/drawShape.test.tsx",
+        "line": 283,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/drawShape.test.tsx",
+        "line": 306,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/drawShape.test.tsx",
+        "line": 427,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/wysiwyg/textWysiwyg.tsx",
+        "line": 409,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/wysiwyg/textWysiwyg.tsx",
+        "line": 1172,
+        "topLevel": false
+      },
+      {
+        "path": "packages/history/src/delta.ts",
+        "line": 1405,
+        "topLevel": false
+      },
+      {
+        "path": "packages/history/src/delta.ts",
+        "line": 1428,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 39
+  },
+  "packages/element/src/typeChecks.ts#isFrameLikeElement": {
+    "calls": [
+      {
+        "path": "packages/element/src/bounds.ts",
+        "line": 1755,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/bounds.ts",
+        "line": 1853,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/collision.ts",
+        "line": 312,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/collision.ts",
+        "line": 336,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/collision.ts",
+        "line": 422,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/collision.ts",
+        "line": 488,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/dragElements.ts",
+        "line": 82,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/duplicate.ts",
+        "line": 314,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/duplicate.ts",
+        "line": 335,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/duplicate.ts",
+        "line": 359,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 128,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 259,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 272,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 493,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 505,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 541,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 593,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 607,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 766,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 838,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 876,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 1014,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/renderElement.ts",
+        "line": 1070,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 238,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 467,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/Scene.ts",
+        "line": 300,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/selection.ts",
+        "line": 55,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/selection.ts",
+        "line": 202,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/transformHandles.ts",
+        "line": 305,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/zindex.ts",
+        "line": 208,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/zindex.ts",
+        "line": 313,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/zindex.ts",
+        "line": 520,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/zindex.ts",
+        "line": 528,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionAlign.tsx",
+        "line": 51,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionDistribute.tsx",
+        "line": 44,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFrame.ts",
+        "line": 57,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFrame.ts",
+        "line": 70,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFrame.ts",
+        "line": 108,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFrame.ts",
+        "line": 166,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFrame.ts",
+        "line": 173,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFrame.ts",
+        "line": 359,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionStyles.ts",
+        "line": 204,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/clipboard.ts",
+        "line": 152,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.bucketFill.ts",
+        "line": 228,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.selection.ts",
+        "line": 241,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.selection.ts",
+        "line": 260,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.selection.ts",
+        "line": 305,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.selection.ts",
+        "line": 369,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.selection.ts",
+        "line": 380,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.selectionTool.ts",
+        "line": 809,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.selectionTool.ts",
+        "line": 1457,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.text.ts",
+        "line": 835,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 2117,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 2969,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 3305,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 5554,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 6074,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 6222,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 6799,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 6907,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 10058,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.wrap.ts",
+        "line": 190,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/SearchMenu.tsx",
+        "line": 208,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/SearchMenu.tsx",
+        "line": 211,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/SearchMenu.tsx",
+        "line": 485,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/SearchMenu.tsx",
+        "line": 809,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/Dimension.tsx",
+        "line": 201,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/Dimension.tsx",
+        "line": 269,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/Dimension.tsx",
+        "line": 298,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/MultiDimension.tsx",
+        "line": 291,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/MultiDimension.tsx",
+        "line": 413,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/MultiDimension.tsx",
+        "line": 447,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/utils.ts",
+        "line": 55,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/utils.ts",
+        "line": 195,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/index.ts",
+        "line": 79,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/lasso/index.ts",
+        "line": 122,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/remoteTransforms.ts",
+        "line": 312,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/interactiveScene.ts",
+        "line": 302,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/interactiveScene.ts",
+        "line": 479,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/interactiveScene.ts",
+        "line": 576,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/interactiveScene.ts",
+        "line": 761,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/interactiveScene.ts",
+        "line": 1816,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/interactiveScene.ts",
+        "line": 2151,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/scene/export.ts",
+        "line": 147,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/scene/export.ts",
+        "line": 1232,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 35
+  },
+  "packages/common/src/utils.ts#arrayToMap": {
+    "calls": [
+      {
+        "path": "excalidraw-app/components/DebugCanvas.tsx",
+        "line": 216,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/stickyNote.test.ts",
+        "line": 137,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/stickyNote.test.ts",
+        "line": 275,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/stickyNote.test.ts",
+        "line": 307,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/stickyNote.test.ts",
+        "line": 350,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/stickyNote.test.ts",
+        "line": 382,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/stickyNote.test.ts",
+        "line": 409,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/stickyNote.test.ts",
+        "line": 467,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/stickyNote.test.ts",
+        "line": 509,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/stickyNote.test.ts",
+        "line": 534,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/stickyNote.test.ts",
+        "line": 567,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/stickyNote.test.ts",
+        "line": 607,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/stickyNote.test.ts",
+        "line": 630,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/stickyNote.test.ts",
+        "line": 814,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/stickyNote.test.ts",
+        "line": 850,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/stickyNote.test.ts",
+        "line": 883,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/stickyNote.test.ts",
+        "line": 910,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/stickyNote.test.ts",
+        "line": 935,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/stickyNote.test.ts",
+        "line": 1128,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/stickyNote.test.ts",
+        "line": 1133,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/transform.test.ts",
+        "line": 1432,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/transform.test.ts",
+        "line": 1473,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/transform.test.ts",
+        "line": 1529,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/transform.test.ts",
+        "line": 1590,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/transform.test.ts",
+        "line": 1636,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/transform.test.ts",
+        "line": 1702,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/transform.test.ts",
+        "line": 1808,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/transform.test.ts",
+        "line": 1895,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/transform.test.ts",
+        "line": 2032,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/binding.ts",
+        "line": 1261,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/binding.ts",
+        "line": 2889,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/bounds.ts",
+        "line": 1337,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/bounds.ts",
+        "line": 1636,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/duplicate.ts",
+        "line": 212,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/duplicate.ts",
+        "line": 522,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/elbowArrow.ts",
+        "line": 2426,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/fractionalIndex.ts",
+        "line": 70,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/fractionalIndex.ts",
+        "line": 180,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/fractionalIndex.ts",
+        "line": 226,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/fractionalIndex.ts",
+        "line": 245,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 60,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 147,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 208,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 229,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 287,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 489,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 585,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 664,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 780,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 794,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 833,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 1146,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/listMarker.ts",
+        "line": 248,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/Scene.ts",
+        "line": 378,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/sortElements.ts",
+        "line": 68,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/stickyNote.ts",
+        "line": 152,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/stickyNote.ts",
+        "line": 937,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/transform.ts",
+        "line": 657,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/zindex.ts",
+        "line": 35,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/zindex.ts",
+        "line": 505,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionAlign.tsx",
+        "line": 71,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionBoundText.tsx",
+        "line": 297,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionBoundText.tsx",
+        "line": 317,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionDistribute.tsx",
+        "line": 65,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionDuplicateSelection.tsx",
+        "line": 79,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionDuplicateSelection.tsx",
+        "line": 145,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionElementLock.ts",
+        "line": 61,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionElementLock.ts",
+        "line": 109,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionElementLock.ts",
+        "line": 194,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFinalize.tsx",
+        "line": 393,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFlip.ts",
+        "line": 107,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFrame.ts",
+        "line": 322,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionGroup.tsx",
+        "line": 157,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionGroup.tsx",
+        "line": 186,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionGroup.tsx",
+        "line": 225,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionHistory.tsx",
+        "line": 80,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionHistory.tsx",
+        "line": 123,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionLinearEditor.tsx",
+        "line": 150,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 206,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 389,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 466,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 480,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 2603,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionSelectAll.ts",
+        "line": 62,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionStyles.ts",
+        "line": 101,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionStyles.ts",
+        "line": 104,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/colorTargets.ts",
+        "line": 108,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/clipboard.ts",
+        "line": 150,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.duplicate.ts",
+        "line": 325,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.duplicate.ts",
+        "line": 356,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.duplicate.ts",
+        "line": 456,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.selection.ts",
+        "line": 203,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 3640,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 10815,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 10823,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/CommandPalette/CommandPalette.tsx",
+        "line": 557,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/LayerUI.tsx",
+        "line": 860,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/LibraryMenuItems.tsx",
+        "line": 145,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/index.ts",
+        "line": 60,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/library.ts",
+        "line": 169,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/library.ts",
+        "line": 183,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/library.ts",
+        "line": 615,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/reconcile.ts",
+        "line": 80,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/restore.ts",
+        "line": 919,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/restore.ts",
+        "line": 1013,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/restore.ts",
+        "line": 1015,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/restore.ts",
+        "line": 1073,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/restore.ts",
+        "line": 1207,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/eraser/index.ts",
+        "line": 105,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/lasso/index.ts",
+        "line": 189,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/interactiveScene.ts",
+        "line": 1909,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/scene/export.ts",
+        "line": 211,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/scene/export.ts",
+        "line": 945,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/scene/export.ts",
+        "line": 948,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/scene/export.ts",
+        "line": 1126,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/scene/export.ts",
+        "line": 1216,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/scene/Renderer.ts",
+        "line": 297,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/binding.test.tsx",
+        "line": 394,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/binding.test.tsx",
+        "line": 433,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/binding.test.tsx",
+        "line": 469,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/binding.test.tsx",
+        "line": 754,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/binding.test.tsx",
+        "line": 802,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/bounds.test.ts",
+        "line": 65,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/bounds.test.ts",
+        "line": 71,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/bounds.test.ts",
+        "line": 77,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/bounds.test.ts",
+        "line": 83,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/bounds.test.ts",
+        "line": 98,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/bounds.test.ts",
+        "line": 115,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/bounds.test.ts",
+        "line": 133,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/bounds.test.ts",
+        "line": 157,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/bucketFill.test.ts",
+        "line": 26,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/collision.test.tsx",
+        "line": 103,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/collision.test.tsx",
+        "line": 142,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/collision.test.tsx",
+        "line": 180,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/collision.test.tsx",
+        "line": 224,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/collision.test.tsx",
+        "line": 319,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/collision.test.tsx",
+        "line": 354,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/collision.test.tsx",
+        "line": 384,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/collision.test.tsx",
+        "line": 433,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/collision.test.tsx",
+        "line": 462,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/collision.test.tsx",
+        "line": 479,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/collision.test.tsx",
+        "line": 495,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/collision.test.tsx",
+        "line": 518,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/collision.test.tsx",
+        "line": 551,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/collision.test.tsx",
+        "line": 564,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/collision.test.tsx",
+        "line": 606,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/collision.test.tsx",
+        "line": 622,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/collision.test.tsx",
+        "line": 642,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/collision.test.tsx",
+        "line": 662,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/collision.test.tsx",
+        "line": 669,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/collision.test.tsx",
+        "line": 699,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/collision.test.tsx",
+        "line": 910,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/collision.test.tsx",
+        "line": 926,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/ellipseArc.test.ts",
+        "line": 49,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/ellipseArc.test.ts",
+        "line": 80,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/ellipseArc.test.ts",
+        "line": 99,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/ellipseArc.test.ts",
+        "line": 123,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/ellipseArc.test.ts",
+        "line": 140,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/ellipseArc.test.ts",
+        "line": 159,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/ellipseArc.test.ts",
+        "line": 161,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/ellipseArc.test.ts",
+        "line": 178,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/fractionalIndex.test.ts",
+        "line": 775,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/fractionalIndex.test.ts",
+        "line": 796,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/fractionalIndex.test.ts",
+        "line": 816,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/fractionalIndex.test.ts",
+        "line": 818,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/frame.test.tsx",
+        "line": 218,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/frame.test.tsx",
+        "line": 242,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/frame.test.tsx",
+        "line": 1507,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/frame.test.tsx",
+        "line": 1542,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/frame.test.tsx",
+        "line": 1575,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/frame.test.tsx",
+        "line": 1586,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/frame.test.tsx",
+        "line": 1603,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/groups.test.ts",
+        "line": 52,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/linearElementEditor.test.tsx",
+        "line": 182,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/linearElementEditor.test.tsx",
+        "line": 626,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/linearElementEditor.test.tsx",
+        "line": 762,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/linearElementEditor.test.tsx",
+        "line": 803,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/linearElementEditor.test.tsx",
+        "line": 848,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/linearElementEditor.test.tsx",
+        "line": 959,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/linearElementEditor.test.tsx",
+        "line": 1007,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/linearElementEditor.test.tsx",
+        "line": 1048,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/linearElementEditor.test.tsx",
+        "line": 1204,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/linearElementEditor.test.tsx",
+        "line": 1231,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/linearElementEditor.test.tsx",
+        "line": 1251,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/linearElementEditor.test.tsx",
+        "line": 1272,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/linearElementEditor.test.tsx",
+        "line": 1394,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/linearElementEditor.test.tsx",
+        "line": 1434,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/linearElementEditor.test.tsx",
+        "line": 1472,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/linearElementEditor.test.tsx",
+        "line": 2133,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/resize.test.tsx",
+        "line": 311,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/resize.test.tsx",
+        "line": 570,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/resize.test.tsx",
+        "line": 640,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/resize.test.tsx",
+        "line": 740,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/resize.test.tsx",
+        "line": 796,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/resize.test.tsx",
+        "line": 1390,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/resize.test.tsx",
+        "line": 1595,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/ellipseArc.test.tsx",
+        "line": 197,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/ellipseArc.test.tsx",
+        "line": 698,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/flip.test.tsx",
+        "line": 205,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/flip.test.tsx",
+        "line": 771,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/fonts.test.ts",
+        "line": 1001,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/helpers/ui.ts",
+        "line": 373,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/helpers/ui.ts",
+        "line": 633,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 273,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history.test.tsx",
+        "line": 293,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 57,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 58,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 96,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 97,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 122,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 123,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 149,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 153,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 168,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 172,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 203,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 204,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 228,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 229,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 286,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 287,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 324,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/history/delta.test.tsx",
+        "line": 333,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 174,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 189,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 196,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 211,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 221,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 235,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 246,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 261,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 264,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 273,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 281,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 306,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 308,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 318,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 321,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 324,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 333,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 335,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 356,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 359,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 360,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 369,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 372,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 375,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 392,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 396,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 405,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 409,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 418,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 419,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 426,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 440,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 446,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 467,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 468,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 479,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 480,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 483,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 500,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 502,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 511,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 512,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 514,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 530,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 534,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 539,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 551,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 552,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 553,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 567,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 571,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 572,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 579,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 591,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 595,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 600,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 604,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 626,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 627,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 658,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 663,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 683,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 686,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 698,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 700,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 719,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 722,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 736,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 737,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 757,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 758,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 781,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 817,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 823,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 825,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 828,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 843,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 845,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 857,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 858,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 869,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 872,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 877,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 905,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 909,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 913,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 926,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 928,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 943,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 948,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 962,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 968,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 970,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 981,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 988,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 989,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 990,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 1003,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 1010,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 1012,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 1013,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 1017,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 1032,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 1035,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/remoteTransforms.test.ts",
+        "line": 1075,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/selection.test.tsx",
+        "line": 561,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/selection.test.tsx",
+        "line": 627,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/selection.test.tsx",
+        "line": 1181,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/stickyNotes.test.tsx",
+        "line": 521,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/stickyNotes.test.tsx",
+        "line": 566,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/test-utils.ts",
+        "line": 301,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/wrap.test.tsx",
+        "line": 333,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/wrap.test.tsx",
+        "line": 527,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/viewport.ts",
+        "line": 381,
+        "topLevel": false
+      },
+      {
+        "path": "packages/history/src/delta.ts",
+        "line": 1775,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 69
+  },
+  "packages/element/src/sceneElements.ts#getNonDeletedElements": {
+    "calls": [
+      {
+        "path": "excalidraw-app/components/AI.tsx",
+        "line": 51,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/data/LocalData.ts",
+        "line": 92,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 369,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionAlign.tsx",
+        "line": 109,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionAlign.tsx",
+        "line": 143,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionAlign.tsx",
+        "line": 177,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionAlign.tsx",
+        "line": 211,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionAlign.tsx",
+        "line": 241,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionAlign.tsx",
+        "line": 271,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionBoundText.tsx",
+        "line": 139,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionBoundText.tsx",
+        "line": 274,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionCanvas.tsx",
+        "line": 339,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionCanvas.tsx",
+        "line": 342,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionCanvas.tsx",
+        "line": 382,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionCanvas.tsx",
+        "line": 385,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionCanvas.tsx",
+        "line": 422,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionDeleteSelected.tsx",
+        "line": 142,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionDeleteSelected.tsx",
+        "line": 156,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionDeleteSelected.tsx",
+        "line": 266,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionDeleteSelected.tsx",
+        "line": 287,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionDistribute.tsx",
+        "line": 102,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionDistribute.tsx",
+        "line": 133,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionDuplicateSelection.tsx",
+        "line": 151,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionDuplicateSelection.tsx",
+        "line": 172,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionElementLock.ts",
+        "line": 119,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionElementLock.ts",
+        "line": 199,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFlip.ts",
+        "line": 92,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFrame.ts",
+        "line": 72,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFrame.ts",
+        "line": 201,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFrame.ts",
+        "line": 213,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFrame.ts",
+        "line": 335,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionGroup.tsx",
+        "line": 195,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionGroup.tsx",
+        "line": 213,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionGroup.tsx",
+        "line": 256,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionGroup.tsx",
+        "line": 321,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionLink.tsx",
+        "line": 22,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionLink.tsx",
+        "line": 53,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 248,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 2135,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionSelectAll.ts",
+        "line": 52,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.wrap.ts",
+        "line": 282,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.wrap.ts",
+        "line": 413,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/Dimension.tsx",
+        "line": 270,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/MultiDimension.tsx",
+        "line": 414,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/utils.ts",
+        "line": 240,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/index.ts",
+        "line": 59,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/restore.ts",
+        "line": 1436,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/scene/export.ts",
+        "line": 622,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/scene/export.ts",
+        "line": 1318,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/scene/export.ts",
+        "line": 1499,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/zindex.test.tsx",
+        "line": 114,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 29
+  },
+  "packages/element/src/boundText.ts#getBoundTextElement": {
+    "calls": [
+      {
+        "path": "packages/element/src/__tests__/transform.test.ts",
+        "line": 1476,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/__tests__/transform.test.ts",
+        "line": 1532,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/arrowStacking.ts",
+        "line": 26,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/binding.ts",
+        "line": 1743,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/bounds.ts",
+        "line": 1259,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/bounds.ts",
+        "line": 1697,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/collision.ts",
+        "line": 283,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/dragElements.ts",
+        "line": 129,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/duplicate.ts",
+        "line": 387,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 615,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 694,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/groups.ts",
+        "line": 206,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/groups.ts",
+        "line": 316,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 653,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 844,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 1183,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 2033,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/linearElementEditor.ts",
+        "line": 2338,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/listMarker.ts",
+        "line": 269,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/renderElement.ts",
+        "line": 828,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/renderElement.ts",
+        "line": 975,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/renderElement.ts",
+        "line": 1223,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 510,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 803,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/resizeElements.ts",
+        "line": 1650,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/stickyNote.ts",
+        "line": 158,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/stickyNote.ts",
+        "line": 806,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/stickyNote.ts",
+        "line": 863,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/stickyNote.ts",
+        "line": 960,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/textElement.ts",
+        "line": 209,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/transform.ts",
+        "line": 1132,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionBoundText.tsx",
+        "line": 126,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionBoundText.tsx",
+        "line": 166,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1073,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1084,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1641,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1649,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1971,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1982,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 2070,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 2081,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionStyles.ts",
+        "line": 63,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.ellipseArc.ts",
+        "line": 128,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.text.ts",
+        "line": 477,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.text.ts",
+        "line": 974,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.text.ts",
+        "line": 988,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 5614,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.wrap.ts",
+        "line": 216,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/ConvertElementTypePopup.tsx",
+        "line": 289,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/ConvertElementTypePopup.tsx",
+        "line": 496,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/Angle.tsx",
+        "line": 57,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/Angle.tsx",
+        "line": 85,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/FontSize.tsx",
+        "line": 92,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/MultiAngle.tsx",
+        "line": 61,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/MultiAngle.tsx",
+        "line": 95,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/MultiDimension.tsx",
+        "line": 123,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/MultiFontSize.tsx",
+        "line": 53,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/utils.ts",
+        "line": 178,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/restore.ts",
+        "line": 989,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/eraser/index.ts",
+        "line": 268,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/lasso/utils.ts",
+        "line": 199,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/lasso/utils.ts",
+        "line": 368,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/staticScene.ts",
+        "line": 542,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/staticSvgScene.ts",
+        "line": 415,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/renderer/staticSvgScene.ts",
+        "line": 897,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/wysiwyg/textWysiwyg.tsx",
+        "line": 899,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 36
+  },
+  "packages/element/src/selection.ts#getSelectedElements": {
+    "calls": [
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 999,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/Scene.ts",
+        "line": 212,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/selection.ts",
+        "line": 232,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/showSelectedShapeActions.ts",
+        "line": 27,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/zindex.ts",
+        "line": 38,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/zindex.ts",
+        "line": 506,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionDeleteSelected.tsx",
+        "line": 38,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionDuplicateSelection.tsx",
+        "line": 70,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionDuplicateSelection.tsx",
+        "line": 80,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionElementLink.ts",
+        "line": 22,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionElementLink.ts",
+        "line": 70,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionElementLink.ts",
+        "line": 78,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionElementLink.ts",
+        "line": 97,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionElementLink.ts",
+        "line": 104,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionElementLock.ts",
+        "line": 38,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionElementLock.ts",
+        "line": 166,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFlip.ts",
+        "line": 91,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFrame.ts",
+        "line": 355,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFrame.ts",
+        "line": 363,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionLink.tsx",
+        "line": 42,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionLink.tsx",
+        "line": 46,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 207,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 345,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 641,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1346,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionProperties.tsx",
+        "line": 1861,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionStyles.ts",
+        "line": 97,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionTextAutoResize.ts",
+        "line": 40,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionTextAutoResize.ts",
+        "line": 130,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/colorTargets.ts",
+        "line": 114,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.flowchart.ts",
+        "line": 114,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.flowchart.ts",
+        "line": 136,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.selection.ts",
+        "line": 156,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.selection.ts",
+        "line": 223,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.selectionTool.ts",
+        "line": 677,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 5186,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/CommandPalette/CommandPalette.tsx",
+        "line": 393,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/CommandPalette/CommandPalette.tsx",
+        "line": 430,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/CommandPalette/CommandPalette.tsx",
+        "line": 532,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/CommandPalette/CommandPalette.tsx",
+        "line": 551,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/ElementLinkDialog.tsx",
+        "line": 45,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/EyeDropper.tsx",
+        "line": 78,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/hyperlink/Hyperlink.tsx",
+        "line": 434,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/LayerUI.tsx",
+        "line": 863,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/LibraryMenu.tsx",
+        "line": 178,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/shapeActionPredicates.ts",
+        "line": 166,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/index.ts",
+        "line": 68,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/index.ts",
+        "line": 87,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/snapping.ts",
+        "line": 700,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/frame.test.tsx",
+        "line": 906,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/frame.test.tsx",
+        "line": 970,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/helpers/api.ts",
+        "line": 133,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/lasso.test.tsx",
+        "line": 464,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/lasso.test.tsx",
+        "line": 646,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/lasso.test.tsx",
+        "line": 869,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/lasso.test.tsx",
+        "line": 919,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/lasso.test.tsx",
+        "line": 1198,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/lasso.test.tsx",
+        "line": 1809,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/test-utils.ts",
+        "line": 209,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 33
+  },
+  "packages/element/src/fractionalIndex.ts#syncMovedIndices": {
+    "calls": [
+      {
+        "path": "packages/element/src/frame.ts",
+        "line": 664,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/Scene.ts",
+        "line": 378,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/zindex.ts",
+        "line": 376,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/zindex.ts",
+        "line": 488,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionBoundText.tsx",
+        "line": 297,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionBoundText.tsx",
+        "line": 317,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionDuplicateSelection.tsx",
+        "line": 143,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionFrame.ts",
+        "line": 316,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/actions/actionGroup.tsx",
+        "line": 184,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.duplicate.ts",
+        "line": 325,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.duplicate.ts",
+        "line": 356,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.duplicate.ts",
+        "line": 458,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/restore.ts",
+        "line": 917,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/element/fractionalIndex.test.ts",
+        "line": 848,
+        "topLevel": false
+      },
+      {
+        "path": "packages/history/src/delta.ts",
+        "line": 1776,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 11
+  },
+  "packages/excalidraw/data/restore.ts#restoreElements": {
+    "calls": [
+      {
+        "path": "excalidraw-app/App.tsx",
+        "line": 244,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/App.tsx",
+        "line": 270,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/App.tsx",
+        "line": 587,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/collab/Collab.tsx",
+        "line": 1078,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/data/firebase.ts",
+        "line": 222,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/data/firebase.ts",
+        "line": 244,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/data/firebase.ts",
+        "line": 265,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 3586,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 4612,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/blob.ts",
+        "line": 167,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/restore.ts",
+        "line": 1437,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/scene/export.ts",
+        "line": 623,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/scene/export.ts",
+        "line": 1319,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/scene/export.ts",
+        "line": 1405,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/scene/export.ts",
+        "line": 1499,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 60,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 79,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 91,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 99,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 114,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 120,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 125,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 137,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 146,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 163,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 187,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 235,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 251,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 267,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 289,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 314,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 334,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 350,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 366,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 384,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 409,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 436,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 486,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 515,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 533,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 567,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 615,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 636,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 651,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 670,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 701,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 725,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 757,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 792,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 826,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 847,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 882,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 931,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 980,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 1029,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 1053,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 1074,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 1075,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 1097,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 1363,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 1408,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 1446,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 1462,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 1490,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 1506,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 1537,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 1586,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 1608,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 1642,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/data/restore.test.ts",
+        "line": 1658,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 8
+  },
+  "packages/excalidraw/data/encryption.ts#encryptData": {
+    "calls": [
+      {
+        "path": "excalidraw-app/collab/Portal.tsx",
+        "line": 209,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/collab/Portal.tsx",
+        "line": 265,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/components/ExportToExcalidrawPlus.tsx",
+        "line": 40,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/data/firebase.ts",
+        "line": 98,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabJoin.test.tsx",
+        "line": 131,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabLeave.test.tsx",
+        "line": 101,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 218,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 237,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 1514,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 1519,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabMessageFormat.test.tsx",
+        "line": 1554,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabPointers.test.tsx",
+        "line": 91,
+        "topLevel": false
+      },
+      {
+        "path": "excalidraw-app/tests/collabReconnect.test.tsx",
+        "line": 166,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/data/encode.ts",
+        "line": 303,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 9
+  },
+  "packages/element/src/Scene.ts#Scene.replaceAllElements": {
+    "calls": [
+      {
+        "path": "packages/element/src/arrowStacking.ts",
+        "line": 44,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/Scene.ts",
+        "line": 178,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/Scene.ts",
+        "line": 270,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/Scene.ts",
+        "line": 380,
+        "topLevel": false
+      },
+      {
+        "path": "packages/element/src/transform.ts",
+        "line": 1000,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.clipboard.ts",
+        "line": 628,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.duplicate.ts",
+        "line": 513,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.selectionTool.ts",
+        "line": 1243,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.text.ts",
+        "line": 260,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 3098,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 3522,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 4643,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 4995,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 10065,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 10169,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 10471,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.tsx",
+        "line": 10701,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/App.wrap.ts",
+        "line": 335,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/ConvertElementTypePopup.tsx",
+        "line": 486,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/ConvertElementTypePopup.tsx",
+        "line": 581,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/Dimension.tsx",
+        "line": 215,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/components/Stats/MultiDimension.tsx",
+        "line": 305,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/fonts.test.ts",
+        "line": 1061,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/fonts.test.ts",
+        "line": 1196,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/fonts.test.ts",
+        "line": 1225,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/fonts.test.ts",
+        "line": 1353,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/fonts.test.ts",
+        "line": 1408,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/renderCaches.test.ts",
+        "line": 409,
+        "topLevel": false
+      },
+      {
+        "path": "packages/excalidraw/tests/renderOverrides.test.tsx",
+        "line": 685,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 0
+  }
+}

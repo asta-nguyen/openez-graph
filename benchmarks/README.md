@@ -1,0 +1,136 @@
+# Public benchmark: OpenEZ vs CodeGraph
+
+Everything here runs on two public repositories pinned in [`repos.json`](repos.json), so anyone can
+repeat it. Date: December 2026. OpenEZ: this repository's `beta` branch, no embeddings
+(`EMBEDDING_PROVIDER=none`). CodeGraph: `@colbymchenry/codegraph` 1.6.7, telemetry off.
+
+| Repo       | Language   | Commit    |
+| ---------- | ---------- | --------- |
+| excalidraw | TypeScript | `0d01218` |
+| fastapi    | Python     | `fa94265` |
+
+There are two suites:
+
+- **Suite A** measures the tools directly, with no agent: who calls a function, finding the right
+  file for a question, and speed. It costs nothing to run. Results are below.
+- **Suite B** asks a real coding agent the same questions with no code tool, with OpenEZ, and with
+  CodeGraph. It spends model tokens, so it is ready to run but has no results yet. See
+  [Suite B](#suite-b-real-agents).
+
+## Suite A results
+
+### Who calls a function
+
+Ground truth comes from a compiler-grade reference search, not from either tool: the TypeScript
+language service for excalidraw ([`ts-callers.ts`](scripts/ts-callers.ts)) and jedi for fastapi
+([`py-callers.py`](scripts/py-callers.py)). Only references followed by `(` count as calls.
+
+- **Recall:** share of true call sites the tool reports.
+- **Caller precision:** share of reported callers that contain at least one true call.
+- **Line precision:** share of exact line numbers the tool reports that are true calls.
+
+| Repo (symbols, call sites) | Tool               | Recall | Caller precision | Line precision |
+| -------------------------- | ------------------ | -----: | ---------------: | -------------: |
+| excalidraw (17, 1,426)     | OpenEZ before beta |  0.487 |                – |              – |
+|                            | OpenEZ             |  0.994 |            0.996 |          0.976 |
+|                            | CodeGraph          |  0.999 |            0.670 |          0.757 |
+| fastapi (12, 128)          | OpenEZ             |  0.938 |            1.000 |              – |
+|                            | CodeGraph          |  1.000 |            0.741 |          0.810 |
+
+- Before `beta`, OpenEZ missed calls made outside any function: top-level code, test callbacks and
+  class fields. That was 693 of its 724 misses on excalidraw.
+- CodeGraph's lower precision comes mostly from listing `import` lines as call sites and from
+  attributing module-level calls to the whole file.
+- All 8 OpenEZ misses on fastapi are recursive calls (a function calling itself). OpenEZ's parsers
+  drop self-calls on purpose; this is a known gap.
+
+### Finding the right file
+
+The same questions go to `code_query` (OpenEZ), `codegraph context`, and `codegraph explore` (the
+text of its `codegraph_explore` MCP tool). Each question lists the files that answer it, checked
+against the source. Recall@5: an expected file is in the first five files. MRR: 1 / rank of the first
+expected file. Tokens: size of the text an agent would read.
+
+| Repo       | Suite (questions) | OpenEZ R@5 / MRR | CodeGraph context | CodeGraph explore |
+| ---------- | ----------------- | ---------------- | ----------------- | ----------------- |
+| excalidraw | concept (12)      | 0.67 / 0.46      | 0.33 / 0.13       | 0.42 / 0.26       |
+|            | identifiers (6)   | 1.00 / 1.00      | 1.00 / 0.81       | 1.00 / 1.00       |
+|            | relations (6)     | 1.00 / 1.00      | 0.50 / 0.15       | 1.00 / 0.50       |
+| fastapi    | concept (12)      | 0.75 / 0.56      | 0.58 / 0.39       | 0.50 / 0.45       |
+|            | identifiers (6)   | 1.00 / 1.00      | 1.00 / 1.00       | 1.00 / 1.00       |
+|            | relations (6)     | 1.00 / 1.00      | 1.00 / 0.27       | 1.00 / 0.50       |
+
+| Repo, concept suite | OpenEZ tokens, p50 latency | CodeGraph context | CodeGraph explore |
+| ------------------- | -------------------------- | ----------------- | ----------------- |
+| excalidraw          | 3,806, 48 ms               | 1,110, 552 ms     | 6,267, 450 ms     |
+| fastapi             | 2,497, 50 ms               | 1,626, 464 ms     | 5,489, 413 ms     |
+
+CodeGraph latency includes starting its CLI for each question; OpenEZ runs in process.
+
+### Speed and size
+
+Median of three runs on a clean checkout ([`run-perf.sh`](scripts/run-perf.sh)). OpenEZ builds its
+call graph on the first graph query, so that column is shown separately. One-file update: change one
+file and refresh the index.
+
+| Repo       | Tool      | Full index | First graph query | One-file update | Index size |
+| ---------- | --------- | ---------: | ----------------: | --------------: | ---------: |
+| excalidraw | OpenEZ    |      2.9 s |             1.0 s |          0.30 s |      64 MB |
+|            | CodeGraph |      7.8 s |                 – |          1.67 s |      71 MB |
+| fastapi    | OpenEZ    |      3.8 s |             1.1 s |          0.55 s |      85 MB |
+|            | CodeGraph |      5.5 s |                 – |          1.35 s |      36 MB |
+
+OpenEZ's fastapi index took 28.6 s before a quadratic Python statement splitter was fixed on `beta`.
+
+## Read this before quoting the numbers
+
+- OpenEZ's authors wrote the questions and picked the symbols. Both repos are public, so nothing is
+  held out; treat the concept suites as the least biased part, since they avoid file and symbol
+  names.
+- Eight of the 17 excalidraw symbols were looked at while fixing OpenEZ's caller search, before the
+  symbol list was frozen.
+- jedi's results for methods called on instances were unreliable (it mixed up methods with the same
+  name on different classes), so the fastapi set has functions only. OpenEZ's caller search for
+  Python instance methods is not measured here.
+- Suites are small: one question moves a concept score by about 0.08.
+- OpenEZ concept misses: reconciliation, the text editor overlay and the eraser on excalidraw; OpenAPI
+  schema generation and the request body size limit on fastapi.
+
+## How to run Suite A
+
+```sh
+git clone https://github.com/excalidraw/excalidraw.git && git -C excalidraw checkout 0d01218
+git clone https://github.com/fastapi/fastapi.git && git -C fastapi checkout fa94265
+export EMBEDDING_PROVIDER=none CODEGRAPH_TELEMETRY=0
+bun apps/cli/src/cli.ts init excalidraw && codegraph init excalidraw   # same for fastapi
+
+# Callers: build the truth, then score each tool
+bun benchmarks/scripts/ts-callers.ts excalidraw benchmarks/callers/excalidraw-symbols.json /tmp/ex.json
+python -I benchmarks/scripts/py-callers.py fastapi benchmarks/callers/fastapi-symbols.json > /tmp/fa.json
+bun benchmarks/scripts/score-callers.ts excalidraw /tmp/ex.json openez
+bun benchmarks/scripts/score-callers.ts excalidraw /tmp/ex.json codegraph
+
+# Finding files
+bun benchmarks/scripts/run-retrieval.ts excalidraw benchmarks/questions/excalidraw openez
+bun benchmarks/scripts/run-retrieval.ts excalidraw benchmarks/questions/excalidraw codegraph-explore
+
+# Speed and size
+benchmarks/scripts/run-perf.sh excalidraw packages/element/src/mutateElement.ts
+```
+
+The committed `callers/*-truth.json` files are the truth used for the tables above.
+
+## Suite B: real agents
+
+[`agent/questions.json`](agent/questions.json) holds 10 tasks (5 per repo): find callers, trace a
+flow, and assess the impact of a change. Each lists names a correct answer must mention.
+[`agent/run-agents.sh`](agent/run-agents.sh) runs Claude Code headless (`claude -p`) on each task three
+ways, with only that setup's MCP server loaded: no code tool, OpenEZ, and CodeGraph. It then prints
+how many answers are complete and the median tokens, turns, cost and time per setup.
+
+```sh
+RUNS=3 benchmarks/agent/run-agents.sh <dir with excalidraw and fastapi> benchmarks/agent/results
+```
+
+It uses your own Claude Code login and spends tokens: 30 agent runs per `RUNS`. No results are
+published yet.

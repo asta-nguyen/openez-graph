@@ -1,0 +1,45 @@
+[
+  {
+    "query": "what calls jsonable_encoder",
+    "expectedPaths": [
+      "fastapi/exception_handlers.py",
+      "fastapi/openapi/docs.py",
+      "fastapi/openapi/utils.py",
+      "fastapi/routing.py",
+      "docs_src/body_updates/tutorial001.py",
+      "docs_src/body_updates/tutorial002.py",
+      "docs_src/encoder/tutorial001.py",
+      "docs_src/handling_errors/tutorial005.py",
+      "docs_src/response_directly/tutorial001.py",
+      "tests/test_jsonable_encoder.py",
+      "tests/test_security_websockets.py"
+    ]
+  },
+  {
+    "query": "what calls get_openapi",
+    "expectedPaths": [
+      "fastapi/applications.py",
+      "docs_src/extending_openapi/tutorial001.py",
+      "tests/test_router_include_context.py"
+    ]
+  },
+  {
+    "query": "what calls get_dependant",
+    "expectedPaths": ["fastapi/routing.py", "tests/test_parameter_extraction.py"]
+  },
+  { "query": "what calls wrap_app_with_body_limit", "expectedPaths": ["fastapi/routing.py"] },
+  {
+    "query": "what calls format_sse_event",
+    "expectedPaths": ["fastapi/routing.py", "tests/test_sse.py"]
+  },
+  {
+    "query": "what calls get_swagger_ui_html",
+    "expectedPaths": [
+      "fastapi/applications.py",
+      "docs_src/custom_docs_ui/tutorial001.py",
+      "docs_src/custom_docs_ui/tutorial002.py",
+      "tests/test_local_docs.py",
+      "tests/test_swagger_ui_escape.py"
+    ]
+  }
+]
