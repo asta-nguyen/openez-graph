@@ -102,33 +102,48 @@ export interface PythonStatement {
  *  separates, bracket-open lines and trailing backslashes continue. */
 export function pythonLogicalStatements(blanked: string, firstLine = 1): PythonStatement[] {
   const statements: PythonStatement[] = [];
-  let cur = "";
+  // Pieces of the current statement, joined once when it ends. Appending to
+  // one string and trimming it per character was quadratic: a 7,000-line
+  // call expression took seconds.
+  let parts: string[] = [];
+  let hasText = false;
   let curStart = 0;
   let depth = 0;
   const push = () => {
-    if (cur.trim()) statements.push({ text: cur, startLine: curStart });
-    cur = "";
+    if (hasText) statements.push({ text: parts.join(""), startLine: curStart });
+    parts = [];
+    hasText = false;
   };
   const lines = blanked.split("\n");
   for (let li = 0; li < lines.length; li++) {
     const lineNo = firstLine + li;
-    for (const c of lines[li]) {
+    const line = lines[li]!;
+    let pieceStart = 0;
+    for (let ci = 0; ci < line.length; ci++) {
+      const c = line[ci]!;
       if (depth === 0 && c === ";") {
+        parts.push(line.slice(pieceStart, ci));
+        pieceStart = ci + 1;
         push();
         continue;
       }
-      if (!cur.trim()) curStart = lineNo;
-      cur += c;
+      if (!hasText && c.trim()) {
+        hasText = true;
+        curStart = lineNo;
+      }
       if (c === "(" || c === "[" || c === "{") depth++;
       else if (c === ")" || c === "]" || c === "}") depth = Math.max(0, depth - 1);
     }
-    const trimmedEnd = cur.trimEnd();
-    if (depth <= 0 && !trimmedEnd.endsWith("\\")) {
+    parts.push(line.slice(pieceStart));
+    const last = parts[parts.length - 1]!.trimEnd();
+    if (depth <= 0 && !last.endsWith("\\")) {
       push();
-    } else {
+    } else if (last.endsWith("\\")) {
       // A trailing backslash continues the statement — drop the marker so
       // `import a, \` + `b` parses as `import a, b`.
-      cur = trimmedEnd.endsWith("\\") ? `${trimmedEnd.slice(0, -1)} ` : `${cur}\n`;
+      parts[parts.length - 1] = `${last.slice(0, -1)} `;
+    } else {
+      parts.push("\n");
     }
   }
   push();
