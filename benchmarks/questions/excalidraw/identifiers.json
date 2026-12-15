@@ -1,0 +1,11 @@
+[
+  { "query": "mutateElement", "expectedPaths": ["packages/element/src/mutateElement.ts"] },
+  { "query": "restoreElements", "expectedPaths": ["packages/excalidraw/data/restore.ts"] },
+  { "query": "exportToCanvas", "expectedPaths": ["packages/excalidraw/scene/export.ts"] },
+  {
+    "query": "LinearElementEditor",
+    "expectedPaths": ["packages/element/src/linearElementEditor.ts"]
+  },
+  { "query": "getCommonBounds", "expectedPaths": ["packages/element/src/bounds.ts"] },
+  { "query": "ActionManager", "expectedPaths": ["packages/excalidraw/actions/manager.tsx"] }
+]

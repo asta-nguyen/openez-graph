@@ -1,0 +1,14 @@
+[
+  { "file": "fastapi/dependencies/utils.py", "name": "solve_dependencies", "line": 690 },
+  { "file": "fastapi/dependencies/utils.py", "name": "get_dependant", "line": 338 },
+  { "file": "fastapi/dependencies/utils.py", "name": "get_typed_signature", "line": 280 },
+  { "file": "fastapi/dependencies/utils.py", "name": "request_body_to_args", "line": 1245 },
+  { "file": "fastapi/dependencies/utils.py", "name": "analyze_param", "line": 458 },
+  { "file": "fastapi/encoders.py", "name": "jsonable_encoder", "line": 129 },
+  { "file": "fastapi/openapi/utils.py", "name": "get_openapi", "line": 577 },
+  { "file": "fastapi/openapi/docs.py", "name": "get_swagger_ui_html", "line": 40 },
+  { "file": "fastapi/routing.py", "name": "serialize_response", "line": 336 },
+  { "file": "fastapi/routing.py", "name": "get_request_handler", "line": 413 },
+  { "file": "fastapi/utils.py", "name": "create_model_field", "line": 58 },
+  { "file": "fastapi/utils.py", "name": "is_body_allowed_for_status_code", "line": 26 }
+]

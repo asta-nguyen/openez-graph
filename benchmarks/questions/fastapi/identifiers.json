@@ -1,0 +1,8 @@
+[
+  { "query": "jsonable_encoder", "expectedPaths": ["fastapi/encoders.py"] },
+  { "query": "solve_dependencies", "expectedPaths": ["fastapi/dependencies/utils.py"] },
+  { "query": "APIRouter", "expectedPaths": ["fastapi/routing.py"] },
+  { "query": "OAuth2PasswordBearer", "expectedPaths": ["fastapi/security/oauth2.py"] },
+  { "query": "get_swagger_ui_html", "expectedPaths": ["fastapi/openapi/docs.py"] },
+  { "query": "UploadFile", "expectedPaths": ["fastapi/datastructures.py"] }
+]

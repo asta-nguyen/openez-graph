@@ -1,5 +1,8 @@
 # Retrieval benchmark: OpenEZ vs Graphify
 
+A newer comparison with CodeGraph runs on public repositories and can be reproduced: see
+[benchmarks/README.md](benchmarks/README.md).
+
 Date: 2026-11-06. OpenEZ: release 1.7.0, default configuration, no embeddings. Graphify:
 `graphifyy` 0.9.103 with `--code-only`, which makes no LLM calls.
 

@@ -1,0 +1,48 @@
+[
+  {
+    "query": "what calls restoreElements",
+    "expectedPaths": [
+      "excalidraw-app/App.tsx",
+      "excalidraw-app/collab/Collab.tsx",
+      "excalidraw-app/data/firebase.ts",
+      "packages/excalidraw/components/App.tsx",
+      "packages/excalidraw/data/blob.ts",
+      "packages/excalidraw/scene/export.ts",
+      "examples/with-script-in-browser/components/ExampleApp.tsx"
+    ]
+  },
+  {
+    "query": "what calls bumpVersion",
+    "expectedPaths": [
+      "packages/element/src/duplicate.ts",
+      "packages/excalidraw/components/ConvertElementTypePopup.tsx",
+      "packages/excalidraw/data/restore.ts",
+      "packages/excalidraw/wysiwyg/textWysiwyg.tsx"
+    ]
+  },
+  {
+    "query": "what calls encryptData",
+    "expectedPaths": [
+      "excalidraw-app/collab/Portal.tsx",
+      "excalidraw-app/components/ExportToExcalidrawPlus.tsx",
+      "excalidraw-app/data/firebase.ts",
+      "packages/excalidraw/data/encode.ts"
+    ]
+  },
+  {
+    "query": "what calls reconcileElements",
+    "expectedPaths": [
+      "excalidraw-app/App.tsx",
+      "excalidraw-app/collab/Collab.tsx",
+      "excalidraw-app/data/firebase.ts"
+    ]
+  },
+  {
+    "query": "what calls snapDraggedElements",
+    "expectedPaths": ["packages/excalidraw/components/App.selectionTool.ts"]
+  },
+  {
+    "query": "what calls textWysiwyg",
+    "expectedPaths": ["packages/excalidraw/components/App.text.ts"]
+  }
+]

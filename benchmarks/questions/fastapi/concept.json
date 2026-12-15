@@ -1,0 +1,50 @@
+[
+  {
+    "query": "how are dependencies resolved for each request",
+    "expectedPaths": ["fastapi/dependencies/utils.py"]
+  },
+  {
+    "query": "where is the OpenAPI schema generated",
+    "expectedPaths": ["fastapi/openapi/utils.py"]
+  },
+  {
+    "query": "how are arbitrary objects converted to JSON-compatible data",
+    "expectedPaths": ["fastapi/encoders.py"]
+  },
+  {
+    "query": "where is the HTML for the interactive API documentation page produced",
+    "expectedPaths": ["fastapi/openapi/docs.py"]
+  },
+  {
+    "query": "how is the maximum request body size enforced",
+    "expectedPaths": ["fastapi/_body_limit.py"]
+  },
+  {
+    "query": "how are server-sent events formatted and streamed",
+    "expectedPaths": ["fastapi/sse.py"]
+  },
+  {
+    "query": "how is a bearer token read from the Authorization header in the OAuth2 password flow",
+    "expectedPaths": ["fastapi/security/oauth2.py"]
+  },
+  {
+    "query": "how are request validation errors turned into a 422 response",
+    "expectedPaths": ["fastapi/exception_handlers.py"]
+  },
+  {
+    "query": "where are tasks scheduled to run after the response is sent",
+    "expectedPaths": ["fastapi/background.py"]
+  },
+  {
+    "query": "how is the returned value validated and filtered by the response model",
+    "expectedPaths": ["fastapi/routing.py"]
+  },
+  {
+    "query": "how are HTTP basic auth credentials parsed",
+    "expectedPaths": ["fastapi/security/http.py"]
+  },
+  {
+    "query": "where are limits on the number of form fields and uploaded files defined",
+    "expectedPaths": ["fastapi/_form_limits.py"]
+  }
+]

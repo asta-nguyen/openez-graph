@@ -156,7 +156,9 @@ Recall@5 / MRR, measured 2026-11-06 with no embeddings against Graphify 0.9.103 
 those questions. The desktop app's concept suite is the fairest row, because it was written first
 and never tuned against; both tools miss most questions phrased differently from the code. Suites
 are small (4 to 15 questions), and warm query latency is comparable.
-See [BENCHMARK.md](BENCHMARK.md) for documentation questions, speed, and caveats.
+See [BENCHMARK.md](BENCHMARK.md) for documentation questions, speed, and caveats, and
+[benchmarks/](benchmarks/README.md) for a public, reproducible comparison with CodeGraph on
+excalidraw and fastapi: callers, file retrieval, speed, and a ready-to-run agent suite.
 
 ### Embedding configuration
 

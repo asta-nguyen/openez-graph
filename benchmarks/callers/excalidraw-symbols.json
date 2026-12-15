@@ -1,0 +1,19 @@
+[
+  { "file": "packages/element/src/mutateElement.ts", "name": "mutateElement" },
+  { "file": "packages/element/src/mutateElement.ts", "name": "newElementWith" },
+  { "file": "packages/element/src/mutateElement.ts", "name": "bumpVersion" },
+  { "file": "packages/element/src/bounds.ts", "name": "getElementAbsoluteCoords" },
+  { "file": "packages/element/src/bounds.ts", "name": "getCommonBounds" },
+  { "file": "packages/element/src/typeChecks.ts", "name": "isTextElement" },
+  { "file": "packages/element/src/typeChecks.ts", "name": "isBindingElement" },
+  { "file": "packages/element/src/typeChecks.ts", "name": "isArrowElement" },
+  { "file": "packages/element/src/typeChecks.ts", "name": "isFrameLikeElement" },
+  { "file": "packages/common/src/utils.ts", "name": "arrayToMap" },
+  { "file": "packages/element/src/sceneElements.ts", "name": "getNonDeletedElements" },
+  { "file": "packages/element/src/boundText.ts", "name": "getBoundTextElement" },
+  { "file": "packages/element/src/selection.ts", "name": "getSelectedElements" },
+  { "file": "packages/element/src/fractionalIndex.ts", "name": "syncMovedIndices" },
+  { "file": "packages/excalidraw/data/restore.ts", "name": "restoreElements" },
+  { "file": "packages/excalidraw/data/encryption.ts", "name": "encryptData" },
+  { "file": "packages/element/src/Scene.ts", "name": "Scene.replaceAllElements" }
+]

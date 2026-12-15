@@ -1,0 +1,702 @@
+{
+  "fastapi/dependencies/utils.py#solve_dependencies": {
+    "calls": [
+      {
+        "path": "fastapi/dependencies/utils.py",
+        "line": 764,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/routing.py",
+        "line": 535,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/routing.py",
+        "line": 854,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/routing.py",
+        "line": 2397,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/routing.py",
+        "line": 2783,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 4
+  },
+  "fastapi/dependencies/utils.py#get_dependant": {
+    "calls": [
+      {
+        "path": "fastapi/dependencies/utils.py",
+        "line": 187,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/dependencies/utils.py",
+        "line": 398,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/dependencies/utils.py",
+        "line": 755,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/routing.py",
+        "line": 938,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_parameter_extraction.py",
+        "line": 46,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_parameter_extraction.py",
+        "line": 100,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_parameter_extraction.py",
+        "line": 157,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_parameter_extraction.py",
+        "line": 195,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_parameter_extraction.py",
+        "line": 285,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 0
+  },
+  "fastapi/dependencies/utils.py#get_typed_signature": {
+    "calls": [
+      {
+        "path": "fastapi/dependencies/utils.py",
+        "line": 361,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 0
+  },
+  "fastapi/dependencies/utils.py#request_body_to_args": {
+    "calls": [
+      {
+        "path": "fastapi/dependencies/utils.py",
+        "line": 841,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_parameter_extraction.py",
+        "line": 110,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_parameter_extraction.py",
+        "line": 159,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_parameter_extraction.py",
+        "line": 290,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 0
+  },
+  "fastapi/dependencies/utils.py#analyze_param": {
+    "calls": [
+      {
+        "path": "fastapi/dependencies/utils.py",
+        "line": 364,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 0
+  },
+  "fastapi/encoders.py#jsonable_encoder": {
+    "calls": [
+      {
+        "path": "docs_src/body_updates/tutorial001.py",
+        "line": 30,
+        "topLevel": false
+      },
+      {
+        "path": "docs_src/body_updates/tutorial002.py",
+        "line": 34,
+        "topLevel": false
+      },
+      {
+        "path": "docs_src/encoder/tutorial001.py",
+        "line": 21,
+        "topLevel": false
+      },
+      {
+        "path": "docs_src/handling_errors/tutorial005.py",
+        "line": 14,
+        "topLevel": false
+      },
+      {
+        "path": "docs_src/response_directly/tutorial001.py",
+        "line": 20,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/encoders.py",
+        "line": 253,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/encoders.py",
+        "line": 262,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/encoders.py",
+        "line": 298,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/encoders.py",
+        "line": 307,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/encoders.py",
+        "line": 322,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/encoders.py",
+        "line": 356,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/exception_handlers.py",
+        "line": 25,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/exception_handlers.py",
+        "line": 33,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/openapi/docs.py",
+        "line": 172,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/openapi/docs.py",
+        "line": 186,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/openapi/utils.py",
+        "line": 140,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/openapi/utils.py",
+        "line": 214,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/openapi/utils.py",
+        "line": 216,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/openapi/utils.py",
+        "line": 249,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/openapi/utils.py",
+        "line": 253,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/openapi/utils.py",
+        "line": 663,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/routing.py",
+        "line": 376,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/routing.py",
+        "line": 574,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/routing.py",
+        "line": 597,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 77,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 78,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 79,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 80,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 81,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 89,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 90,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 91,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 92,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 93,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 102,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 103,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 104,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 105,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 106,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 115,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 116,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 117,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 118,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 119,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 127,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 128,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 129,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 130,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 131,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 137,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 154,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 156,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 169,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 174,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 184,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 189,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 190,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 191,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 192,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 195,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 196,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 197,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 198,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 207,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 208,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 211,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 214,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 228,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 233,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 238,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 251,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 265,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 275,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 285,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 291,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 296,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 301,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 306,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 311,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 313,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 322,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 327,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_jsonable_encoder.py",
+        "line": 345,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_security_websockets.py",
+        "line": 143,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 0
+  },
+  "fastapi/openapi/utils.py#get_openapi": {
+    "calls": [
+      {
+        "path": "docs_src/extending_openapi/tutorial001.py",
+        "line": 15,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/applications.py",
+        "line": 1129,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_router_include_context.py",
+        "line": 171,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_router_include_context.py",
+        "line": 195,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 0
+  },
+  "fastapi/openapi/docs.py#get_swagger_ui_html": {
+    "calls": [
+      {
+        "path": "docs_src/custom_docs_ui/tutorial001.py",
+        "line": 13,
+        "topLevel": false
+      },
+      {
+        "path": "docs_src/custom_docs_ui/tutorial002.py",
+        "line": 16,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/applications.py",
+        "line": 1172,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_local_docs.py",
+        "line": 11,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_local_docs.py",
+        "line": 22,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_swagger_ui_escape.py",
+        "line": 6,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_swagger_ui_escape.py",
+        "line": 18,
+        "topLevel": false
+      },
+      {
+        "path": "tests/test_swagger_ui_escape.py",
+        "line": 29,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 1
+  },
+  "fastapi/routing.py#serialize_response": {
+    "calls": [
+      {
+        "path": "fastapi/routing.py",
+        "line": 791,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 0
+  },
+  "fastapi/routing.py#get_request_handler": {
+    "calls": [
+      {
+        "path": "fastapi/routing.py",
+        "line": 1335,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 5
+  },
+  "fastapi/utils.py#create_model_field": {
+    "calls": [
+      {
+        "path": "fastapi/dependencies/utils.py",
+        "line": 602,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/dependencies/utils.py",
+        "line": 1508,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/routing.py",
+        "line": 1143,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/routing.py",
+        "line": 1204,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/routing.py",
+        "line": 1213,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 0
+  },
+  "fastapi/utils.py#is_body_allowed_for_status_code": {
+    "calls": [
+      {
+        "path": "fastapi/exception_handlers.py",
+        "line": 13,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/openapi/utils.py",
+        "line": 411,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/routing.py",
+        "line": 812,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/routing.py",
+        "line": 1139,
+        "topLevel": false
+      },
+      {
+        "path": "fastapi/routing.py",
+        "line": 1200,
+        "topLevel": false
+      }
+    ],
+    "otherReferences": 0
+  }
+}

@@ -1,0 +1,73 @@
+[
+  {
+    "id": "ex-callers-restore",
+    "repo": "excalidraw",
+    "prompt": "In this repository, which non-test functions call restoreElements? Give file path and function name for each.",
+    "mustMention": [
+      "excalidraw-app/data/firebase.ts",
+      "excalidraw-app/collab/Collab.tsx",
+      "packages/excalidraw/components/App.tsx"
+    ]
+  },
+  {
+    "id": "ex-callers-reconcile",
+    "repo": "excalidraw",
+    "prompt": "Where is reconcileElements defined, and which non-test code calls it?",
+    "mustMention": [
+      "packages/excalidraw/data/reconcile.ts",
+      "excalidraw-app/collab/Collab.tsx",
+      "excalidraw-app/data/firebase.ts"
+    ]
+  },
+  {
+    "id": "ex-concept-encrypt",
+    "repo": "excalidraw",
+    "prompt": "How is scene data encrypted before it is shared by link? Name the file and function that do the encryption.",
+    "mustMention": ["packages/excalidraw/data/encryption.ts", "encryptData"]
+  },
+  {
+    "id": "ex-concept-elbow",
+    "repo": "excalidraw",
+    "prompt": "Which file routes right-angle (elbow) arrows around shapes?",
+    "mustMention": ["packages/element/src/elbowArrow.ts"]
+  },
+  {
+    "id": "ex-impact-mutate",
+    "repo": "excalidraw",
+    "prompt": "If I change the signature of mutateElement, which non-test files outside packages/element would I need to update? List the files.",
+    "mustMention": [
+      "packages/excalidraw/components/App.tsx",
+      "packages/excalidraw/actions/actionFrame.ts"
+    ]
+  },
+  {
+    "id": "fa-callers-request-handler",
+    "repo": "fastapi",
+    "prompt": "Which function calls get_request_handler, and on which line?",
+    "mustMention": ["fastapi/routing.py", "get_route_handler"]
+  },
+  {
+    "id": "fa-callers-serialize",
+    "repo": "fastapi",
+    "prompt": "Where is serialize_response called from?",
+    "mustMention": ["fastapi/routing.py", "get_request_handler"]
+  },
+  {
+    "id": "fa-concept-openapi",
+    "repo": "fastapi",
+    "prompt": "Where is the OpenAPI schema generated? Name the file and the main function.",
+    "mustMention": ["fastapi/openapi/utils.py", "get_openapi"]
+  },
+  {
+    "id": "fa-concept-encoder",
+    "repo": "fastapi",
+    "prompt": "How are arbitrary Python objects converted to JSON-compatible data in this codebase? Name the function and file.",
+    "mustMention": ["fastapi/encoders.py", "jsonable_encoder"]
+  },
+  {
+    "id": "fa-impact-dependant",
+    "repo": "fastapi",
+    "prompt": "Which non-test functions call get_dependant? Give file path and function name for each.",
+    "mustMention": ["fastapi/dependencies/utils.py", "fastapi/routing.py"]
+  }
+]
