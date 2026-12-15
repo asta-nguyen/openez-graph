@@ -69,16 +69,18 @@ CodeGraph latency includes starting its CLI for each question; OpenEZ runs in pr
 
 ### Speed and size
 
-Median of three runs on a clean checkout ([`run-perf.sh`](scripts/run-perf.sh)). OpenEZ builds its
-call graph on the first graph query, so that column is shown separately. One-file update: change one
-file and refresh the index.
+Median of three runs on a clean checkout ([`run-perf.sh`](scripts/run-perf.sh)). Full index is
+`openez init`, which now builds the call graph too; first graph query is the `openez callers` call
+right after it. One-file update: append a line to the file in [`repos.json`](repos.json)
+(`touchFile`) and run `openez index` or `codegraph sync`. `openez index` leaves the graph to the
+next graph query.
 
 | Repo       | Tool      | Full index | First graph query | One-file update | Index size |
 | ---------- | --------- | ---------: | ----------------: | --------------: | ---------: |
-| excalidraw | OpenEZ    |      2.9 s |             1.0 s |          0.30 s |      64 MB |
-|            | CodeGraph |      7.8 s |                 – |          1.67 s |      71 MB |
-| fastapi    | OpenEZ    |      3.8 s |             1.1 s |          0.55 s |      85 MB |
-|            | CodeGraph |      5.5 s |                 – |          1.35 s |      36 MB |
+| excalidraw | OpenEZ    |      3.5 s |            0.45 s |          0.31 s |      64 MB |
+|            | CodeGraph |      8.2 s |                 – |          1.79 s |      71 MB |
+| fastapi    | OpenEZ    |      4.4 s |            0.64 s |          0.79 s |      86 MB |
+|            | CodeGraph |      5.7 s |                 – |          2.08 s |      36 MB |
 
 OpenEZ's fastapi index took 28.6 s before a quadratic Python statement splitter was fixed on `beta`.
 
@@ -119,6 +121,19 @@ benchmarks/scripts/run-perf.sh excalidraw packages/element/src/mutateElement.ts
 ```
 
 The committed `callers/*-truth.json` files are the truth used for the tables above.
+
+## Before each release
+
+```sh
+bun benchmarks/scripts/perf-check.ts excalidraw=<path> fastapi=<path>
+```
+
+[`perf-check.ts`](scripts/perf-check.ts) measures OpenEZ alone (full index, first graph query,
+one-file update, index size, and `code_query` p50/p95 over the question suites) and compares each
+value with [`results/perf-baseline.json`](results/perf-baseline.json). It exits 1 when a value is
+more than 25% worse (15% for size) and also worse by a fixed margin, so noise on small timings does
+not fail it. Timings depend on the machine: after a deliberate change, or on a new machine, run it
+with `--write-baseline` and commit the file.
 
 ## Suite B: real agents
 

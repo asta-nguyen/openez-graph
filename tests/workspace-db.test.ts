@@ -136,6 +136,34 @@ describe("createWorkspaceRepository", () => {
     expect(await repo.findGraphNode("file", "stale.ts")).toBeNull();
   });
 
+  it("rejects a graph snapshot with an edge to a missing node and keeps the old graph", async () => {
+    const repo = createWorkspaceRepository(tempRoot);
+    repo.replaceGraphArtifacts({
+      buildEpoch: 1,
+      nodes: [
+        { id: "a", type: "file", label: "a.ts", metadata: "{}" },
+        { id: "b", type: "file", label: "b.ts", metadata: "{}" },
+      ],
+      edges: [{ id: "e1", fromNodeId: "a", toNodeId: "b", type: "imports" }],
+    });
+
+    expect(() =>
+      repo.replaceGraphArtifacts({
+        buildEpoch: 2,
+        nodes: [{ id: "c", type: "file", label: "c.ts", metadata: "{}" }],
+        edges: [{ id: "e2", fromNodeId: "c", toNodeId: "missing", type: "imports" }],
+      }),
+    ).toThrow("1 edges to missing nodes");
+
+    expect(await repo.findGraphNode("file", "a.ts")).not.toBeNull();
+    expect(await repo.findGraphNode("file", "c.ts")).toBeNull();
+    // Foreign keys are back on for the rest of the connection.
+    const [pragma] = (await repo.queryRaw("PRAGMA foreign_keys")) as Array<{
+      foreign_keys: number;
+    }>;
+    expect(pragma?.foreign_keys).toBe(1);
+  });
+
   it("rejects graph snapshots when the stored fencing epoch is invalid", async () => {
     const repo = createWorkspaceRepository(tempRoot);
     await repo.queryRaw(

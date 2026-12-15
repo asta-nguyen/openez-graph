@@ -20,6 +20,7 @@
     "mcp": "pnpm --filter @openez-graph/cli openez serve --mcp",
     "benchmark:retrieval": "OPENEZ_RUN_BENCHMARK=1 bun test tests/embed-benchmark.test.ts",
     "benchmark:retrieval:embeddings": "OPENEZ_RUN_BENCHMARK=1 OPENEZ_BENCHMARK_EMBEDDINGS=1 bun test tests/embed-benchmark.test.ts",
+    "benchmark:perf": "bun benchmarks/scripts/perf-check.ts",
     "typecheck": "turbo run typecheck",
     "test": "bun test",
     "format": "prettier --write \"**/*.{ts,tsx,js,jsx,json,md,yml,yaml}\" --ignore-path .prettierignore",

@@ -1,0 +1,21 @@
+{
+  "note": "Machine-dependent; compare runs on the same machine.",
+  "repos": {
+    "excalidraw": {
+      "indexMs": 3621,
+      "firstQueryMs": 434,
+      "updateOneFileMs": 312,
+      "sizeMb": 64,
+      "queryP50Ms": 45,
+      "queryP95Ms": 245
+    },
+    "fastapi": {
+      "indexMs": 4423,
+      "firstQueryMs": 629,
+      "updateOneFileMs": 752,
+      "sizeMb": 86,
+      "queryP50Ms": 55,
+      "queryP95Ms": 226
+    }
+  }
+}

@@ -2,7 +2,8 @@
 # Suite A, speed and size: full index, first query (openez builds its graph
 # then), single-file update, and index size, for openez and CodeGraph.
 # Median of RUNS runs (default 3). The repo must be a clean git checkout.
-#   benchmarks/scripts/run-perf.sh <repoRoot> <fileToTouch> [codegraphBin]
+# Pass "none" as codegraphBin to measure openez only ("codegraph" is then null).
+#   benchmarks/scripts/run-perf.sh <repoRoot> <fileToTouch> [codegraphBin|none]
 set -euo pipefail
 repo=$(cd "$1" && pwd)
 touch_file=$2
@@ -30,6 +31,7 @@ for _ in $(seq "$runs"); do
   git checkout -q -- "$touch_file"
   "${openez[@]}" index . >/dev/null 2>&1
 
+  [ "$codegraph" = none ] && continue
   rm -rf .codegraph
   cg_index+=("$(ms "$codegraph" init .)")
   touch_once
@@ -39,11 +41,16 @@ for _ in $(seq "$runs"); do
 done
 
 size() { du -sm "$1" | cut -f1; }
+if [ "$codegraph" = none ]; then
+  cg_json=null
+else
+  cg_json="{ \"indexMs\": $(median "${cg_index[@]}"), \"updateOneFileMs\": $(median "${cg_update[@]}"), \"sizeMb\": $(size .codegraph) }"
+fi
 cat <<JSON
 {
   "repo": "$(basename "$repo")",
   "runs": $runs,
   "openez": { "indexMs": $(median "${oz_index[@]}"), "firstQueryMs": $(median "${oz_first[@]}"), "updateOneFileMs": $(median "${oz_update[@]}"), "sizeMb": $(size .openez) },
-  "codegraph": { "indexMs": $(median "${cg_index[@]}"), "updateOneFileMs": $(median "${cg_update[@]}"), "sizeMb": $(size .codegraph) }
+  "codegraph": $cg_json
 }
 JSON
