@@ -129,6 +129,7 @@ export interface ExtractedSymbol {
   content?: string;
   decorators?: string[];
   receiver?: string;
+  heritage?: Array<{ kind: "extends" | "implements"; target: string }>;
 }
 
 export interface IndexedCodeResult {

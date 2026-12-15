@@ -154,8 +154,8 @@ describe("parsed_documents fallback cache (native parser unavailable)", () => {
     resetNativeParserCache();
   });
 
-  test("second graph build reuses fallback-v9 cache and performs zero fallback parses", async () => {
-    // Only assert fallback-v9 behavior when the native extension is unavailable.
+  test("second graph build reuses fallback-v10 cache and performs zero fallback parses", async () => {
+    // Only assert fallback-v10 behavior when the native extension is unavailable.
     resetNativeParserCache();
     if (resolveNativeParser()) return;
 
@@ -170,7 +170,7 @@ describe("parsed_documents fallback cache (native parser unavailable)", () => {
     const doc = await repo.getDocumentByPath("src/app.py");
     expect(doc).not.toBeNull();
 
-    // Overwrite the cached parse result with a fallback-v9 tag, simulating a
+    // Overwrite the cached parse result with a fallback-v10 tag, simulating a
     // prior build that parsed via the fallback parser (the version
     // buildGraphGeneration expects when native is unavailable).
     repo.insertParsedDocument({
@@ -182,26 +182,26 @@ describe("parsed_documents fallback cache (native parser unavailable)", () => {
       imports: "[]",
       calls: "[]",
       calledIdentifiers: "[]",
-      parserVersion: "fallback-v9",
+      parserVersion: "fallback-v10",
     });
 
     const cachedBefore = repo.getParsedDocument(doc!.id);
-    expect(cachedBefore?.parserVersion).toBe("fallback-v9");
+    expect(cachedBefore?.parserVersion).toBe("fallback-v10");
     const parsedAtFirst = cachedBefore!.parsedAt;
     const symbolsBefore = cachedBefore!.symbols;
 
-    // First graph build: cache hit (fallback-v9 matches expected version) —
+    // First graph build: cache hit (fallback-v10 matches expected version) —
     // no re-parse, so parsed_at must not advance.
     await buildGraphGeneration(workspace.id, workspaceRoot, 1, 1);
     const cachedAfterFirst = repo.getParsedDocument(doc!.id);
-    expect(cachedAfterFirst?.parserVersion).toBe("fallback-v9");
+    expect(cachedAfterFirst?.parserVersion).toBe("fallback-v10");
     expect(cachedAfterFirst!.parsedAt).toBe(parsedAtFirst);
     expect(cachedAfterFirst!.symbols).toBe(symbolsBefore);
 
     // Second graph build: still a cache hit — zero fallback parses.
     await buildGraphGeneration(workspace.id, workspaceRoot, 2, 2);
     const cachedAfterSecond = repo.getParsedDocument(doc!.id);
-    expect(cachedAfterSecond?.parserVersion).toBe("fallback-v9");
+    expect(cachedAfterSecond?.parserVersion).toBe("fallback-v10");
     expect(cachedAfterSecond!.parsedAt).toBe(parsedAtFirst);
     expect(cachedAfterSecond!.symbols).toBe(symbolsBefore);
   });
@@ -231,7 +231,7 @@ describe("parsed_documents module-binding payload", () => {
     resetNativeParserCache();
   });
 
-  test("oxc-v6 rows carry module bindings and stale oxc-v2 rows reparse", async () => {
+  test("oxc-v7 rows carry module bindings and stale oxc-v2 rows reparse", async () => {
     fs.writeFileSync(path.join(workspaceRoot, "dep.js"), "export function depFn() { return 1; }\n");
     fs.writeFileSync(
       path.join(workspaceRoot, "main.js"),
@@ -252,7 +252,7 @@ describe("parsed_documents module-binding payload", () => {
     expect(doc).not.toBeNull();
 
     const cached = repo.getParsedDocument(doc!.id);
-    expect(cached?.parserVersion).toBe("oxc-v6");
+    expect(cached?.parserVersion).toBe("oxc-v7");
     const payload = JSON.parse(cached!.imports!);
     expect(Array.isArray(payload)).toBe(false);
     expect(payload.paths).toEqual(["./dep.js"]);
@@ -293,7 +293,7 @@ describe("parsed_documents module-binding payload", () => {
 
     await buildGraphGeneration(workspace.id, workspaceRoot, 1, 1);
     const reparsed = repo.getParsedDocument(doc!.id);
-    expect(reparsed?.parserVersion).toBe("oxc-v6");
+    expect(reparsed?.parserVersion).toBe("oxc-v7");
     expect(JSON.parse(reparsed!.imports!).importBindings).toContainEqual({
       local: "depFn",
       module: "./dep.js",
@@ -356,7 +356,7 @@ describe("Rust shadowedLocal marker round-trip", () => {
     expect(doc).not.toBeNull();
 
     const cached = repo.getParsedDocument(doc!.id);
-    expect(cached?.parserVersion).toBe("native-v9");
+    expect(cached?.parserVersion).toBe("native-v10");
     const calls = JSON.parse(cached!.calls!);
     expect(calls).toContainEqual({
       callerName: "caller",
@@ -398,7 +398,7 @@ describe("Rust shadowedLocal marker round-trip", () => {
     });
     await buildGraphGeneration(workspace.id, workspaceRoot, 2, 2);
     const reparsed = repo.getParsedDocument(doc!.id);
-    expect(reparsed?.parserVersion).toBe("native-v9");
+    expect(reparsed?.parserVersion).toBe("native-v10");
     expect(JSON.parse(reparsed!.calls!)).toContainEqual({
       callerName: "caller",
       calleeName: "helper",
@@ -406,7 +406,7 @@ describe("Rust shadowedLocal marker round-trip", () => {
     });
   });
 
-  test("fallback rows store the marker under fallback-v9", async () => {
+  test("fallback rows store the marker under fallback-v10", async () => {
     process.env.OPENEZ_NATIVE = "0";
     resetNativeParserCache();
 
@@ -415,7 +415,7 @@ describe("Rust shadowedLocal marker round-trip", () => {
     expect(doc).not.toBeNull();
 
     const cached = repo.getParsedDocument(doc!.id);
-    expect(cached?.parserVersion).toBe("fallback-v9");
+    expect(cached?.parserVersion).toBe("fallback-v10");
     expect(JSON.parse(cached!.calls!)).toContainEqual({
       callerName: "caller",
       calleeName: "helper",
@@ -528,7 +528,7 @@ describe("C# parsed-documents cache", () => {
     const doc = await repo.getDocumentByPath("Consumer.cs");
     expect(doc).not.toBeNull();
     const cached = repo.getParsedDocument(doc!.id);
-    expect(cached?.parserVersion).toBe("native-v9");
+    expect(cached?.parserVersion).toBe("native-v10");
     const symbols = JSON.parse(cached!.symbols!);
     expect(symbols.find((s: { name: string }) => s.name === "C::M")?.receiver).toBe("A.B@1");
     expect(symbols.find((s: { name: string }) => s.name === "D::N")?.receiver).toBe("A.B@2");
@@ -545,7 +545,7 @@ describe("C# parsed-documents cache", () => {
 
     const cached = repo.getParsedDocument(doc!.id);
     expect(cached).not.toBeNull();
-    expect(cached?.parserVersion).toBe(nativeAvailable ? "native-v9" : "fallback-v9");
+    expect(cached?.parserVersion).toBe(nativeAvailable ? "native-v10" : "fallback-v10");
     const symbols = JSON.parse(cached!.symbols!);
     expect(symbols.map((s: { name: string }) => s.name)).toEqual(
       expect.arrayContaining(["Acme", "C", "C::Run", "C::Step"]),
@@ -573,7 +573,7 @@ describe("C# parsed-documents cache", () => {
     });
     await buildGraphGeneration(workspace.id, workspaceRoot, 2, 2);
     const reparsed = repo.getParsedDocument(doc!.id);
-    expect(reparsed?.parserVersion).toBe(nativeAvailable ? "native-v9" : "fallback-v9");
+    expect(reparsed?.parserVersion).toBe(nativeAvailable ? "native-v10" : "fallback-v10");
     expect(JSON.parse(reparsed!.symbols!).map((s: { name: string }) => s.name)).toContain(
       "C::Step",
     );

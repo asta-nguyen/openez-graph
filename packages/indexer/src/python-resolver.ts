@@ -883,3 +883,74 @@ export function createPythonResolver(options: {
 
   return { resolveModule, resolveCall };
 }
+
+/**
+ * Base classes named in each class header (`class A(Base, mod.Mixin,
+ * metaclass=M):`), as written. Keyword arguments and anything that is not a
+ * dotted name (calls, `Generic[T]` keeps `Generic`) are dropped. Keys are the
+ * class symbols' names; a header is matched to the smallest class symbol of
+ * that name whose range contains it.
+ */
+export function extractPythonBases(
+  source: string,
+  symbols: Array<SymbolRange>,
+): Map<string, string[]> {
+  const bases = new Map<string, string[]>();
+  const classes = symbols.filter(
+    (symbol) =>
+      (symbol.symbolType ?? symbol.type) === "class" &&
+      symbol.startLine !== undefined &&
+      symbol.endLine !== undefined,
+  );
+  if (classes.length === 0) return bases;
+  for (const statement of pythonLogicalStatements(blankPythonTrivia(source))) {
+    const header = /^\s*class\s+([A-Za-z_]\w*)\s*\(/.exec(statement.text);
+    if (!header) continue;
+    const name = header[1]!;
+    let depth = 1;
+    let index = header[0].length;
+    const args: string[] = [];
+    let current = "";
+    for (; index < statement.text.length && depth > 0; index++) {
+      const ch = statement.text[index]!;
+      if (ch === "(" || ch === "[" || ch === "{") depth++;
+      else if (ch === ")" || ch === "]" || ch === "}") depth--;
+      if (depth === 0) break;
+      if (ch === "," && depth === 1) {
+        args.push(current);
+        current = "";
+      } else current += ch;
+    }
+    args.push(current);
+    const targets = args
+      .map((arg) => arg.trim())
+      .filter((arg) => arg.length > 0 && !/^\*|^[A-Za-z_]\w*\s*=(?!=)/.test(arg))
+      .map((arg) => arg.replace(/\[[\s\S]*$/, "").trim())
+      .filter((arg) => /^[A-Za-z_][\w]*(?:\.[A-Za-z_]\w*)*$/.test(arg) && arg !== "object");
+    if (targets.length === 0) continue;
+    let owner: SymbolRange | undefined;
+    for (const symbol of classes) {
+      const short = symbol.name.split("::").pop();
+      if (short !== name) continue;
+      if (statement.startLine < symbol.startLine! || statement.startLine > symbol.endLine!)
+        continue;
+      if (!owner || symbol.endLine! - symbol.startLine! < owner.endLine! - owner.startLine!)
+        owner = symbol;
+    }
+    if (owner) bases.set(owner.name, targets);
+  }
+  return bases;
+}
+
+/** Record each class symbol's bases as `extends` heritage, in place. */
+export function attachPythonBases(
+  source: string,
+  symbols: Array<
+    SymbolRange & { heritage?: Array<{ kind: "extends" | "implements"; target: string }> }
+  >,
+): void {
+  for (const [name, targets] of extractPythonBases(source, symbols)) {
+    const symbol = symbols.find((entry) => entry.name === name);
+    if (symbol) symbol.heritage = targets.map((target) => ({ kind: "extends" as const, target }));
+  }
+}

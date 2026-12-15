@@ -754,7 +754,12 @@ export function createMcpServer(options?: McpServerOptions) {
             path: { type: "string" },
             nodeId: { type: "string" },
             label: { type: "string" },
-            edgeTypes: { type: "array", items: { type: "string" } },
+            edgeTypes: {
+              type: "array",
+              items: { type: "string" },
+              description:
+                "Only follow these edge types: calls, imports, defines, extends, implements, contains, mentions",
+            },
             depth: { type: "number" },
             limit: { type: "number", description: "Maximum nodes and edges per workspace" },
             maxTokens: {

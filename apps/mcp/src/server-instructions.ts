@@ -9,7 +9,7 @@
  */
 export const SERVER_INSTRUCTIONS = `OpenEZ keeps a local index of this project's code and docs: a ranked search index plus a symbol and call graph. Use it to find and understand code before grep, find, or reading whole files.
 
-Call code_query first. For any question about where something lives, how something works, or what calls what, call code_query with a plain-language question or a symbol name. It returns ranked snippets with file paths and numbered lines. A symbol name, path#symbol, or 'what calls X' also returns the symbol's definition, its callers with call-site lines, and what it calls, in one call. Read only the ranges it points to. Do not repeat its search with grep or hand the same search to a subagent.
+Call code_query first. For any question about where something lives, how something works, or what calls what, call code_query with a plain-language question or a symbol name. It returns ranked snippets with file paths and numbered lines. A symbol name, path#symbol, 'what calls X' or 'what extends X' also returns the symbol's definition, its callers with call-site lines, what it calls, and for classes and interfaces what they extend or implement and what extends or implements them, in one call. Read only the ranges it points to. Do not repeat its search with grep or hand the same search to a subagent.
 
 Then, as needed:
 - code_context: structured JSON about a symbol or file (related files within N hops, longer caller lists).

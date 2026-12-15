@@ -68,6 +68,15 @@ const SYMBOL_QUERIES = [
   new RegExp(String.raw`^what does ${SYMBOL_REFERENCE} (?:call|use|invoke|do)\??$`, "i"),
   new RegExp(String.raw`^where is ${SYMBOL_REFERENCE} (?:defined|declared|used|called)\??$`, "i"),
   new RegExp(String.raw`^(?:who|what) uses ${SYMBOL_REFERENCE}\??$`, "i"),
+  new RegExp(
+    String.raw`^(?:what|who|which \w+) (?:extends|implements|inherits from|subclasses) ${SYMBOL_REFERENCE}\??$`,
+    "i",
+  ),
+  new RegExp(
+    String.raw`^(?:subclasses|subtypes|implementations|implementers) of ${SYMBOL_REFERENCE}\??$`,
+    "i",
+  ),
+  new RegExp(String.raw`^what does ${SYMBOL_REFERENCE} (?:extend|implement|inherit from)\??$`, "i"),
 ];
 
 /** The symbol a query asks about directly ("X", "path#X", "what calls X",
@@ -817,6 +826,26 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
               path: callee.path,
               line: callee.startLine,
             })),
+            ...(card.supertypes.length > 0
+              ? {
+                  supertypes: card.supertypes.map((entry) => ({
+                    label: entry.label,
+                    path: entry.path,
+                    line: entry.startLine,
+                    relation: entry.relation,
+                  })),
+                }
+              : {}),
+            ...(card.subtypes.length > 0
+              ? {
+                  subtypes: card.subtypes.map((entry) => ({
+                    label: entry.label,
+                    path: entry.path,
+                    line: entry.startLine,
+                    relation: entry.relation,
+                  })),
+                }
+              : {}),
           },
         }
       : {}),

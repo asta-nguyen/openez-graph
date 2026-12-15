@@ -10,7 +10,11 @@ import {
   parseRust,
   type IndexedCodeResult,
 } from "../languages";
-import { extractPythonBindings, markPythonCallShadowing } from "../python-resolver";
+import {
+  attachPythonBases,
+  extractPythonBindings,
+  markPythonCallShadowing,
+} from "../python-resolver";
 import {
   cppConfig,
   cppHeaderConfig,
@@ -101,6 +105,7 @@ export class TreeSitterParser implements CodeParser {
     const callExpressions = result.callExpressions ?? [];
     if (isPython) {
       markPythonCallShadowing(input.content, result.definedSymbols ?? [], callExpressions);
+      attachPythonBases(input.content, result.definedSymbols ?? []);
     }
 
     return {

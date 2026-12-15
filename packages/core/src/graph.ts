@@ -1,7 +1,12 @@
 import { createRegistryRepository, createWorkspaceRepository } from "@openez-graph/db";
 
 import { countTokens, truncateToTokenLimit } from "./tokenizer";
-import type { CodeContextResult, CodeSymbolContext, GraphNeighborResult } from "./types";
+import type {
+  CodeContextResult,
+  CodeSymbolContext,
+  GraphNeighborResult,
+  InheritanceRelation,
+} from "./types";
 /** Label of a caller that is a file's top-level code. */
 export const MODULE_CALLER_LABEL = "top-level code";
 
@@ -113,7 +118,11 @@ export async function codeContext(input: {
   const rankedSymbols = symbolMatches
     .map((node) => ({
       node,
-      callers: repo.symbolEdges([String(node.id)], "calls", "in", 0).total,
+      // Constructions and calls, plus subclasses: how much the symbol is used.
+      callers:
+        repo.symbolEdges([String(node.id)], "calls", "in", 0).total +
+        repo.symbolEdges([String(node.id)], "extends", "in", 0).total +
+        repo.symbolEdges([String(node.id)], "implements", "in", 0).total,
       test: isTestPath(String(metadata(node).filePath ?? "")),
     }))
     .sort(
@@ -136,6 +145,19 @@ export async function codeContext(input: {
   const calleeEdges = symbol
     ? repo.symbolEdges([String(symbol.id)], "calls", "out", limit)
     : { total: 0, edges: [] };
+  // Inheritance: what the symbol extends/implements, and what extends or
+  // implements it.
+  const inheritance = (direction: "in" | "out") =>
+    symbol
+      ? (["extends", "implements"] as const).flatMap((relation) =>
+          repo
+            .symbolEdges([String(symbol.id)], relation, direction, limit)
+            .edges.filter((entry) => entry.node.type === "symbol")
+            .map((entry) => ({ relation, node: entry.node })),
+        )
+      : [];
+  const supertypeEdges = inheritance("out");
+  const subtypeEdges = inheritance("in");
 
   const referencedChunkIds = [
     ...new Set(
@@ -143,6 +165,8 @@ export async function codeContext(input: {
         ...neighbors.nodes,
         ...callerEdges.edges.map((entry) => entry.node),
         ...calleeEdges.edges.map((entry) => entry.node),
+        ...supertypeEdges.map((entry) => entry.node),
+        ...subtypeEdges.map((entry) => entry.node),
         ...(symbol ? [symbol] : []),
       ]
         .filter((node) => node.type === "symbol")
@@ -237,6 +261,15 @@ export async function codeContext(input: {
     selected.totalCallees = calleeEdges.total;
   }
   if (otherDefinitions.length > 0) selected.otherDefinitions = otherDefinitions.slice(0, 20);
+  const describeRelated = (entry: {
+    relation: InheritanceRelation;
+    node: Record<string, unknown>;
+  }) => ({
+    ...describeSymbol(entry.node, false),
+    relation: entry.relation,
+  });
+  if (supertypeEdges.length > 0) selected.supertypes = supertypeEdges.map(describeRelated);
+  if (subtypeEdges.length > 0) selected.subtypes = subtypeEdges.map(describeRelated);
   let usedTokens = countTokens(JSON.stringify(selected));
   // `limit` caps the total number of records (symbol, callers, callees,
   // files, chunks). Callers and callees are taken in turn so neither
@@ -296,6 +329,9 @@ export interface SymbolCard {
   callees: CodeSymbolContext[];
   totalCallers: number;
   totalCallees: number;
+  /** What the symbol extends or implements, and what extends or implements it. */
+  supertypes: Array<CodeSymbolContext & { relation: InheritanceRelation }>;
+  subtypes: Array<CodeSymbolContext & { relation: InheritanceRelation }>;
   /** Path and line range of the definition shown, for de-duplication. */
   definition: { path: string; startLine?: number; endLine?: number };
 }
@@ -429,6 +465,22 @@ export async function symbolCard(input: {
     head.push(listLine("Calls", callees.length, totalCallees));
     for (const callee of callees) head.push(`- ${location(callee)} ${callee.label}`);
   }
+  const supertypes = context.supertypes ?? [];
+  const subtypes = (context.subtypes ?? []).slice(0, listLimit);
+  for (const relation of ["extends", "implements"] as const) {
+    const named = supertypes.filter((entry) => entry.relation === relation);
+    if (named.length > 0)
+      head.push(
+        `${relation === "extends" ? "Extends" : "Implements"}: ${named
+          .map((entry) => `${entry.label} (${location(entry)})`)
+          .join(", ")}`,
+      );
+  }
+  if (subtypes.length > 0) {
+    head.push(`Extended or implemented by (${subtypes.length}):`);
+    for (const entry of subtypes)
+      head.push(`- ${location(entry)} ${entry.label} (${entry.relation})`);
+  }
   if (context.otherDefinitions?.length) {
     head.push(
       `Other definitions (ask for path#${name}): ${context.otherDefinitions
@@ -472,6 +524,8 @@ export async function symbolCard(input: {
     callees,
     totalCallers,
     totalCallees,
+    supertypes,
+    subtypes,
     definition: { path: symbol.path, startLine: symbol.startLine, endLine: symbol.endLine },
   };
 }

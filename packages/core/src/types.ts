@@ -30,6 +30,18 @@ export interface CodeQueryResult {
     /** `lines` lists every call site when one caller (top-level code) calls more than once. */
     callers: Array<{ label: string; path?: string; line?: number; lines?: number[] }>;
     callees: Array<{ label: string; path?: string; line?: number }>;
+    supertypes?: Array<{
+      label: string;
+      path?: string;
+      line?: number;
+      relation: InheritanceRelation;
+    }>;
+    subtypes?: Array<{
+      label: string;
+      path?: string;
+      line?: number;
+      relation: InheritanceRelation;
+    }>;
   };
 }
 
@@ -63,6 +75,8 @@ export interface CodeSymbolContext {
   scope?: "module";
 }
 
+export type InheritanceRelation = "extends" | "implements";
+
 export interface CodeContextResult {
   symbol?: CodeSymbolContext;
   files: Array<{ path: string }>;
@@ -73,6 +87,10 @@ export interface CodeContextResult {
   totalCallees?: number;
   /** Other symbols with the same name; ask again with `path#symbol`. */
   otherDefinitions?: Array<{ path?: string; startLine?: number }>;
+  /** What `symbol` extends or implements (classes and interfaces). */
+  supertypes?: Array<CodeSymbolContext & { relation: InheritanceRelation }>;
+  /** Classes and interfaces that extend or implement `symbol`. */
+  subtypes?: Array<CodeSymbolContext & { relation: InheritanceRelation }>;
   relatedChunks: Array<{
     path: string;
     startLine?: number;
