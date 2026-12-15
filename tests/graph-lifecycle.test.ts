@@ -11,7 +11,11 @@ import {
 } from "../packages/db/src/sqlite";
 import { getRegistryNativeDb } from "../packages/db/src/sqlite/registry-db";
 import { codeQuery } from "../packages/core/src/retrieval";
-import { createGraphService, ensureGraphReady } from "../packages/indexer/src/graph-service";
+import {
+  createGraphService,
+  ensureGraphReady,
+  indexWorkspaceWithGraph,
+} from "../packages/indexer/src/graph-service";
 import { indexWorkspace } from "../packages/indexer/src/index-workspace";
 
 let registryRoot: string;
@@ -375,5 +379,24 @@ describe("graph lifecycle persistence", () => {
       fs.rmSync(parentA, { recursive: true, force: true });
       fs.rmSync(parentB, { recursive: true, force: true });
     }
+  });
+
+  it("builds the graph right after indexing commands, and again after a change", async () => {
+    const source = path.join(workspaceRoot, "symbol.ts");
+    fs.writeFileSync(source, "export function oldName() {}\n");
+    const registry = createRegistryRepository();
+    const workspace = await registry.ensureWorkspace({ rootPath: workspaceRoot });
+
+    await indexWorkspaceWithGraph({ workspaceId: workspace.id });
+    const first = await registry.getWorkspace(workspace.id);
+    expect(first?.graphStatus).toBe("completed");
+    expect(first?.graphGeneration).toBe(first?.indexGeneration);
+
+    fs.writeFileSync(source, "export function newName() {}\n");
+    await indexWorkspaceWithGraph({ workspaceId: workspace.id, mode: "incremental" });
+    const second = await registry.getWorkspace(workspace.id);
+    expect(second?.graphStatus).toBe("completed");
+    expect(second?.graphGeneration).toBe(second?.indexGeneration);
+    expect(second?.indexGeneration).toBe((first?.indexGeneration ?? -1) + 1);
   });
 });

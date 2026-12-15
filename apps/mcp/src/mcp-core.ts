@@ -34,6 +34,7 @@ import {
   createBlobParser,
   ensureGraphReady,
   indexWorkspace,
+  indexWorkspaceWithGraph,
   waitForFts,
 } from "@openez-graph/indexer";
 
@@ -1123,7 +1124,10 @@ export function createMcpServer(options?: McpServerOptions) {
       case "index_workspace": {
         const input = indexWorkspaceSchema.parse(request.params.arguments ?? {});
         const workspace = await resolver.resolveWriteWorkspace(input);
-        const summary = await indexWorkspace({ workspaceId: workspace.id, mode: input.mode });
+        const summary = await indexWorkspaceWithGraph({
+          workspaceId: workspace.id,
+          mode: input.mode,
+        });
         return jsonResponse(summary);
       }
       case "remove_workspace": {
@@ -1371,7 +1375,7 @@ export async function autoIndexAndSync(searchRoot: string): Promise<void> {
   // Auto-index workspaces that have never completed an index, including legacy pending rows.
   if (workspace.indexingStatus === "pending" || !workspace.lastIndexedAt) {
     try {
-      await indexWorkspace({ workspaceId: workspace.id, mode: "incremental" });
+      await indexWorkspaceWithGraph({ workspaceId: workspace.id, mode: "incremental" });
     } catch {
       // Indexing failure is non-fatal — MCP server still starts
     }
@@ -1399,7 +1403,7 @@ export async function autoIndexAndSync(searchRoot: string): Promise<void> {
     if (current.debounceTimer) clearTimeout(current.debounceTimer);
     current.debounceTimer = setTimeout(async () => {
       try {
-        await indexWorkspace({ workspaceId: workspace!.id, mode: "incremental" });
+        await indexWorkspaceWithGraph({ workspaceId: workspace!.id, mode: "incremental" });
       } catch {
         // Silent failure — watcher keeps running
       }

@@ -22,6 +22,7 @@ import {
   ensureGraphReady,
   ensureOpenezIgnore,
   indexWorkspace,
+  indexWorkspaceWithGraph,
 } from "@openez-graph/indexer";
 import {
   analyzeDiffContext,
@@ -99,7 +100,10 @@ program
       );
       if (options.index !== false) {
         console.log("Running initial index...");
-        const summary = await indexWorkspace({ rootPath: resolvedPath, mode: "incremental" });
+        const summary = await indexWorkspaceWithGraph({
+          rootPath: resolvedPath,
+          mode: "incremental",
+        });
         console.log(JSON.stringify(summary, null, 2));
       }
       return;
@@ -114,7 +118,10 @@ program
 
     if (options.index !== false) {
       console.log("Running initial index...");
-      const summary = await indexWorkspace({ rootPath: resolvedPath, mode: "incremental" });
+      const summary = await indexWorkspaceWithGraph({
+        rootPath: resolvedPath,
+        mode: "incremental",
+      });
       console.log(JSON.stringify(summary, null, 2));
     }
   });
@@ -148,7 +155,7 @@ program
       };
     }
 
-    const summary = await indexWorkspace({ rootPath: resolvedPath });
+    const summary = await indexWorkspaceWithGraph({ rootPath: resolvedPath });
     console.log(JSON.stringify(summary, null, 2));
   });
 
@@ -206,7 +213,7 @@ program
 
     await writeLocalWorkspaceConfig(workspace);
 
-    const summary = await indexWorkspace({
+    const summary = await indexWorkspaceWithGraph({
       workspaceId: workspace.id,
       mode: "full",
       onProgress: (p) => console.log(`[${p.progress}%] ${p.message}`),
@@ -236,7 +243,7 @@ program
     const workspaceId = workspace.id;
 
     console.log(`Running initial index for ${resolvedPath}...`);
-    await indexWorkspace({ workspaceId });
+    await indexWorkspaceWithGraph({ workspaceId });
 
     const watcher = chokidar.watch(resolvedPath, {
       ignored: [
@@ -269,7 +276,7 @@ program
         hasPendingChange = false;
         console.log("Change detected, re-indexing...");
         try {
-          const summary = await indexWorkspace({ workspaceId });
+          const summary = await indexWorkspaceWithGraph({ workspaceId });
           console.log(JSON.stringify(summary, null, 2));
         } catch (error) {
           console.error("Re-index failed:");
