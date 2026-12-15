@@ -15,7 +15,11 @@ import { inferDocumentKind } from "../packages/indexer/src/languages";
 import { ensureGraphReady } from "../packages/indexer/src/graph-service";
 import { indexWorkspace } from "../packages/indexer/src/index-workspace";
 import { TreeSitterParser } from "../packages/indexer/src/parsers/tree-sitter-parser";
-import { cppConfig, cppHeaderConfig, parseWithTreeSitter } from "../packages/indexer/src/tree-sitter";
+import {
+  cppConfig,
+  cppHeaderConfig,
+  parseWithTreeSitter,
+} from "../packages/indexer/src/tree-sitter";
 
 let registryRoot: string;
 let workspaceRoot: string;
@@ -123,7 +127,8 @@ describe("C++ tree-sitter extraction", () => {
   });
 
   test("a .cpp with a syntax error still keeps its partial tree", async () => {
-    const source = "int ok() { return 1; }\nstruct Broken { void f( ; };\nint after() { return 2; }\n";
+    const source =
+      "int ok() { return 1; }\nstruct Broken { void f( ; };\nint after() { return 2; }\n";
     const result = await parseWithTreeSitter(cppConfig, source);
     expect(result).not.toBeNull();
     const names = result!.definedSymbols!.map((s) => s.name);

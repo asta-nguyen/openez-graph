@@ -6,6 +6,7 @@ import { updateJsonConfig, writeJsonConfig } from "./setup-config";
 
 const SEARCH_HOOK_FILE = "claude-search-reminder.mjs";
 const SESSION_HOOK_FILE = "session-start-reminder.mjs";
+const PROMPT_HOOK_FILE = "claude-prompt-reminder.mjs";
 
 // Shared by both hook scripts. They run inside the agent's tool loop, so they use Node built-ins
 // only and start fast, and they never block: unindexed projects and bad input print nothing.
@@ -42,6 +43,24 @@ try {
       "[OpenEZ] This project is indexed. For questions about concepts or behavior (where is X " +
         "handled, how does Y work), call the openez code_query MCP tool before grepping; it " +
         "also answers 'what calls X' with call-site lines. Grep is still the right tool for exact strings and regex.",
+    );
+  }
+} catch {}
+`;
+
+const PROMPT_HOOK_SCRIPT = `// Written by \`openez setup claude\`. Claude Code UserPromptSubmit hook: in an
+// OpenEZ-indexed project, add one short line before each prompt so the agent reaches for
+// code_query before grep. Slash commands and short replies ("yes", "go on") get nothing.
+${SCRIPT_PRELUDE}
+try {
+  const event = JSON.parse(fs.readFileSync(0, "utf8"));
+  const prompt = String(event.prompt ?? "").trim();
+  if (!prompt.startsWith("/") && prompt.split(/\\s+/).length >= 4 && indexed(event.cwd ?? process.cwd())) {
+    remind(
+      "UserPromptSubmit",
+      "[OpenEZ] Indexed project: for code questions call the openez code_query MCP tool first " +
+        "(a symbol name or 'what calls X' returns definition, callers and callees). Without the " +
+        "MCP tools, run: openez query \\"<question>\\" or openez callers <symbol>.",
     );
   }
 } catch {}
@@ -95,8 +114,9 @@ function withoutOurs(groups: unknown, fileName: string): unknown[] {
 }
 
 /**
- * Installs the search reminder for one project: the script under ~/.openez/hooks and a PreToolUse
- * entry in <project>/.claude/settings.local.json, which is personal and kept out of Git because it
+ * Installs the reminders for one project: the scripts under ~/.openez/hooks, a PreToolUse entry
+ * (before grep) and a UserPromptSubmit entry (before each prompt) in
+ * <project>/.claude/settings.local.json, which is personal and kept out of Git because it
  * holds this machine's absolute paths. Re-running replaces the previous OpenEZ entry.
  */
 /** The project settings file that holds the Claude Code search hook. */
@@ -110,10 +130,16 @@ export function installClaudeSearchHook(
   runtime = process.execPath,
 ): string {
   const scriptPath = writeHookScript(homeDir, SEARCH_HOOK_FILE, SEARCH_HOOK_SCRIPT);
+  const promptScriptPath = writeHookScript(homeDir, PROMPT_HOOK_FILE, PROMPT_HOOK_SCRIPT);
   const settingsPath = getClaudeHookSettingsPath(projectPath);
   const handler = { type: "command", command: `"${runtime}" "${scriptPath}"`, timeout: 5 };
   updateJsonConfig(settingsPath, (settings) => {
     const hooks = hooksObject(settings);
+    // Runs before every prompt, so it reads no index and prints one line at most.
+    hooks.UserPromptSubmit = [
+      ...withoutOurs(hooks.UserPromptSubmit, PROMPT_HOOK_FILE),
+      { hooks: [{ type: "command", command: `"${runtime}" "${promptScriptPath}"`, timeout: 5 }] },
+    ];
     hooks.PreToolUse = [
       ...withoutOurs(hooks.PreToolUse, SEARCH_HOOK_FILE),
       { matcher: "Grep", hooks: [handler] },

@@ -663,6 +663,9 @@ export function createMcpServer(options?: McpServerOptions) {
     tools: [
       {
         name: "code_query",
+        // Claude Code defers MCP tools behind tool search by default; the primary tool loads
+        // upfront so the agent sees it before reaching for grep.
+        _meta: { "anthropic/alwaysLoad": true },
         description:
           "PRIMARY TOOL: call this first to find or understand code, before grep, find, or reading files. Ask in plain language or by symbol name (e.g. 'where are workspaces resolved', 'what calls removeWorkspace'). Returns ranked code and doc snippets with file paths and numbered lines; read only those ranges. A query that names a symbol ('mutateElement', 'src/scene.ts#Scene', 'what calls X', 'where is X defined') also returns a symbol card first: its definition with numbered source, its callers with call-site lines, and what it calls. Supports one or many workspaces.",
         inputSchema: {
