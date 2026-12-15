@@ -1,73 +1,55 @@
-import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 import { installSessionStartHook } from "./agent-hooks";
 import { resolveCliInvocation } from "./resolve-cli";
+import {
+  MCP_SERVER_LABEL,
+  removeJsonMcpServer,
+  resolveProjectDir,
+  upsertJsonMcpServer,
+} from "./setup-config";
 import { installAgentInstructions } from "./setup-instructions";
 
-function getDevinConfigPath(): string {
-  return path.join(os.homedir(), ".config", "devin", "config.json");
+/** Devin CLI's user config directory: `~/.config/devin`, or `%APPDATA%\devin` on Windows. */
+export function getDevinConfigDir(
+  homeDir = os.homedir(),
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  if (platform === "win32") {
+    const appData = env.APPDATA?.trim() || path.join(homeDir, "AppData", "Roaming");
+    return path.join(appData, "devin");
+  }
+  return path.join(homeDir, ".config", "devin");
 }
 
 export async function setupDevin(rootPath: string): Promise<void> {
-  const resolvedPath = path.resolve(rootPath);
-
-  if (!fs.existsSync(resolvedPath)) {
-    console.error(`Error: path does not exist: ${resolvedPath}`);
-    process.exit(1);
-  }
-
-  if (!fs.statSync(resolvedPath).isDirectory()) {
-    console.error(`Error: path is not a directory: ${resolvedPath}`);
-    process.exit(1);
-  }
-
+  const resolvedPath = resolveProjectDir(rootPath);
   const { command, args, repoRoot } = resolveCliInvocation();
-  const label = "openez";
+  const label = MCP_SERVER_LABEL;
 
-  const configPath = getDevinConfigPath();
-  const configDir = path.dirname(configPath);
+  const configDir = getDevinConfigDir();
+  // User-scoped MCP servers live in mcp_config.json. Releases before v3000.3 read `mcpServers`
+  // from config.json and newer ones move such entries over on startup; hooks stay in config.json.
+  const mcpConfigPath = path.join(configDir, "mcp_config.json");
+  const settingsPath = path.join(configDir, "config.json");
 
-  if (!fs.existsSync(configDir)) {
-    fs.mkdirSync(configDir, { recursive: true, mode: 0o755 });
-  }
+  upsertJsonMcpServer(mcpConfigPath, "mcpServers", { command, args }, label);
+  const removedLegacy = removeJsonMcpServer(settingsPath, "mcpServers", label);
 
-  let config: Record<string, unknown> = {};
-  if (fs.existsSync(configPath)) {
-    const raw = fs.readFileSync(configPath, "utf-8");
-    try {
-      config = JSON.parse(raw) as Record<string, unknown>;
-    } catch {
-      console.error(`Warning: could not parse ${configPath}, overwriting.`);
-    }
-  }
-
-  if (!config.mcpServers || typeof config.mcpServers !== "object") {
-    config.mcpServers = {};
-  }
-
-  const mcpServers = config.mcpServers as Record<string, unknown>;
-
-  mcpServers[label] = {
-    command,
-    args,
-  };
-
-  // Owner-only when created; an existing file keeps the permissions its owner chose.
-  fs.writeFileSync(configPath, JSON.stringify(config, null, 2) + "\n", {
-    encoding: "utf-8",
-    mode: 0o600,
-  });
   const instructionsPath = installAgentInstructions(resolvedPath, "AGENTS.md");
-  installSessionStartHook(configPath);
+  installSessionStartHook(settingsPath);
 
   console.log(`Devin CLI MCP server configured: '${label}'`);
-  console.log("  Mode:    shared multi-workspace MCP");
+  console.log("  Mode:    shared multi-workspace MCP (user scope)");
   console.log(`  Repo:    ${repoRoot}`);
-  console.log(`  Config:  ${configPath}`);
+  console.log(`  Config:  ${mcpConfigPath}`);
+  if (removedLegacy) {
+    console.log(`  Cleanup: moved the '${label}' entry out of ${settingsPath}`);
+  }
   console.log(`  Rules:   ${instructionsPath}`);
-  console.log(`  Hook:    ${configPath} (code_query reminder at session start)`);
+  console.log(`  Hook:    ${settingsPath} (code_query reminder at session start)`);
   console.log("");
   console.log("Restart Devin CLI or open a new session for the changes to take effect.");
 }

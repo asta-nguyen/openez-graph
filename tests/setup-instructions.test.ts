@@ -41,7 +41,7 @@ describe("agent setup instructions", () => {
       module: "./apps/cli/src/setup-claude.ts",
       exported: "setupClaude",
       instructions: "CLAUDE.md",
-      config: path.join(".claude", "settings.json"),
+      config: ".claude.json",
       parse: JSON.parse,
       serverKey: "mcpServers",
     },
@@ -68,7 +68,7 @@ describe("agent setup instructions", () => {
       module: "./apps/cli/src/setup-devin.ts",
       exported: "setupDevin",
       instructions: "AGENTS.md",
-      config: path.join(".config", "devin", "config.json"),
+      config: path.join(".config", "devin", "mcp_config.json"),
       parse: JSON.parse,
       serverKey: "mcpServers",
     },
@@ -78,7 +78,7 @@ describe("agent setup instructions", () => {
     const script = `const module = await import("${setupCase.module}"); await module.${setupCase.exported}(process.argv[1]);`;
     const childProcess = Bun.spawn([Bun.argv[0]!, "-e", script, projectPath], {
       cwd: path.resolve(import.meta.dir, ".."),
-      env: { ...process.env, HOME: homePath },
+      env: { ...process.env, HOME: homePath, CLAUDE_CONFIG_DIR: "", CODEX_HOME: "" },
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -153,11 +153,11 @@ describe("agent setup instructions", () => {
       expect(saved.hooks.SessionStart).toHaveLength(1);
       expect(saved.hooks.SessionStart[0].hooks[0].command).toContain("session-start-reminder.mjs");
     }
-    // Devin keeps its MCP entry next to the hook in the same file.
+    // Devin's hooks stay in config.json; its MCP servers live in mcp_config.json.
     const devin = JSON.parse(
       fs.readFileSync(path.join(homePath, ".config", "devin", "config.json"), "utf-8"),
     );
-    expect(devin.mcpServers.openez).toBeDefined();
+    expect(devin.mcpServers).toBeUndefined();
   });
 
   it("preserves user-authored AGENTS.md content and remains idempotent", async () => {
