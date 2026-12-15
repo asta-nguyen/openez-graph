@@ -781,6 +781,9 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
               label: caller.label,
               path: caller.path,
               line: caller.callLine ?? caller.startLine,
+              ...(caller.callLines && caller.callLines.length > 1
+                ? { lines: caller.callLines }
+                : {}),
             })),
             callees: card.callees.map((callee) => ({
               label: callee.label,

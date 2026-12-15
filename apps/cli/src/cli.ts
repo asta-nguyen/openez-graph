@@ -523,11 +523,13 @@ program
       console.error(`No symbol '${symbol}' in the index. Try 'openez query ${symbol}'.`);
       process.exit(1);
     }
-    const callers = card.callers.map((caller) => ({
-      label: caller.label,
-      path: caller.path,
-      line: caller.callLine ?? caller.startLine,
-    }));
+    // Top-level code that calls several times is listed once per call site.
+    const callers = card.callers.flatMap((caller) =>
+      (caller.callLines && caller.callLines.length > 0
+        ? caller.callLines
+        : [caller.callLine ?? caller.startLine]
+      ).map((line) => ({ label: caller.label, path: caller.path, line })),
+    );
     if (options.json) {
       console.log(
         JSON.stringify(
@@ -545,11 +547,11 @@ program
     }
     const where = `${card.definition.path}:${card.definition.startLine ?? "?"}`;
     const shown =
-      callers.length < card.totalCallers
-        ? `${callers.length} of ${card.totalCallers}`
+      card.callers.length < card.totalCallers
+        ? `${card.callers.length} of ${card.totalCallers}`
         : `${card.totalCallers}`;
     console.log(
-      `${card.symbol.label} (${where}): ${shown} caller${card.totalCallers === 1 ? "" : "s"}`,
+      `${card.symbol.label} (${where}): ${shown} caller${card.totalCallers === 1 ? "" : "s"}, ${callers.length} call site${callers.length === 1 ? "" : "s"}`,
     );
     for (const caller of callers)
       console.log(`${caller.path ?? "?"}:${caller.line ?? "?"} ${caller.label}`);

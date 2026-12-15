@@ -1,6 +1,7 @@
 {
   "canary": { "from": "self.ts#run", "to": "self.ts#helper" },
   "edges": [
+    { "from": "receiver.ts#useApi", "to": "api.ts#Api.static.build" },
     { "from": "self.ts#run", "to": "self.ts#helper" },
     { "from": "shadow.ts#shadowVar", "to": "shadow.ts#shadowVar.helper" }
   ]

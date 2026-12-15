@@ -74,6 +74,36 @@ function nativeBatchLanguage(language: string, relativePath: string): string {
  *  policy; TS/TSX callers may reach any OXC-family module. */
 const OXC_GRAPH_LANGUAGES = new Set(["javascript", "jsx", "typescript", "tsx"]);
 const JS_GRAPH_LANGUAGES = new Set(["javascript", "jsx"]);
+
+/**
+ * Method names of JavaScript built-ins (Array, Map, Set, String, Promise,
+ * Object, Date, DOM, EventEmitter, streams) and other names too generic to
+ * name one workspace method from a call alone. An instance call to one of
+ * these is never linked by name.
+ */
+const COMMON_METHOD_NAMES = new Set(
+  (
+    "add addEventListener all apply at bind call catch clear clone close concat connect constructor " +
+    "create delete destroy dispatch dispatchEvent emit end entries every execute fill filter finally " +
+    "find findIndex findLast findLastIndex flat flatMap focus forEach from get getAttribute getItem has " +
+    "includes indexOf init insert join keys lastIndexOf load log map match next normalize off on once " +
+    "open parse pipe pop push query read reduce reduceRight remove removeEventListener render replace " +
+    "replaceAll reset resolve reverse run save search send set setAttribute setItem shift slice some " +
+    "sort splice split start startsWith endsWith stop subscribe substring test then toJSON toLowerCase " +
+    "toString toUpperCase trim unshift unsubscribe update valueOf values write " +
+    "append appendChild prepend removeChild replaceChild insertBefore blur click scrollTo " +
+    "scrollIntoView postMessage abort play pause observe disconnect"
+  ).split(" "),
+);
+
+/** Receiver names that hold browser or runtime objects, never workspace class instances. */
+const PLATFORM_RECEIVERS = new Set(
+  (
+    "ctx context canvas document window globalThis navigator console Math JSON Object Array " +
+    "Promise Reflect Number String Date localStorage sessionStorage location history performance " +
+    "crypto process Buffer body head documentElement style classList dataset"
+  ).split(" "),
+);
 const TS_GRAPH_LANGUAGES = new Set(["typescript", "tsx"]);
 const INDEX_LEASE_DURATION_MS = 60_000;
 const INDEX_HEARTBEAT_INTERVAL_MS = 15_000;
@@ -256,7 +286,7 @@ async function resetDocumentArtifacts(repo: WorkspaceRepository, documentId: str
 /**
  * Reset artifacts for a file that changed content, preserving stable graph node identities.
  * - Deletes old chunk nodes and chunk rows (content-dependent)
- * - Deletes outgoing edges from the file node (contains, defines, imports, mentions)
+ * - Deletes outgoing edges from the file node (contains, defines, imports, mentions, calls)
  * - Deletes outgoing edges from the file's symbol nodes (represented_by, calls)
  * - Preserves the file node and symbol nodes (identity = path / filePath+name)
  * Caller must reconcile symbol nodes after re-parsing.
@@ -279,7 +309,7 @@ async function resetChangedFileArtifacts(
   // Find file node and delete its outgoing edges (will be rebuilt)
   const fileNode = await repo.findFileNode(relativePath);
   if (fileNode) {
-    repo.deleteOutgoingEdges(fileNode.id, ["contains", "defines", "imports", "mentions"]);
+    repo.deleteOutgoingEdges(fileNode.id, ["contains", "defines", "imports", "mentions", "calls"]);
   }
 
   // Get existing symbol nodes for this file, delete their outgoing edges (will be rebuilt)
@@ -2042,9 +2072,59 @@ export async function buildGraphGeneration(
     }
     return names;
   }
+  // Instance method calls (`scene.replaceAllElements()`, `this.app.scene.x()`)
+  // have no import to follow and the receiver's type is unknown here. When the
+  // member name belongs to exactly one class method in the workspace and is
+  // not a common built-in method name, that method is the target.
+  const uniqueOxcMethods = new Map<string, { nodeId: string; filePath: string } | null>();
+  for (const [filePath, parsed] of parsedFiles) {
+    if (!OXC_GRAPH_LANGUAGES.has(parsed.language ?? "")) continue;
+    for (const symbol of parsed.definedSymbols) {
+      if (symbol.symbolType !== "method") continue;
+      const member = symbol.name.slice(symbol.name.lastIndexOf(".") + 1);
+      if (!member || COMMON_METHOD_NAMES.has(member)) continue;
+      const nodeId = symbolNodeIdsByFileAndName.get(`${filePath}\0${symbol.name}`);
+      if (!nodeId) continue;
+      const existing = uniqueOxcMethods.get(member);
+      uniqueOxcMethods.set(
+        member,
+        existing === undefined || existing?.nodeId === nodeId ? { nodeId, filePath } : null,
+      );
+    }
+  }
+  const resolveUniqueMethod = (call: { calleeName: string; filePath: string; start?: number }) => {
+    const separator = call.calleeName.lastIndexOf(".");
+    if (separator <= 0) return undefined;
+    const target = uniqueOxcMethods.get(call.calleeName.slice(separator + 1));
+    if (!target) return undefined;
+    const receiver = call.calleeName.slice(0, separator);
+    const receiverRoot = receiver.split(".")[0]!;
+    const receiverLast = receiver.slice(receiver.lastIndexOf(".") + 1);
+    // Browser and runtime objects (`ctx.translate`, `document.body.append`)
+    // are never workspace classes.
+    if (PLATFORM_RECEIVERS.has(receiverRoot) || PLATFORM_RECEIVERS.has(receiverLast)) {
+      return undefined;
+    }
+    if (/(?:^|[a-z])(?:Context|Ctx|Canvas)$/.test(receiverLast)) return undefined;
+    // A receiver imported from a package outside the workspace
+    // (`fireEvent.click` from a testing library) is that package's object.
+    const binding = findImportBinding(call.filePath, receiverRoot, call.start);
+    if (binding && !resolveModuleSpecifier(call.filePath, binding.module)) return undefined;
+    const callerLanguage = parsedFiles.get(call.filePath)?.language ?? "";
+    const targetLanguage = parsedFiles.get(target.filePath)?.language ?? "";
+    if (JS_GRAPH_LANGUAGES.has(callerLanguage) && !JS_GRAPH_LANGUAGES.has(targetLanguage)) {
+      return undefined;
+    }
+    return target.nodeId;
+  };
   const _callMeta = `{"heuristic":true,"confidence":"low"}`;
   for (const call of pendingCallEdges) {
-    const callerNodeId = symbolNodeIdsByFileAndName.get(`${call.filePath}\0${call.callerName}`);
+    // An empty caller name is module-scope code (top-level statements, test
+    // callbacks): the file node is the caller.
+    const callerNodeId =
+      call.callerName === ""
+        ? fileNodeIdsByPath.get(call.filePath)
+        : symbolNodeIdsByFileAndName.get(`${call.filePath}\0${call.callerName}`);
     if (!callerNodeId) continue;
     // Resolve call targets with lexical scope awareness:
     // 1. Try qualified name (callerName.calleeName) — handles nested functions
@@ -2057,7 +2137,7 @@ export async function buildGraphGeneration(
     const callerClasses = OXC_GRAPH_LANGUAGES.has(parsedFiles.get(call.filePath)?.language ?? "")
       ? oxcClassNamesFor(call.filePath)
       : undefined;
-    if (!call.calleeName.includes(".")) {
+    if (!call.calleeName.includes(".") && call.callerName !== "") {
       let scope = call.callerName;
       for (;;) {
         // A bare identifier in JS/TS never names a class member (that needs
@@ -2151,7 +2231,7 @@ export async function buildGraphGeneration(
         .find((id): id is string => Boolean(id));
       if (!calleeNodeId) {
         calleeNodeId = isOxcCaller
-          ? (resolveOxcCallTarget(call) ?? undefined)
+          ? (resolveOxcCallTarget(call) ?? resolveUniqueMethod(call))
           : globalSymbolNodes.get(call.calleeName);
       }
     }
