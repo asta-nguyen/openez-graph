@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Run `openez setup <agent>` again after upgrading so the MCP entry moves to where the agent reads it.
 
+### Added
+
+- `openez setup gemini` writes the MCP server to `~/.gemini/settings.json`, the OpenEZ block to `GEMINI.md` and a SessionStart reminder hook to the same settings file.
+- `openez setup antigravity` writes the MCP server to `~/.gemini/config/mcp_config.json`, which the Antigravity CLI (`agy`) reads.
+- `openez setup cursor` writes the MCP server to `~/.cursor/mcp.json`, which the Grok Build CLI (`grok`, formerly Cursor) loads through its Cursor compatibility source.
+- `openez setup kiro` writes the MCP server to `~/.kiro/settings/mcp.json`, which Kiro CLI (`kiro-cli`) reads.
+- `openez setup copilot` writes the MCP server to `$COPILOT_HOME/mcp-config.json` (default `~/.copilot`), which GitHub Copilot CLI reads, and a SessionStart reminder as the user hook file `hooks/openez.json`.
+
 ### Fixed
 
 - `openez setup claude` writes the MCP server to `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`), the user-scope file Claude Code reads, instead of `~/.claude/settings.json`, which Claude Code ignores for MCP servers. The stale entry in `~/.claude/settings.json` is removed.
@@ -17,6 +25,8 @@ Run `openez setup <agent>` again after upgrading so the MCP entry moves to where
 - `openez setup codex` honors `$CODEX_HOME`.
 - The MCP server command that setup writes always runs under Bun. From a source checkout without a build it used `tsx` on Node, which cannot load `bun:sqlite`, and a source run of `serve --mcp` also failed on the missing build id, so agents saw the server exit before the handshake.
 - Setup no longer replaces an agent config it cannot parse with an empty file; it stops with an error and leaves the file untouched.
+- Setup keeps comments in the configs it edits: `//` and `/* */` comments in JSON configs that allow them (Gemini CLI `settings.json`, `opencode.jsonc` and others) and `#` comments in Codex `config.toml`. Only the changed entries are rewritten.
+- Setup checks every config file it will edit before writing any of them, so a broken file stops it with a one-line error and no half-finished setup. Config files are replaced atomically and keep their permissions; symlinked configs are written through the link.
 
 ## [1.7.1] - 2026-11-07
 

@@ -1,7 +1,24 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import {
+  applyEdits,
+  modify,
+  parse,
+  printParseErrorCode,
+  type JSONPath,
+  type ParseError,
+} from "jsonc-parser";
+
 export const MCP_SERVER_LABEL = "openez";
+
+/**
+ * A config file that setup refuses to touch because it cannot read it. The CLI prints only the
+ * message, without a stack trace.
+ */
+export class ConfigFileError extends Error {
+  override name = "ConfigFileError";
+}
 
 /**
  * Exits with an error unless `rootPath` is an existing directory; returns its absolute path.
@@ -23,43 +40,158 @@ export function resolveProjectDir(rootPath: string): string {
 }
 
 /**
- * Reads a JSON config file, or returns `{}` when it does not exist. A file that does not parse
- * is never overwritten: agent config files such as `~/.claude.json` also hold the agent's own
- * state, so replacing them with an empty object would lose far more than the MCP entry.
+ * Writes `content` to `filePath` through a temporary file in the same directory and a rename, so
+ * an agent that reads the file at the same moment sees either the old or the new version, never a
+ * half-written one. A symlinked config is updated at its target, so the link stays. A new file is
+ * owner-only; an existing file keeps the permissions its owner chose.
  */
-export function readJsonConfig(configPath: string): Record<string, any> {
-  if (!fs.existsSync(configPath)) return {};
-  const raw = fs.readFileSync(configPath, "utf-8");
-  if (raw.trim() === "") return {};
-  let parsed: unknown;
+export function writeFileAtomic(filePath: string, content: string): void {
+  let target = filePath;
   try {
-    parsed = JSON.parse(raw);
+    target = fs.realpathSync(filePath);
   } catch {
-    throw new Error(
-      `Could not parse ${configPath} as JSON (comments are not supported); fix or remove it, then rerun setup.`,
+    // The file does not exist yet.
+  }
+  const dir = path.dirname(target);
+  fs.mkdirSync(dir, { recursive: true });
+
+  let mode = 0o600;
+  try {
+    mode = fs.statSync(target).mode & 0o777;
+  } catch {
+    // New file: owner-only.
+  }
+
+  const tempPath = path.join(
+    dir,
+    `.${path.basename(target)}.openez-${process.pid}-${Date.now().toString(36)}.tmp`,
+  );
+  try {
+    fs.writeFileSync(tempPath, content, { encoding: "utf-8", mode });
+    // The umask can narrow the mode given at creation; set the intended one exactly.
+    fs.chmodSync(tempPath, mode);
+    try {
+      fs.renameSync(tempPath, target);
+    } catch (error) {
+      // Windows refuses to replace a file another process holds open; write it in place there.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(code ?? "")) {
+        throw error;
+      }
+      fs.writeFileSync(target, content, "utf-8");
+    }
+  } finally {
+    fs.rmSync(tempPath, { force: true });
+  }
+}
+
+function readConfigText(configPath: string): string | undefined {
+  return fs.existsSync(configPath) ? fs.readFileSync(configPath, "utf-8") : undefined;
+}
+
+/**
+ * Parses JSON with comments and trailing commas (JSONC), which several agents accept in their
+ * config files (Gemini CLI's settings.json, opencode.jsonc). A file that does not parse is never
+ * overwritten: agent config files such as `~/.claude.json` also hold the agent's own state, so
+ * replacing them would lose far more than the MCP entry.
+ */
+function parseJsonConfig(configPath: string, raw: string): Record<string, any> {
+  if (raw.trim() === "") return {};
+  const errors: ParseError[] = [];
+  const parsed: unknown = parse(raw, errors, { allowTrailingComma: true });
+  const first = errors[0];
+  if (first) {
+    throw new ConfigFileError(
+      `Could not parse ${configPath} as JSON (${printParseErrorCode(first.error)} at offset ${first.offset}); fix or remove it, then rerun setup.`,
     );
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(
+    throw new ConfigFileError(
       `${configPath} does not hold a JSON object; fix or remove it, then rerun setup.`,
     );
   }
   return parsed as Record<string, any>;
 }
 
+/** Reads a JSON or JSONC config file, or returns `{}` when it does not exist. */
+export function readJsonConfig(configPath: string): Record<string, any> {
+  const raw = readConfigText(configPath);
+  return raw === undefined ? {} : parseJsonConfig(configPath, raw);
+}
+
+/**
+ * Throws a ConfigFileError for any listed config file that exists but cannot be read. Setup calls
+ * this before its first write, so a bad file stops it before it has changed anything.
+ */
+export function assertJsonConfigsReadable(...configPaths: string[]): void {
+  for (const configPath of configPaths) readJsonConfig(configPath);
+}
+
+/** Replaces a whole JSON file. Only for files OpenEZ owns outright. */
 export function writeJsonConfig(configPath: string, config: Record<string, any>): void {
-  fs.mkdirSync(path.dirname(configPath), { recursive: true });
-  // Owner-only when created; an existing file keeps the permissions its owner chose.
-  fs.writeFileSync(configPath, JSON.stringify(config, null, 2) + "\n", {
-    encoding: "utf-8",
-    mode: 0o600,
-  });
+  writeFileAtomic(configPath, JSON.stringify(config, null, 2) + "\n");
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function sameJson(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** The smallest set of property edits that turns `before` into `after`. */
+function jsonEdits(
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+  base: JSONPath = [],
+): Array<[JSONPath, unknown]> {
+  const edits: Array<[JSONPath, unknown]> = [];
+  for (const key of Object.keys(before)) {
+    if (!Object.hasOwn(after, key)) edits.push([[...base, key], undefined]);
+  }
+  for (const [key, value] of Object.entries(after)) {
+    const previous = Object.hasOwn(before, key) ? before[key] : undefined;
+    if (isPlainObject(previous) && isPlainObject(value)) {
+      edits.push(...jsonEdits(previous, value, [...base, key]));
+    } else if (previous === undefined || !sameJson(previous, value)) {
+      edits.push([[...base, key], value]);
+    }
+  }
+  return edits;
+}
+
+/**
+ * Reads a JSON or JSONC config file, lets `update` change the parsed object, and writes back only
+ * the properties that changed. Comments, key order and formatting elsewhere in the file are kept.
+ * Nothing is written when nothing changed.
+ */
+export function updateJsonConfig(
+  configPath: string,
+  update: (config: Record<string, any>) => void,
+): void {
+  const raw = readConfigText(configPath);
+  const before = raw === undefined ? {} : parseJsonConfig(configPath, raw);
+  const after = structuredClone(before);
+  update(after);
+
+  const edits = jsonEdits(before, after);
+  if (raw !== undefined && edits.length === 0) return;
+
+  let text = raw === undefined || raw.trim() === "" ? "{}" : raw;
+  for (const [jsonPath, value] of edits) {
+    text = applyEdits(
+      text,
+      modify(text, jsonPath, value, {
+        formattingOptions: { insertSpaces: true, tabSize: 2, eol: "\n" },
+      }),
+    );
+  }
+  writeFileAtomic(configPath, text.endsWith("\n") ? text : `${text}\n`);
 }
 
 function asObject(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
+  return isPlainObject(value) ? value : undefined;
 }
 
 /**
@@ -71,11 +203,11 @@ export function upsertJsonMcpServer(
   entry: Record<string, unknown>,
   label = MCP_SERVER_LABEL,
 ): void {
-  const config = readJsonConfig(configPath);
-  const servers = asObject(config[serverKey]) ?? {};
-  servers[label] = entry;
-  config[serverKey] = servers;
-  writeJsonConfig(configPath, config);
+  updateJsonConfig(configPath, (config) => {
+    const servers = asObject(config[serverKey]) ?? {};
+    servers[label] = entry;
+    config[serverKey] = servers;
+  });
 }
 
 /**
@@ -89,11 +221,13 @@ export function removeJsonMcpServer(
   label = MCP_SERVER_LABEL,
 ): boolean {
   if (!fs.existsSync(configPath)) return false;
-  const config = readJsonConfig(configPath);
-  const servers = asObject(config[serverKey]);
-  if (!servers || !(label in servers)) return false;
-  delete servers[label];
-  if (Object.keys(servers).length === 0) delete config[serverKey];
-  writeJsonConfig(configPath, config);
-  return true;
+  let removed = false;
+  updateJsonConfig(configPath, (config) => {
+    const servers = asObject(config[serverKey]);
+    if (!servers || !(label in servers)) return;
+    delete servers[label];
+    if (Object.keys(servers).length === 0) delete config[serverKey];
+    removed = true;
+  });
+  return removed;
 }

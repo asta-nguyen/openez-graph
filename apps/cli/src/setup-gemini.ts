@@ -1,0 +1,39 @@
+import os from "node:os";
+import path from "node:path";
+
+import { installSessionStartHook } from "./agent-hooks";
+import { resolveCliInvocation } from "./resolve-cli";
+import { MCP_SERVER_LABEL, resolveProjectDir, upsertJsonMcpServer } from "./setup-config";
+import { installAgentInstructions } from "./setup-instructions";
+
+/**
+ * Gemini CLI keeps user-scoped MCP servers (the ones `gemini mcp add --scope user` writes) and
+ * hooks under `mcpServers` and `hooks` in `~/.gemini/settings.json`.
+ */
+export function getGeminiSettingsPath(homeDir = os.homedir()): string {
+  return path.join(homeDir, ".gemini", "settings.json");
+}
+
+export async function setupGemini(rootPath: string): Promise<void> {
+  const resolvedPath = resolveProjectDir(rootPath);
+  const { command, args, repoRoot } = resolveCliInvocation();
+  const label = MCP_SERVER_LABEL;
+
+  const settingsPath = getGeminiSettingsPath();
+  upsertJsonMcpServer(settingsPath, "mcpServers", { command, args }, label);
+
+  // Gemini CLI reads GEMINI.md by default; AGENTS.md only when context.fileName lists it.
+  const instructionsPath = installAgentInstructions(resolvedPath, "GEMINI.md");
+  // Gemini CLI hook timeouts are in milliseconds.
+  installSessionStartHook(settingsPath, os.homedir(), process.execPath, 5000);
+
+  console.log(`Gemini CLI MCP server configured: '${label}'`);
+  console.log("  Mode:    shared multi-workspace MCP (user scope)");
+  console.log(`  Repo:    ${repoRoot}`);
+  console.log(`  Config:  ${settingsPath}`);
+  console.log(`  Rules:   ${instructionsPath}`);
+  console.log(`  Hook:    ${settingsPath} (code_query reminder at session start)`);
+  console.log("");
+  console.log("Restart Gemini CLI or open a new session for the changes to take effect.");
+  console.log("Check with: gemini mcp list");
+}

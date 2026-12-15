@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { readJsonConfig, writeJsonConfig } from "./setup-config";
+import { updateJsonConfig, writeJsonConfig } from "./setup-config";
 
 const SEARCH_HOOK_FILE = "claude-search-reminder.mjs";
 const SESSION_HOOK_FILE = "session-start-reminder.mjs";
@@ -47,19 +47,23 @@ try {
 } catch {}
 `;
 
-const SESSION_HOOK_SCRIPT = `// Written by \`openez setup codex|devin\`. SessionStart hook: in an OpenEZ-indexed project,
-// add a reminder to use the OpenEZ MCP tools. Their PreToolUse hooks cannot add context without
-// blocking, so session start is the closest point to the agent's first search.
+const SESSION_HOOK_SCRIPT = `// Written by \`openez setup codex|devin|gemini|copilot\`. SessionStart hook: in an
+// OpenEZ-indexed project, add a reminder to use the OpenEZ MCP tools. Their PreToolUse hooks
+// cannot add context without blocking, so session start is the closest point to the agent's first
+// search. With --flat it prints \`{ additionalContext }\`, the shape Copilot CLI's sessionStart reads.
 ${SCRIPT_PRELUDE}
 try {
   const event = JSON.parse(fs.readFileSync(0, "utf8"));
   if (indexed(event.cwd ?? process.cwd())) {
-    remind(
-      "SessionStart",
+    const context =
       "[OpenEZ] This project is indexed. Before grepping for concepts or behavior, call the openez " +
-        "code_query MCP tool; use code_context for callers and callees and memory_recall for earlier " +
-        "decisions. Grep is still the right tool for exact strings and regex.",
-    );
+      "code_query MCP tool; use code_context for callers and callees and memory_recall for earlier " +
+      "decisions. Grep is still the right tool for exact strings and regex.";
+    if (process.argv.includes("--flat")) {
+      process.stdout.write(JSON.stringify({ additionalContext: context }));
+    } else {
+      remind("SessionStart", context);
+    }
   }
 } catch {}
 `;
@@ -69,6 +73,14 @@ function writeHookScript(homeDir: string, fileName: string, script: string): str
   fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
   fs.writeFileSync(scriptPath, script, "utf-8");
   return scriptPath;
+}
+
+// The config's `hooks` object, created (or replacing a value that is not an object) when needed.
+function hooksObject(config: Record<string, any>): Record<string, unknown> {
+  if (!config.hooks || typeof config.hooks !== "object" || Array.isArray(config.hooks)) {
+    config.hooks = {};
+  }
+  return config.hooks;
 }
 
 // The event's hook groups without the ones OpenEZ wrote before, so re-running setup replaces them.
@@ -87,30 +99,35 @@ function withoutOurs(groups: unknown, fileName: string): unknown[] {
  * entry in <project>/.claude/settings.local.json, which is personal and kept out of Git because it
  * holds this machine's absolute paths. Re-running replaces the previous OpenEZ entry.
  */
+/** The project settings file that holds the Claude Code search hook. */
+export function getClaudeHookSettingsPath(projectPath: string): string {
+  return path.join(projectPath, ".claude", "settings.local.json");
+}
+
 export function installClaudeSearchHook(
   projectPath: string,
   homeDir = os.homedir(),
   runtime = process.execPath,
 ): string {
   const scriptPath = writeHookScript(homeDir, SEARCH_HOOK_FILE, SEARCH_HOOK_SCRIPT);
-  const settingsPath = path.join(projectPath, ".claude", "settings.local.json");
-  const settings = readJsonConfig(settingsPath);
+  const settingsPath = getClaudeHookSettingsPath(projectPath);
   const handler = { type: "command", command: `"${runtime}" "${scriptPath}"`, timeout: 5 };
-  settings.hooks ??= {};
-  settings.hooks.PreToolUse = [
-    ...withoutOurs(settings.hooks.PreToolUse, SEARCH_HOOK_FILE),
-    { matcher: "Grep", hooks: [handler] },
-    // `if` (permission-rule syntax) keeps Claude Code from starting the hook for other Bash
-    // commands; versions without `if` still start it, and the script filters the command itself.
-    {
-      matcher: "Bash",
-      hooks: [
-        { ...handler, if: "Bash(grep *)" },
-        { ...handler, if: "Bash(rg *)" },
-      ],
-    },
-  ];
-  writeJsonConfig(settingsPath, settings);
+  updateJsonConfig(settingsPath, (settings) => {
+    const hooks = hooksObject(settings);
+    hooks.PreToolUse = [
+      ...withoutOurs(hooks.PreToolUse, SEARCH_HOOK_FILE),
+      { matcher: "Grep", hooks: [handler] },
+      // `if` (permission-rule syntax) keeps Claude Code from starting the hook for other Bash
+      // commands; versions without `if` still start it, and the script filters the command itself.
+      {
+        matcher: "Bash",
+        hooks: [
+          { ...handler, if: "Bash(grep *)" },
+          { ...handler, if: "Bash(rg *)" },
+        ],
+      },
+    ];
+  });
 
   // Keep the machine-specific file out of commits without editing the tracked .gitignore.
   const exclude = path.join(projectPath, ".git", "info", "exclude");
@@ -126,22 +143,54 @@ export function installClaudeSearchHook(
 
 /**
  * Installs the SessionStart reminder into a user-level hooks config shared by every project:
- * `~/.codex/hooks.json` for Codex, `~/.config/devin/config.json` for Devin CLI. Both use
- * `{ hooks: { SessionStart: [{ hooks: [handler] }] } }`. The script stays silent outside indexed
- * projects. Re-running replaces the previous OpenEZ entry.
+ * `~/.codex/hooks.json` for Codex, `~/.config/devin/config.json` for Devin CLI and
+ * `~/.gemini/settings.json` for Gemini CLI. All use
+ * `{ hooks: { SessionStart: [{ hooks: [handler] }] } }`; `timeout` is in the agent's unit
+ * (seconds for Codex and Devin, milliseconds for Gemini CLI). The script stays silent outside
+ * indexed projects. Re-running replaces the previous OpenEZ entry.
  */
 export function installSessionStartHook(
   configPath: string,
   homeDir = os.homedir(),
   runtime = process.execPath,
+  timeout = 5,
 ): string {
   const scriptPath = writeHookScript(homeDir, SESSION_HOOK_FILE, SESSION_HOOK_SCRIPT);
-  const config = readJsonConfig(configPath);
-  config.hooks ??= {};
-  config.hooks.SessionStart = [
-    ...withoutOurs(config.hooks.SessionStart, SESSION_HOOK_FILE),
-    { hooks: [{ type: "command", command: `"${runtime}" "${scriptPath}"`, timeout: 5 }] },
-  ];
-  writeJsonConfig(configPath, config);
+  updateJsonConfig(configPath, (config) => {
+    const hooks = hooksObject(config);
+    hooks.SessionStart = [
+      ...withoutOurs(hooks.SessionStart, SESSION_HOOK_FILE),
+      { hooks: [{ type: "command", command: `"${runtime}" "${scriptPath}"`, timeout }] },
+    ];
+  });
   return configPath;
+}
+
+/**
+ * Installs the SessionStart reminder as a Copilot CLI user hook file, `<hooksDir>/openez.json`
+ * (`~/.copilot/hooks/` by default). Copilot reads every `*.json` file in that folder, so OpenEZ
+ * owns this file outright and rewrites it on each run. Copilot's camelCase `sessionStart` event
+ * consumes only a top-level `additionalContext`, hence `--flat`.
+ */
+export function installCopilotSessionStartHook(
+  hooksDir: string,
+  homeDir = os.homedir(),
+  runtime = process.execPath,
+): string {
+  const scriptPath = writeHookScript(homeDir, SESSION_HOOK_FILE, SESSION_HOOK_SCRIPT);
+  const hookPath = path.join(hooksDir, "openez.json");
+  writeJsonConfig(hookPath, {
+    version: 1,
+    hooks: {
+      sessionStart: [
+        {
+          type: "command",
+          bash: `"${runtime}" "${scriptPath}" --flat`,
+          powershell: `& "${runtime}" "${scriptPath}" --flat`,
+          timeoutSec: 5,
+        },
+      ],
+    },
+  });
+  return hookPath;
 }

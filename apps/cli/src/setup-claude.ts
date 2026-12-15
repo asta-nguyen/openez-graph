@@ -1,10 +1,11 @@
 import os from "node:os";
 import path from "node:path";
 
-import { installClaudeSearchHook } from "./agent-hooks";
+import { getClaudeHookSettingsPath, installClaudeSearchHook } from "./agent-hooks";
 import { resolveCliInvocation } from "./resolve-cli";
 import {
   MCP_SERVER_LABEL,
+  assertJsonConfigsReadable,
   removeJsonMcpServer,
   resolveProjectDir,
   upsertJsonMcpServer,
@@ -37,9 +38,11 @@ export async function setupClaude(rootPath: string): Promise<void> {
   // Same shape `claude mcp add --scope user` writes. Claude Code has no per-server startup
   // timeout field; slow starts are tuned with the MCP_TIMEOUT environment variable instead.
   const configPath = getClaudeMcpConfigPath();
+  const legacyPath = getLegacyClaudeSettingsPath();
+  // Check every file setup will edit before changing any of them.
+  assertJsonConfigsReadable(configPath, legacyPath, getClaudeHookSettingsPath(resolvedPath));
   upsertJsonMcpServer(configPath, "mcpServers", { type: "stdio", command, args, env: {} }, label);
 
-  const legacyPath = getLegacyClaudeSettingsPath();
   const removedLegacy = removeJsonMcpServer(legacyPath, "mcpServers", label);
 
   const instructionsPath = installAgentInstructions(resolvedPath, "CLAUDE.md");
