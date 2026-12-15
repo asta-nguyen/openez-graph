@@ -641,3 +641,28 @@ describe("configured MCP server command", () => {
     expect(response.result.serverInfo.name).toBe("openez-graph");
   }, 60_000);
 });
+
+// The changelog asks users to run `openez setup <agent>` again after upgrading, so a rerun must
+// leave every file it wrote byte for byte as it was: no second server entry, hook or block.
+describe("running setup twice", () => {
+  function snapshot(dir: string): Record<string, string> {
+    const files: Record<string, string> = {};
+    for (const entry of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const file = path.join(entry.parentPath, entry.name);
+      files[path.relative(root, file)] = fs.readFileSync(file, "utf-8");
+    }
+    return files;
+  }
+
+  for (const agent of Object.keys(setups) as Array<keyof typeof setups>) {
+    it(`changes nothing on the second run of ${agent}`, async () => {
+      await expectSetupOk(agent);
+      const first = snapshot(root);
+      expect(Object.keys(first).length).toBeGreaterThan(0);
+
+      await expectSetupOk(agent);
+      expect(snapshot(root)).toEqual(first);
+    });
+  }
+});
