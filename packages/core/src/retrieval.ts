@@ -5,7 +5,12 @@ import { embeddingStorageModel, formatEmbeddingInput, getEmbeddingProvider } fro
 import type { EmbeddingProvider } from "./embeddings";
 import { symbolCard } from "./graph";
 import { reciprocalRankFusion } from "./rrf";
-import { createSourceReader, numberChunk } from "./source-lines";
+import {
+  createSourceReader,
+  fileChangedSinceIndex,
+  formatStaleWarning,
+  numberChunk,
+} from "./source-lines";
 import { countTokens } from "./tokenizer";
 import type { CodeQueryResult, QuerySource } from "./types";
 
@@ -566,6 +571,22 @@ export type CodeQueryInput = CodeQueryBaseInput &
       }
   );
 
+/** Result files whose content on disk differs from the index, in input order. */
+async function findStaleFiles(
+  repo: ReturnType<typeof createWorkspaceRepository>,
+  rootPath: string,
+  paths: Array<string | undefined>,
+): Promise<Array<{ path: string; state: "changed" | "deleted" }>> {
+  const stale: Array<{ path: string; state: "changed" | "deleted" }> = [];
+  for (const filePath of new Set(paths.filter((entry): entry is string => Boolean(entry)))) {
+    const indexed = await repo.getDocumentByPath(filePath);
+    if (!indexed) continue;
+    const state = fileChangedSinceIndex(rootPath, indexed);
+    if (state) stale.push({ path: filePath, state });
+  }
+  return stale;
+}
+
 export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult> {
   if (!input.skipGraphExpand && !input.ensureGraph) {
     throw new Error(
@@ -723,7 +744,12 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
   }
   const uniquePaths = new Set(sources.map((source) => source.path));
   const allCandidatePaths = new Set(fused.map((e) => e.item.path));
+  const staleFiles = await findStaleFiles(repo, workspace.rootPath, [
+    ...uniquePaths,
+    ...(card ? [...card.callers, ...card.callees].map((entry) => entry.path) : []),
+  ]);
   const answerContext = [
+    ...(staleFiles.length > 0 ? [formatStaleWarning(staleFiles)] : []),
     ...(card ? [card.text] : []),
     ...selected.map((chunk) => chunk.block),
   ].join("\n\n");
@@ -768,6 +794,7 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
     answerContext,
     sources,
     metrics,
+    ...(staleFiles.length > 0 ? { staleFiles } : {}),
     ...(card
       ? {
           symbol: {

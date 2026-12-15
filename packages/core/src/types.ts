@@ -17,6 +17,8 @@ export interface CodeQueryResult {
     selectedFiles: number;
     method: "selected-full-files-minus-retrieval-payload";
   };
+  /** Result files that changed on disk after they were indexed. */
+  staleFiles?: Array<{ path: string; state: "changed" | "deleted" }>;
   /** Present when the query named a symbol the graph knows. */
   symbol?: {
     label: string;
