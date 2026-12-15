@@ -23,6 +23,15 @@ export interface CliInvocation {
   repoRoot: string;
 }
 
+/**
+ * The MCP server needs Bun (it opens SQLite through `bun:sqlite`), so the command agents launch
+ * must be Bun even when setup itself runs under another runtime. Prefer the Bun binary running
+ * setup, which is an absolute path, and fall back to `bun` on PATH.
+ */
+export function getBunRuntime(): string {
+  return process.versions.bun ? process.execPath : "bun";
+}
+
 export function resolveCliInvocation(): CliInvocation {
   const thisDir = getThisDir();
 
@@ -31,7 +40,7 @@ export function resolveCliInvocation(): CliInvocation {
     const repoRoot = path.resolve(thisDir, "..");
     const cliPath = path.join(thisDir, "cli.cjs");
     return {
-      command: process.execPath,
+      command: getBunRuntime(),
       args: [cliPath, "serve", "--mcp"],
       repoRoot,
     };
@@ -42,17 +51,18 @@ export function resolveCliInvocation(): CliInvocation {
   const builtCliPath = path.resolve(thisDir, "../dist/cli.cjs");
   if (fs.existsSync(builtCliPath)) {
     return {
-      command: process.execPath,
+      command: getBunRuntime(),
       args: [builtCliPath, "serve", "--mcp"],
       repoRoot,
     };
   }
 
-  const tsxPath = path.join(repoRoot, "node_modules", ".bin", "tsx");
-  const cliPath = path.resolve(thisDir, "./cli.ts");
+  // Run the TypeScript entry point with Bun directly. Node-based runners such as tsx cannot load
+  // `bun:sqlite`, so an MCP server started that way exits before the handshake.
+  const sourceCliPath = path.resolve(thisDir, "./cli.ts");
   return {
-    command: tsxPath,
-    args: [cliPath, "serve", "--mcp"],
+    command: getBunRuntime(),
+    args: [sourceCliPath, "serve", "--mcp"],
     repoRoot,
   };
 }

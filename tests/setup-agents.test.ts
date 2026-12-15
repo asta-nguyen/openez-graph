@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 
+import { resolveCliInvocation } from "../apps/cli/src/resolve-cli";
 import { getDevinConfigDir } from "../apps/cli/src/setup-devin";
 import { addOpenCodeServer } from "../apps/cli/src/setup-opencode";
 
@@ -298,4 +299,53 @@ describe("openez setup devin", () => {
       path.join("/home/u", ".config", "devin"),
     );
   });
+});
+
+describe("configured MCP server command", () => {
+  it("runs under Bun, because the server opens SQLite through bun:sqlite", () => {
+    const { command, args } = resolveCliInvocation();
+    expect(command).toBe(process.execPath);
+    expect(args[0]).toMatch(/cli\.(ts|cjs)$/);
+    expect(args.slice(-2)).toEqual(["serve", "--mcp"]);
+  });
+
+  it("answers an MCP initialize request the way an agent sends it", async () => {
+    const { command, args } = resolveCliInvocation();
+    const child = Bun.spawn([command, ...args], {
+      cwd: project,
+      env: { ...process.env, HOME: home },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const request = {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "setup-test", version: "1" },
+      },
+    };
+    child.stdin.write(JSON.stringify(request) + "\n");
+    await child.stdin.flush();
+
+    const reader = child.stdout.getReader();
+    let output = "";
+    const deadline = Date.now() + 30_000;
+    try {
+      while (!output.includes("\n") && Date.now() < deadline) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        output += new TextDecoder().decode(value);
+      }
+    } finally {
+      child.kill();
+    }
+
+    const response = JSON.parse(output.split("\n")[0]!);
+    expect(response.id).toBe(1);
+    expect(response.result.serverInfo.name).toBe("openez-graph");
+  }, 60_000);
 });
