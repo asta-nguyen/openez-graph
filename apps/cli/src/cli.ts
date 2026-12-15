@@ -19,6 +19,7 @@ import {
 import {
   createBlobParser,
   embedWorkspace,
+  detectTranslatedDocs,
   ensureGraphReady,
   ensureOpenezIgnore,
   indexWorkspace,
@@ -59,9 +60,24 @@ program
 function createOpenezIgnore(rootPath: string): void {
   if (isFilesystemRoot(rootPath)) return;
   if (!fs.existsSync(rootPath) || !fs.statSync(rootPath).isDirectory()) return;
-  if (ensureOpenezIgnore(rootPath)) {
-    console.log(`Created ${path.join(rootPath, ".openezignore")} (edit it to skip more paths)`);
+  const ignorePath = path.join(rootPath, ".openezignore");
+  const created = ensureOpenezIgnore(rootPath);
+  if (created) {
+    console.log(`Created ${ignorePath} (edit it to skip more paths)`);
   }
+  // Translations are never skipped silently: point them out and let the user decide.
+  const found = detectTranslatedDocs(rootPath);
+  if (!found) return;
+  const existing = created ? "" : fs.readFileSync(ignorePath, "utf8");
+  if (!created && found.translations.some((entry) => existing.includes(entry))) return;
+  const sample = found.translations.slice(0, 4).join(", ");
+  const more = found.translations.length > 4 ? `, and ${found.translations.length - 4} more` : "";
+  console.log(
+    `Found ${found.translations.length} translated doc folders next to ${found.docsDir}/en/ (${sample}${more}). ` +
+      (created
+        ? `To index English only, uncomment them at the end of ${ignorePath}.`
+        : `To index English only, add them to ${ignorePath}.`),
+  );
 }
 
 // ── openez init [path] ──

@@ -1,7 +1,7 @@
 import fg from "fast-glob";
 import fsAsync from "node:fs/promises";
 import path from "node:path";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 
 // @ts-expect-error — picomatch v4 ships no type declarations
 import picomatch from "picomatch";
@@ -92,11 +92,75 @@ __snapshots__/
 docs/agent-devkit/changes/archive/
 `;
 
+// Common ISO 639-1 codes used for documentation translations.
+const LANGUAGE_CODES = new Set(
+  (
+    "ar az bg bn ca cs da de el en eo es et fa fi fr he hi hr hu hy id it ja ka kk ko lt lv " +
+    "ms nb nl no pl pt ro ru sk sl sq sr sv ta th tr uk ur uz vi zh"
+  ).split(" "),
+);
+const DOCS_DIR_NAMES = ["docs", "doc", "documentation"];
+
+export interface TranslatedDocs {
+  /** Docs folder, relative to the root, such as "docs". */
+  docsDir: string;
+  /** Translation folders next to `<docsDir>/en`, relative to the root, such as "docs/es/". */
+  translations: string[];
+}
+
+function languageBase(name: string): string | null {
+  const match = /^([a-z]{2})(?:[-_][a-z0-9]{2,8})*$/i.exec(name);
+  if (!match) return null;
+  const base = match[1]!.toLowerCase();
+  return LANGUAGE_CODES.has(base) ? base : null;
+}
+
+/**
+ * Finds a multi-language docs tree, such as mkdocs' docs/en next to docs/es and docs/fr.
+ * Needs an English folder and at least two other language folders, so a lone docs/de or an
+ * unrelated folder name is not taken for translations.
+ */
+export function detectTranslatedDocs(rootPath: string): TranslatedDocs | null {
+  for (const docsDir of DOCS_DIR_NAMES) {
+    const dirPath = path.join(rootPath, docsDir);
+    if (!existsSync(dirPath)) continue;
+    let names: string[];
+    try {
+      names = readdirSync(dirPath, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name);
+    } catch {
+      continue;
+    }
+    if (!names.includes("en")) continue;
+    const translations = names
+      .filter((name) => name !== "en" && languageBase(name) !== null)
+      .sort()
+      .map((name) => `${docsDir}/${name}/`);
+    if (translations.length >= 2) return { docsDir, translations };
+  }
+  return null;
+}
+
+function translatedDocsSection(found: TranslatedDocs): string {
+  return [
+    "",
+    `# Translated docs: ${found.docsDir}/ has ${found.translations.length} translations next to ${found.docsDir}/en/.`,
+    "# They repeat the English pages and crowd search results. Uncomment to index English only.",
+    ...found.translations.map((entry) => `# ${entry}`),
+    "",
+  ].join("\n");
+}
+
 /** Creates `<root>/.openezignore` with common patterns; returns false when one already exists. */
 export function ensureOpenezIgnore(rootPath: string): boolean {
   const filePath = path.join(rootPath, ".openezignore");
   if (existsSync(filePath)) return false;
-  writeFileSync(filePath, DEFAULT_OPENEZIGNORE, { flag: "wx" });
+  const found = detectTranslatedDocs(rootPath);
+  const content = found
+    ? DEFAULT_OPENEZIGNORE + translatedDocsSection(found)
+    : DEFAULT_OPENEZIGNORE;
+  writeFileSync(filePath, content, { flag: "wx" });
   return true;
 }
 
