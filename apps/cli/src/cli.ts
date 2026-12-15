@@ -654,7 +654,7 @@ configCmd
     }
   });
 
-// ── openez setup codex|claude|opencode [path] ──
+// ── openez setup codex|claude|opencode|windsurf|devin [path] ──
 
 const setup = program
   .command("setup")
@@ -665,7 +665,9 @@ const setup = program
 
 setup
   .command("codex")
-  .description("Add or update the shared OpenEZ MCP server entry in ~/.codex/config.toml")
+  .description(
+    "Add or update the shared OpenEZ MCP server entry in $CODEX_HOME/config.toml (default ~/.codex)",
+  )
   .argument("[path]", "path to the project directory", process.cwd())
   .action(async (targetPath) => {
     const { setupCodex } = await import("./setup-codex");
@@ -674,7 +676,9 @@ setup
 
 setup
   .command("claude")
-  .description("Add or update the shared OpenEZ MCP server entry in ~/.claude/settings.json")
+  .description(
+    "Add or update the shared OpenEZ MCP server entry in ~/.claude.json (Claude Code user scope)",
+  )
   .argument("[path]", "path to the project directory", process.cwd())
   .action(async (targetPath) => {
     const { setupClaude } = await import("./setup-claude");
@@ -684,7 +688,7 @@ setup
 setup
   .command("opencode")
   .description(
-    "Add or update the shared OpenEZ MCP server entry in ~/.config/opencode/opencode.json",
+    "Add or update the shared OpenEZ MCP server entry in ~/.config/opencode/opencode.json(c)",
   )
   .argument("[path]", "path to the project directory", process.cwd())
   .action(async (targetPath) => {
@@ -705,7 +709,9 @@ setup
 
 setup
   .command("devin")
-  .description("Add or update the shared OpenEZ MCP server entry in ~/.config/devin/config.json")
+  .description(
+    "Add or update the shared OpenEZ MCP server entry in ~/.config/devin/mcp_config.json",
+  )
   .argument("[path]", "path to the project directory", process.cwd())
   .action(async (targetPath) => {
     const { setupDevin } = await import("./setup-devin");

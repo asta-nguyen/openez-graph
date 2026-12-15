@@ -1,0 +1,301 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+
+import { getDevinConfigDir } from "../apps/cli/src/setup-devin";
+import { addOpenCodeServer } from "../apps/cli/src/setup-opencode";
+
+let root: string;
+let home: string;
+let project: string;
+
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), "openez-setup-agents-"));
+  home = path.join(root, "home");
+  project = path.join(root, "project");
+  fs.mkdirSync(home);
+  fs.mkdirSync(project);
+});
+
+afterEach(() => {
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+const setups = {
+  claude: ["./apps/cli/src/setup-claude.ts", "setupClaude"],
+  codex: ["./apps/cli/src/setup-codex.ts", "setupCodex"],
+  opencode: ["./apps/cli/src/setup-opencode.ts", "setupOpenCode"],
+  devin: ["./apps/cli/src/setup-devin.ts", "setupDevin"],
+} as const;
+
+// Runs a setup in a child process so os.homedir() resolves to the sandbox HOME.
+async function runSetup(
+  agent: keyof typeof setups,
+  env: Record<string, string> = {},
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  const [modulePath, exported] = setups[agent];
+  const script = `const module = await import("${modulePath}"); await module.${exported}(process.argv[1]);`;
+  const child = Bun.spawn([Bun.argv[0]!, "-e", script, project], {
+    cwd: path.resolve(import.meta.dir, ".."),
+    env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", ...env },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const exitCode = await child.exited;
+  return {
+    exitCode,
+    stdout: await new Response(child.stdout).text(),
+    stderr: await new Response(child.stderr).text(),
+  };
+}
+
+async function expectSetupOk(agent: keyof typeof setups, env?: Record<string, string>) {
+  const result = await runSetup(agent, env);
+  if (result.exitCode !== 0) throw new Error(result.stderr);
+  return result;
+}
+
+function writeJson(file: string, value: unknown): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(value, null, 2) + "\n");
+}
+
+function readJson(file: string): any {
+  return JSON.parse(fs.readFileSync(file, "utf-8"));
+}
+
+function expectServeArgs(args: unknown): void {
+  expect(Array.isArray(args)).toBe(true);
+  expect((args as string[]).slice(-2)).toEqual(["serve", "--mcp"]);
+}
+
+describe("openez setup claude", () => {
+  const claudeJson = () => path.join(home, ".claude.json");
+  const legacySettings = () => path.join(home, ".claude", "settings.json");
+
+  it("writes a user-scope stdio server to ~/.claude.json", async () => {
+    await expectSetupOk("claude");
+
+    const entry = readJson(claudeJson()).mcpServers.openez;
+    expect(entry.type).toBe("stdio");
+    expect(typeof entry.command).toBe("string");
+    expectServeArgs(entry.args);
+    expect(entry.env).toEqual({});
+    // The Codex-style field is not part of Claude Code's server schema.
+    expect(entry.startupTimeoutSec).toBeUndefined();
+    expect(fs.existsSync(legacySettings())).toBe(false);
+  });
+
+  it("keeps Claude Code's own state and other servers in ~/.claude.json", async () => {
+    writeJson(claudeJson(), {
+      userID: "abc",
+      projects: { "/work/app": { allowedTools: ["Bash"] } },
+      mcpServers: { other: { type: "stdio", command: "other-mcp", args: [] } },
+    });
+
+    await expectSetupOk("claude");
+    await expectSetupOk("claude");
+
+    const saved = readJson(claudeJson());
+    expect(saved.userID).toBe("abc");
+    expect(saved.projects["/work/app"].allowedTools).toEqual(["Bash"]);
+    expect(saved.mcpServers.other.command).toBe("other-mcp");
+    expect(Object.keys(saved.mcpServers).sort()).toEqual(["openez", "other"]);
+  });
+
+  it("removes the stale entry an earlier setup left in ~/.claude/settings.json", async () => {
+    writeJson(legacySettings(), {
+      model: "opus",
+      mcpServers: { openez: { command: "node", args: ["serve", "--mcp"], startupTimeoutSec: 120 } },
+    });
+
+    const { stdout } = await expectSetupOk("claude");
+
+    const settings = readJson(legacySettings());
+    expect(settings.model).toBe("opus");
+    expect(settings.mcpServers).toBeUndefined();
+    expect(stdout).toContain("removed the unused 'openez' entry");
+    expect(readJson(claudeJson()).mcpServers.openez).toBeDefined();
+  });
+
+  it("leaves other servers in ~/.claude/settings.json alone", async () => {
+    writeJson(legacySettings(), {
+      mcpServers: { openez: { command: "node" }, mine: { command: "mine" } },
+    });
+
+    await expectSetupOk("claude");
+
+    expect(readJson(legacySettings()).mcpServers).toEqual({ mine: { command: "mine" } });
+  });
+
+  it("follows CLAUDE_CONFIG_DIR", async () => {
+    const configDir = path.join(root, "claude-config");
+
+    await expectSetupOk("claude", { CLAUDE_CONFIG_DIR: configDir });
+
+    expect(readJson(path.join(configDir, ".claude.json")).mcpServers.openez).toBeDefined();
+    expect(fs.existsSync(claudeJson())).toBe(false);
+  });
+
+  it("refuses to touch a ~/.claude.json it cannot parse", async () => {
+    fs.writeFileSync(claudeJson(), "{ not json");
+
+    const result = await runSetup("claude");
+
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain("Could not parse");
+    expect(fs.readFileSync(claudeJson(), "utf-8")).toBe("{ not json");
+  });
+});
+
+describe("openez setup codex", () => {
+  it("writes config.toml and hooks.json under CODEX_HOME", async () => {
+    const codexHome = path.join(root, "codex-home");
+
+    await expectSetupOk("codex", { CODEX_HOME: codexHome });
+
+    const config = Bun.TOML.parse(
+      fs.readFileSync(path.join(codexHome, "config.toml"), "utf-8"),
+    ) as any;
+    expectServeArgs(config.mcp_servers.openez.args);
+    expect(config.mcp_servers.openez.startup_timeout_sec).toBe(120);
+    expect(readJson(path.join(codexHome, "hooks.json")).hooks.SessionStart).toHaveLength(1);
+    expect(fs.existsSync(path.join(home, ".codex"))).toBe(false);
+  });
+
+  it("keeps the rest of ~/.codex/config.toml", async () => {
+    const configPath = path.join(home, ".codex", "config.toml");
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    fs.writeFileSync(
+      configPath,
+      'model = "gpt-5"\n\n[mcp_servers.other]\ncommand = "other-mcp"\nargs = []\n',
+    );
+
+    await expectSetupOk("codex");
+
+    const config = Bun.TOML.parse(fs.readFileSync(configPath, "utf-8")) as any;
+    expect(config.model).toBe("gpt-5");
+    expect(config.mcp_servers.other.command).toBe("other-mcp");
+    expectServeArgs(config.mcp_servers.openez.args);
+  });
+
+  it("refuses to touch a config.toml it cannot parse", async () => {
+    const configPath = path.join(home, ".codex", "config.toml");
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    fs.writeFileSync(configPath, "model = \n");
+
+    const result = await runSetup("codex");
+
+    expect(result.exitCode).not.toBe(0);
+    expect(fs.readFileSync(configPath, "utf-8")).toBe("model = \n");
+  });
+});
+
+describe("openez setup opencode", () => {
+  const configDir = () => path.join(home, ".config", "opencode");
+
+  it("writes the 1.x layout, which OpenCode 1 and 2 both read, to a new config", async () => {
+    await expectSetupOk("opencode");
+
+    const entry = readJson(path.join(configDir(), "opencode.json")).mcp.openez;
+    expect(entry.type).toBe("local");
+    expect(entry.enabled).toBe(true);
+    expectServeArgs(entry.command);
+  });
+
+  it("keeps an OpenCode 2 mcp.servers layout and drops a 1.x leftover", async () => {
+    writeJson(path.join(configDir(), "opencode.json"), {
+      theme: "dark",
+      mcp: {
+        openez: { type: "local", command: ["old"], enabled: true },
+        servers: { other: { type: "remote", url: "https://example.com/mcp" } },
+      },
+    });
+
+    await expectSetupOk("opencode");
+
+    const saved = readJson(path.join(configDir(), "opencode.json"));
+    expect(saved.theme).toBe("dark");
+    expect(saved.mcp.openez).toBeUndefined();
+    expect(saved.mcp.servers.other.url).toBe("https://example.com/mcp");
+    expect(saved.mcp.servers.openez.type).toBe("local");
+    expect(saved.mcp.servers.openez.enabled).toBeUndefined();
+    expectServeArgs(saved.mcp.servers.openez.command);
+  });
+
+  it("edits opencode.jsonc when it is the only global config", async () => {
+    const jsonc = path.join(configDir(), "opencode.jsonc");
+    writeJson(jsonc, { theme: "light" });
+
+    await expectSetupOk("opencode");
+
+    expect(fs.existsSync(path.join(configDir(), "opencode.json"))).toBe(false);
+    const saved = readJson(jsonc);
+    expect(saved.theme).toBe("light");
+    expectServeArgs(saved.mcp.openez.command);
+  });
+
+  it("refuses to rewrite an opencode.jsonc that has comments", async () => {
+    const jsonc = path.join(configDir(), "opencode.jsonc");
+    fs.mkdirSync(configDir(), { recursive: true });
+    const original = '{\n  // my theme\n  "theme": "light"\n}\n';
+    fs.writeFileSync(jsonc, original);
+
+    const result = await runSetup("opencode");
+
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain("comments are not supported");
+    expect(fs.readFileSync(jsonc, "utf-8")).toBe(original);
+  });
+
+  it("replaces a non-object mcp value instead of crashing", () => {
+    const config: Record<string, any> = { mcp: "broken" };
+    expect(addOpenCodeServer(config, ["node", "cli.cjs", "serve", "--mcp"])).toBe("v1");
+    expect(config.mcp.openez.command).toEqual(["node", "cli.cjs", "serve", "--mcp"]);
+  });
+});
+
+describe("openez setup devin", () => {
+  const devinDir = () => path.join(home, ".config", "devin");
+
+  it("writes the server to ~/.config/devin/mcp_config.json", async () => {
+    await expectSetupOk("devin");
+
+    const entry = readJson(path.join(devinDir(), "mcp_config.json")).mcpServers.openez;
+    expect(typeof entry.command).toBe("string");
+    expectServeArgs(entry.args);
+    const settings = readJson(path.join(devinDir(), "config.json"));
+    expect(settings.mcpServers).toBeUndefined();
+    expect(settings.hooks.SessionStart).toHaveLength(1);
+  });
+
+  it("moves the entry an earlier setup left in config.json", async () => {
+    writeJson(path.join(devinDir(), "config.json"), {
+      read_config_from: ["agents_standard"],
+      mcpServers: { openez: { command: "node", args: ["serve", "--mcp"] }, mine: { command: "x" } },
+    });
+    writeJson(path.join(devinDir(), "mcp_config.json"), {
+      mcpServers: { linear: { url: "https://example.com/mcp" } },
+    });
+
+    const { stdout } = await expectSetupOk("devin");
+
+    const settings = readJson(path.join(devinDir(), "config.json"));
+    expect(settings.read_config_from).toEqual(["agents_standard"]);
+    expect(settings.mcpServers).toEqual({ mine: { command: "x" } });
+    const mcp = readJson(path.join(devinDir(), "mcp_config.json")).mcpServers;
+    expect(Object.keys(mcp).sort()).toEqual(["linear", "openez"]);
+    expect(stdout).toContain("moved the 'openez' entry");
+  });
+
+  it("uses %APPDATA%\\devin on Windows", () => {
+    expect(
+      getDevinConfigDir("/home/u", "win32", { APPDATA: "C:\\Users\\u\\AppData\\Roaming" }),
+    ).toBe(path.join("C:\\Users\\u\\AppData\\Roaming", "devin"));
+    expect(getDevinConfigDir("/home/u", "linux", {})).toBe(
+      path.join("/home/u", ".config", "devin"),
+    );
+  });
+});

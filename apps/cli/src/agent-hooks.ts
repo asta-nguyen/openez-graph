@@ -2,6 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { readJsonConfig, writeJsonConfig } from "./setup-config";
+
 const SEARCH_HOOK_FILE = "claude-search-reminder.mjs";
 const SESSION_HOOK_FILE = "session-start-reminder.mjs";
 
@@ -69,15 +71,6 @@ function writeHookScript(homeDir: string, fileName: string, script: string): str
   return scriptPath;
 }
 
-function readJsonConfig(configPath: string): Record<string, any> {
-  if (!fs.existsSync(configPath)) return {};
-  try {
-    return JSON.parse(fs.readFileSync(configPath, "utf-8"));
-  } catch {
-    throw new Error(`Could not parse ${configPath}; fix or remove it, then rerun setup.`);
-  }
-}
-
 // The event's hook groups without the ones OpenEZ wrote before, so re-running setup replaces them.
 function withoutOurs(groups: unknown, fileName: string): unknown[] {
   return (Array.isArray(groups) ? groups : []).filter(
@@ -87,15 +80,6 @@ function withoutOurs(groups: unknown, fileName: string): unknown[] {
         group.hooks.some((hook: any) => String(hook?.command ?? "").includes(fileName))
       ),
   );
-}
-
-function writeJsonConfig(configPath: string, config: Record<string, any>): void {
-  fs.mkdirSync(path.dirname(configPath), { recursive: true });
-  // Owner-only when created; an existing file keeps the permissions its owner chose.
-  fs.writeFileSync(configPath, JSON.stringify(config, null, 2) + "\n", {
-    encoding: "utf-8",
-    mode: 0o600,
-  });
 }
 
 /**
