@@ -16,6 +16,8 @@ Run `openez setup <agent>` again after upgrading so the MCP entry moves to where
 - `openez setup cursor` writes the MCP server to `~/.cursor/mcp.json`, which the Grok Build CLI (`grok`, formerly Cursor) loads through its Cursor compatibility source.
 - `openez setup kiro` writes the MCP server to `~/.kiro/settings/mcp.json`, which Kiro CLI (`kiro-cli`) reads.
 - `openez setup copilot` writes the MCP server to `$COPILOT_HOME/mcp-config.json` (default `~/.copilot`), which GitHub Copilot CLI reads, and a SessionStart reminder as the user hook file `hooks/openez.json`.
+- `code_query` answers symbol questions in one call. A query that is a symbol name, `path#symbol`, `what calls X`, `what does X call` or `where is X defined` starts with a symbol card: the definition's location and numbered source, every caller with the line of its call (`path:line caller`), what the symbol calls, and other definitions of the same name. The card uses at most half of `maxTokens` and says which lines to read when the body does not fit. The result also carries the same data as a `symbol` field. `code_context` stays for structured JSON and related files.
+- Code snippets in `code_query` are shown with line numbers (`42<TAB>code`) when the file on disk still matches the index, so agents can cite and edit lines without reading the file first.
 
 ### Fixed
 
@@ -29,6 +31,7 @@ Run `openez setup <agent>` again after upgrading so the MCP entry moves to where
 - Setup checks every config file it will edit before writing any of them, so a broken file stops it with a one-line error and no half-finished setup. Config files are replaced atomically and keep their permissions; symlinked configs are written through the link.
 - `code_context` now finds callers that were missing: TypeScript/JavaScript imports of workspace packages (`import { x } from "@scope/pkg"` in a monorepo) resolve through the package's `package.json` (`exports`, `source`, `main`, `src/index`), and a bare call inside a class method no longer resolves to a same-named method of that class. On excalidraw, `calls` edges grew from 4,872 to 7,448 and `mutateElement` callers from 10 to 18. Run `openez reindex <path>` to rebuild an existing graph.
 - `code_context` and `graph_neighbors` read each edge type and direction with its own limit, so `defines`/`imports` edges no longer push out callers, and `graph_neighbors` filters `edgeTypes` before the limit.
+- Code chunks split from a long function or class now carry their own start and end lines instead of the whole symbol's start line, which was wrong for about 15% of code chunks on excalidraw. Run `openez reindex <path>` to fix an existing index.
 - A name shared by several symbols no longer silently picks one: `code_context` uses the most-called definition, lists the others in `otherDefinitions`, and accepts `path#symbol` (or `path:symbol`) to choose one; `graph_neighbors` starts from every match.
 
 ## [1.7.1] - 2026-11-07

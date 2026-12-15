@@ -295,6 +295,18 @@ async function resetChangedFileArtifacts(
   return existingSymbolNodes;
 }
 
+function countNewlines(text: string, from: number, to: number): number {
+  let count = 0;
+  for (
+    let index = text.indexOf("\n", from);
+    index >= 0 && index < to;
+    index = text.indexOf("\n", index + 1)
+  ) {
+    count += 1;
+  }
+  return count;
+}
+
 export function boundChunks(
   chunks: IndexedChunk[],
   targetTokens: number,
@@ -305,13 +317,34 @@ export function boundChunks(
     const parts = counter.split(chunk.content, targetTokens, overlapTokens);
     if (parts.length <= 1) return chunk;
 
-    return parts.map((content, splitIndex) => ({
-      ...chunk,
-      content,
-      tokenCount: counter.count(content),
-      contentHash: hashContent(content),
-      metadata: { ...chunk.metadata, splitIndex, splitCount: parts.length },
-    }));
+    // Each part gets the lines it actually covers, so a snippet's line
+    // numbers stay right; the whole symbol's range is kept separately.
+    const baseLine =
+      typeof chunk.metadata?.startLine === "number" ? chunk.metadata.startLine : null;
+    let searchFrom = 0;
+    return parts.map((content, splitIndex) => {
+      const metadata: Record<string, unknown> = {
+        ...chunk.metadata,
+        splitIndex,
+        splitCount: parts.length,
+      };
+      const offset = baseLine === null ? -1 : chunk.content.indexOf(content, searchFrom);
+      if (baseLine !== null && offset >= 0) {
+        searchFrom = offset + 1;
+        const startLine = baseLine + countNewlines(chunk.content, 0, offset);
+        metadata.symbolStartLine = chunk.metadata.startLine;
+        metadata.symbolEndLine = chunk.metadata.endLine;
+        metadata.startLine = startLine;
+        metadata.endLine = startLine + countNewlines(content, 0, content.length);
+      }
+      return {
+        ...chunk,
+        content,
+        tokenCount: counter.count(content),
+        contentHash: hashContent(content),
+        metadata,
+      };
+    });
   });
 }
 

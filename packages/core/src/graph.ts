@@ -173,8 +173,10 @@ export async function codeContext(input: {
     const result: CodeSymbolContext = { symbol: String(node.label), label: String(node.label) };
     const filePath = meta.filePath ?? chunk?.path;
     if (typeof filePath === "string") result.path = filePath;
-    const startLine = chunkMeta.startLine ?? meta.startLine;
-    const endLine = chunkMeta.endLine ?? meta.endLine;
+    // A symbol split over several chunks keeps its whole range in
+    // symbolStartLine/symbolEndLine; startLine/endLine are the chunk's own.
+    const startLine = chunkMeta.symbolStartLine ?? chunkMeta.startLine ?? meta.startLine;
+    const endLine = chunkMeta.symbolEndLine ?? chunkMeta.endLine ?? meta.endLine;
     if (typeof startLine === "number") result.startLine = startLine;
     if (typeof endLine === "number") result.endLine = endLine;
     if (includeSnippet && typeof chunk?.content === "string")
@@ -268,4 +270,146 @@ export async function codeContext(input: {
   selected.files = take(raw.files);
   selected.relatedChunks = take(raw.relatedChunks);
   return selected;
+}
+
+export interface SymbolCard {
+  /** Human-readable card: location, callers/callees with call-site lines,
+   *  other definitions, then the definition's numbered source. */
+  text: string;
+  symbol: CodeSymbolContext;
+  callers: Array<CodeSymbolContext & { callLine?: number }>;
+  callees: CodeSymbolContext[];
+  totalCallers: number;
+  totalCallees: number;
+  /** Path and line range of the definition shown, for de-duplication. */
+  definition: { path: string; startLine?: number; endLine?: number };
+}
+
+const SYMBOL_LIST_LIMIT = 60;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Last segment of a qualified label: `Scene.render` → `render`. */
+function shortName(label: string): string {
+  const parts = label.split(/::|\.|#/);
+  return parts[parts.length - 1] || label;
+}
+
+/** First line in `[start, end]` that calls `name`, else undefined. */
+function findCallLine(
+  lines: string[] | null,
+  name: string,
+  start?: number,
+  end?: number,
+): number | undefined {
+  if (!lines || !start) return undefined;
+  const pattern = new RegExp(`(^|[^\\w$])${escapeRegExp(name)}\\s*(<[^>()]*>\\s*)?\\(`);
+  const last = Math.min(lines.length, end && end >= start ? end : start);
+  for (let line = start; line <= last; line++) {
+    if (pattern.test(lines[line - 1] ?? "")) return line;
+  }
+  return undefined;
+}
+
+/**
+ * The one-call answer to "what is X, who calls it, what does it call": a
+ * compact card for the symbol a reference names (label, qualified label,
+ * or `path#symbol`), or null when no symbol matches. Call-site lines and
+ * source are read from the files on disk; a file that no longer matches the
+ * index keeps the indexed line numbers and shows no source.
+ */
+export async function symbolCard(input: {
+  workspaceId: string;
+  reference: string;
+  maxTokens: number;
+  readLines: (relativePath: string) => string[] | null;
+}): Promise<SymbolCard | null> {
+  const context = await codeContext({
+    workspaceId: input.workspaceId,
+    symbolOrPath: input.reference,
+    hops: 1,
+    limit: SYMBOL_LIST_LIMIT * 2 + 1,
+    maxTokens: 1_000_000,
+  });
+  const symbol = context.symbol;
+  if (!symbol?.path) return null;
+
+  const name = shortName(symbol.label);
+  const callers = context.callers.slice(0, SYMBOL_LIST_LIMIT).map((caller) => ({
+    ...caller,
+    callLine: caller.path
+      ? findCallLine(input.readLines(caller.path), name, caller.startLine, caller.endLine)
+      : undefined,
+  }));
+  const callees = context.callees.slice(0, SYMBOL_LIST_LIMIT);
+  const totalCallers = context.totalCallers ?? callers.length;
+  const totalCallees = context.totalCallees ?? callees.length;
+  const location = (entry: { path?: string; startLine?: number }, line?: number) =>
+    `${entry.path ?? "?"}:${line ?? entry.startLine ?? "?"}`;
+  const range =
+    symbol.startLine && symbol.endLine && symbol.endLine !== symbol.startLine
+      ? `${symbol.startLine}-${symbol.endLine}`
+      : String(symbol.startLine ?? "?");
+
+  const head: string[] = [`[symbol: ${symbol.label} | ${symbol.path}:${range}]`];
+  const listLine = (title: string, shown: number, total: number) =>
+    shown < total ? `${title} (${shown} of ${total}):` : `${title} (${total}):`;
+  if (totalCallers > 0) {
+    head.push(listLine("Callers", callers.length, totalCallers));
+    for (const caller of callers)
+      head.push(`- ${location(caller, caller.callLine)} ${caller.label}`);
+  } else {
+    head.push("Callers: none found in the index.");
+  }
+  if (totalCallees > 0) {
+    head.push(listLine("Calls", callees.length, totalCallees));
+    for (const callee of callees) head.push(`- ${location(callee)} ${callee.label}`);
+  }
+  if (context.otherDefinitions?.length) {
+    head.push(
+      `Other definitions (ask for path#${name}): ${context.otherDefinitions
+        .map((entry) => location(entry))
+        .join(", ")}`,
+    );
+  }
+
+  let text = head.join("\n");
+  let usedTokens = countTokens(text);
+  const fileLines = input.readLines(symbol.path);
+  if (fileLines && symbol.startLine) {
+    const end = Math.min(fileLines.length, symbol.endLine ?? symbol.startLine);
+    const source = fileLines.slice(symbol.startLine - 1, end);
+    // The indexed chunk (possibly one part of a split symbol) must still be in
+    // the file's range for the symbol, or the line numbers would be wrong.
+    const indexed = context.symbol?.snippet?.trim() ?? "";
+    const matches = indexed.length > 0 && source.join("\n").includes(indexed);
+    if (matches && source.length > 0) {
+      const shown: string[] = [];
+      for (let index = 0; index < source.length; index++) {
+        const line = `${symbol.startLine + index}\t${source[index]}`;
+        const tokens = countTokens(line) + 1;
+        if (usedTokens + tokens > input.maxTokens - 20) {
+          shown.push(
+            `… ${source.length - index} more lines: read ${symbol.path}:${symbol.startLine + index}-${end}`,
+          );
+          break;
+        }
+        shown.push(line);
+        usedTokens += tokens;
+      }
+      text += `\nSource:\n${shown.join("\n")}`;
+    }
+  }
+
+  return {
+    text,
+    symbol: { ...symbol, snippet: undefined },
+    callers,
+    callees,
+    totalCallers,
+    totalCallees,
+    definition: { path: symbol.path, startLine: symbol.startLine, endLine: symbol.endLine },
+  };
 }

@@ -17,6 +17,17 @@ export interface CodeQueryResult {
     selectedFiles: number;
     method: "selected-full-files-minus-retrieval-payload";
   };
+  /** Present when the query named a symbol the graph knows. */
+  symbol?: {
+    label: string;
+    path: string;
+    startLine?: number;
+    endLine?: number;
+    totalCallers: number;
+    totalCallees: number;
+    callers: Array<{ label: string; path?: string; line?: number }>;
+    callees: Array<{ label: string; path?: string; line?: number }>;
+  };
 }
 
 /** @deprecated Use CodeQueryResult. */
