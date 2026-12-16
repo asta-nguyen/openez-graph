@@ -20,6 +20,7 @@ import {
   cppConfig,
   cppHeaderConfig,
   csharpConfig,
+  dartConfig,
   goConfig,
   javaConfig,
   kotlinConfig,
@@ -46,10 +47,20 @@ const LANGUAGE_CONFIGS = {
   kotlin: kotlinConfig,
   swift: swiftConfig,
   c: cConfig,
+  dart: dartConfig,
 } as const;
 
 /** Languages with no regex parser: a failed WASM parse leaves plain text chunks. */
-const CHUNK_ONLY_FALLBACK = new Set(["csharp", "java", "zig", "php", "kotlin", "swift", "c"]);
+const CHUNK_ONLY_FALLBACK = new Set([
+  "csharp",
+  "java",
+  "zig",
+  "php",
+  "kotlin",
+  "swift",
+  "c",
+  "dart",
+]);
 
 const REGEX_FALLBACKS: Record<
   string,

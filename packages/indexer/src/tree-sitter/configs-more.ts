@@ -19,6 +19,65 @@ function compactCallee(value: string): string {
   return value.replace(/\s+/g, "");
 }
 
+// ── Local variable types ──
+
+interface LocalTypeRules {
+  /** Node types that hold their own locals (functions, and the file for top-level code). */
+  scopes: ReadonlySet<string>;
+  /** The declaration or assignment node type that binds a local. */
+  declaration: string;
+  /** The local's name and the type it was given, or null when unknown. */
+  read: (declaration: Node) => { name: string | null; type: string | null };
+}
+
+type ScopeLocals = Map<string, Array<{ start: number; type: string }>>;
+
+/** Locals per scope, built once per tree: a call looks its receiver up instead of rescanning. */
+const localsCache = new WeakMap<object, Map<string, ScopeLocals>>();
+
+function nearestScope(node: Node, scopes: ReadonlySet<string>): Node | null {
+  let scope: Node | null = node.parent;
+  while (scope && !scopes.has(scope.type)) scope = scope.parent;
+  return scope;
+}
+
+function scopeLocals(scope: Node, rules: LocalTypeRules): ScopeLocals {
+  let byScope = localsCache.get(scope.tree);
+  if (!byScope) localsCache.set(scope.tree, (byScope = new Map()));
+  const key = `${rules.declaration}:${scope.startIndex}:${scope.endIndex}`;
+  const cached = byScope.get(key);
+  if (cached) return cached;
+  const locals: ScopeLocals = new Map();
+  for (const declaration of scope.descendantsOfType(rules.declaration)) {
+    // Only this scope's own locals: a nested function keeps its own.
+    const owner = nearestScope(declaration, rules.scopes);
+    if (owner?.startIndex !== scope.startIndex || owner.endIndex !== scope.endIndex) continue;
+    const { name, type } = rules.read(declaration);
+    if (!name) continue;
+    const list = locals.get(name) ?? [];
+    list.push({ start: declaration.startIndex, type: type ?? "" });
+    locals.set(name, list);
+  }
+  byScope.set(key, locals);
+  return locals;
+}
+
+/**
+ * The type of local `name` at `callNode`: every binding of it in the call's scope before the
+ * call gave the same known type. Null when there is none, or they disagree.
+ */
+function localType(callNode: Node, name: string, rules: LocalTypeRules): string | null {
+  const scope = nearestScope(callNode, rules.scopes);
+  if (!scope) return null;
+  const types = new Set(
+    (scopeLocals(scope, rules).get(name) ?? [])
+      .filter((binding) => binding.start < callNode.startIndex)
+      .map((binding) => binding.type),
+  );
+  const [type] = types;
+  return types.size === 1 && type ? type : null;
+}
+
 // ── Zig ──
 
 /** `const Point = struct { ... }` names the container after its declaration. */
@@ -121,11 +180,25 @@ function extractPhpCall(node: Node): string | null {
   }
 }
 
-const PHP_SCOPES = new Set(["function_definition", "method_declaration", "program"]);
+const PHP_LOCALS: LocalTypeRules = {
+  scopes: new Set(["function_definition", "method_declaration", "anonymous_function", "program"]),
+  declaration: "assignment_expression",
+  read: (assignment) => {
+    const right = assignment.childForFieldName("right");
+    const type =
+      right?.type === "object_creation_expression"
+        ? right.namedChildren.find((c) => c.type === "name" || c.type === "qualified_name")
+        : null;
+    return {
+      name: assignment.childForFieldName("left")?.text ?? null,
+      type: type ? phpName(type.text) : null,
+    };
+  },
+};
 
 /**
- * `$cart = new Cart(); $cart->add()` → `Cart.add`: a variable assigned once with `new` in the
- * same function before the call takes that class as its receiver type.
+ * `$cart = new Cart(); $cart->add()` → `Cart.add`: a variable assigned only with `new Cart`
+ * in the same function before the call takes that class as its receiver type.
  */
 function phpQualifyCall(callNode: Node, _callee: string, normalized: string): string | null {
   if (
@@ -137,22 +210,8 @@ function phpQualifyCall(callNode: Node, _callee: string, normalized: string): st
   const object = callNode.childForFieldName("object");
   const method = callNode.childForFieldName("name")?.text;
   if (object?.type !== "variable_name" || !method || object.text === "$this") return null;
-  let scope: Node | null = callNode.parent;
-  while (scope && !PHP_SCOPES.has(scope.type)) scope = scope.parent;
-  if (!scope) return null;
-  const types = new Set<string>();
-  for (const assignment of scope.descendantsOfType("assignment_expression")) {
-    if (assignment.startIndex > callNode.startIndex) continue;
-    if (assignment.childForFieldName("left")?.text !== object.text) continue;
-    const right = assignment.childForFieldName("right");
-    const type =
-      right?.type === "object_creation_expression"
-        ? right.namedChildren.find((c) => c.type === "name" || c.type === "qualified_name")
-        : null;
-    types.add(type ? phpName(type.text) : "");
-  }
-  const [type] = types;
-  return types.size === 1 && type ? `${type}.${method}` : normalized;
+  const type = localType(callNode, object.text, PHP_LOCALS);
+  return type ? `${type}.${method}` : normalized;
 }
 
 function extractPhpImports(node: Node): string[] {
@@ -262,11 +321,7 @@ function constructedType(value: Node | null | undefined): string | null {
  * a local declared in the same function before the call, with a constructor call or a type
  * annotation, gives the receiver its type.
  */
-function localTypeQualifier(options: {
-  scopes: ReadonlySet<string>;
-  declaration: string;
-  declared: (declaration: Node) => { name: string | null; type: string | null };
-}) {
+function localTypeQualifier(rules: LocalTypeRules) {
   return (callNode: Node, _callee: string, normalized: string): string | null => {
     const navigation = callNode.namedChildren[0];
     if (navigation?.type !== "navigation_expression") return null;
@@ -274,17 +329,8 @@ function localTypeQualifier(options: {
     if (receiver?.type !== "identifier" && receiver?.type !== "simple_identifier") return null;
     const parts = normalized.split(/\?\.|!!\.|!\.|\./);
     if (parts.length !== 2 || parts[0] !== receiver.text) return null;
-    let scope: Node | null = callNode.parent;
-    while (scope && !options.scopes.has(scope.type)) scope = scope.parent;
-    if (!scope) return null;
-    const types = new Set<string>();
-    for (const declaration of scope.descendantsOfType(options.declaration)) {
-      if (declaration.startIndex > callNode.startIndex) continue;
-      const { name, type } = options.declared(declaration);
-      if (name === receiver.text) types.add(type ?? "");
-    }
-    const [type] = types;
-    return types.size === 1 && type ? `${type}.${parts[1]}` : normalized;
+    const type = localType(callNode, receiver.text, rules);
+    return type ? `${type}.${parts[1]}` : normalized;
   };
 }
 
@@ -293,8 +339,9 @@ function isPrivate(node: Node): boolean {
   return /\b(private|fileprivate)\b/.test(modifiers?.text ?? "");
 }
 
-const memberOrFunction = (_node: Node, contextStack: ReadonlyArray<{ name: string }>) =>
-  contextStack.length > 0 ? "method" : "function";
+/** A function directly inside a type is a method; one nested in a function is a function. */
+const memberOrFunction = (_node: Node, contextStack: ReadonlyArray<{ kind?: string }>) =>
+  contextStack[contextStack.length - 1]?.kind === "class" ? "method" : "function";
 
 /** `class` / `interface` / `enum class` / `data class` keywords in a Kotlin class declaration. */
 function kotlinClassType(node: Node): string {
@@ -361,7 +408,7 @@ export const kotlinConfig: LanguageConfig = {
       extractName: kotlinFunctionName,
       establishesContext: true,
       symbolTypeFor: (node, contextStack) =>
-        contextStack.length > 0 || kotlinFunctionName(node)?.includes("::") ? "method" : "function",
+        kotlinFunctionName(node)?.includes("::") ? "method" : memberOrFunction(node, contextStack),
       isExported: (_name, node) => !isPrivate(node),
     },
   ],
@@ -374,9 +421,14 @@ export const kotlinConfig: LanguageConfig = {
   callIgnores: new Set(),
   normalizeCallName: compactCallee,
   qualifyCall: localTypeQualifier({
-    scopes: new Set(["function_declaration", "anonymous_initializer", "source_file"]),
+    scopes: new Set([
+      "function_declaration",
+      "anonymous_initializer",
+      "lambda_literal",
+      "source_file",
+    ]),
     declaration: "property_declaration",
-    declared: kotlinDeclared,
+    read: kotlinDeclared,
   }),
   contextNodeTypes: new Set(["function_declaration"]),
   contextNameField: "name",
@@ -459,9 +511,15 @@ export const swiftConfig: LanguageConfig = {
   callIgnores: new Set(),
   normalizeCallName: compactCallee,
   qualifyCall: localTypeQualifier({
-    scopes: new Set(["function_declaration", "init_declaration", "source_file"]),
+    scopes: new Set([
+      "function_declaration",
+      "init_declaration",
+      "lambda_literal",
+      "class_body",
+      "source_file",
+    ]),
     declaration: "property_declaration",
-    declared: swiftDeclared,
+    read: swiftDeclared,
   }),
   contextNodeTypes: new Set(["function_declaration", "init_declaration"]),
   contextNameField: "name",
@@ -523,5 +581,254 @@ export const cConfig: LanguageConfig = {
   normalizeCallName: compactCallee,
   contextNodeTypes: new Set(["function_definition"]),
   contextNameField: "declarator",
+  keepQualifiedCallee: true,
+};
+
+// ── Dart ──
+// The Dart grammar keeps a function's signature and its `function_body` as siblings, and has
+// no call node: a call is a `selector` holding `argument_part` after the expression it calls.
+// So a function symbol is its body node (named from the signature before it), and a call is
+// read back from the selectors before the argument selector.
+
+const DART_SIGNATURES = new Set([
+  "function_signature",
+  "getter_signature",
+  "setter_signature",
+  "constructor_signature",
+  "factory_constructor_signature",
+  "operator_signature",
+]);
+
+const DART_TYPES = new Set([
+  "class_definition",
+  "mixin_declaration",
+  "enum_declaration",
+  "extension_type_declaration",
+]);
+
+function dartSignature(body: Node): Node | null {
+  const previous = body.previousNamedSibling;
+  if (!previous) return null;
+  if (DART_SIGNATURES.has(previous.type)) return previous;
+  if (previous.type !== "method_signature") return null;
+  return previous.namedChildren.find((child) => DART_SIGNATURES.has(child.type)) ?? null;
+}
+
+/** Name of the class, mixin, enum or extended type that holds a member. */
+function dartEnclosingType(node: Node): string | null {
+  for (let current = node.parent; current; current = current.parent) {
+    if (DART_TYPES.has(current.type)) return dartTypeName(current);
+    if (current.type === "extension_declaration") return dartExtendedType(current);
+  }
+  return null;
+}
+
+function dartTypeName(node: Node): string | null {
+  return (
+    node.childForFieldName("name")?.text ??
+    node.namedChildren.find((child) => child.type === "identifier")?.text ??
+    null
+  );
+}
+
+/** `extension Slug on List<String>` → `List`: extension members join the extended type. */
+function dartExtendedType(node: Node): string | null {
+  const type = node.childForFieldName("class")?.text;
+  return type ? type.replace(/<.*$/s, "").trim() || null : null;
+}
+
+function dartConstructor(signature: Node): { name: string } | null {
+  const identifiers = signature.namedChildren.filter((child) => child.type === "identifier");
+  const owner = dartEnclosingType(signature);
+  if (signature.type === "factory_constructor_signature" || identifiers[0]?.text === owner) {
+    const name = identifiers[1]?.text ?? identifiers[0]?.text;
+    return name ? { name } : null;
+  }
+  return null;
+}
+
+function dartFunctionName(body: Node): string | null {
+  const signature = dartSignature(body);
+  if (!signature) return null;
+  if (
+    signature.type === "constructor_signature" ||
+    signature.type === "factory_constructor_signature"
+  ) {
+    return (
+      dartConstructor(signature)?.name ??
+      signature.namedChildren.find((child) => child.type === "identifier")?.text ??
+      null
+    );
+  }
+  if (signature.type === "operator_signature") return null;
+  return (
+    signature.childForFieldName("name")?.text ??
+    signature.namedChildren.find((child) => child.type === "identifier")?.text ??
+    null
+  );
+}
+
+function dartFunctionType(body: Node, contextStack: ReadonlyArray<{ kind?: string }>): string {
+  const signature = dartSignature(body);
+  if (signature && dartConstructor(signature)) return "constructor";
+  return memberOrFunction(body, contextStack);
+}
+
+function selectorName(selector: Node): string | null {
+  const access = selector.namedChildren[0];
+  if (
+    access?.type !== "unconditional_assignable_selector" &&
+    access?.type !== "conditional_assignable_selector"
+  ) {
+    return null;
+  }
+  return access.namedChildren.find((child) => child.type === "identifier")?.text ?? null;
+}
+
+const isArgumentSelector = (node: Node | null) =>
+  node?.type === "selector" && node.namedChildren[0]?.type === "argument_part";
+
+/**
+ * `Point.zero().doubled()` at the last argument selector → `Point.zero.doubled`. A chain that
+ * starts with anything other than a name or `this` gets `_` as its receiver.
+ */
+function dartCallee(selector: Node): string | null {
+  if (!isArgumentSelector(selector)) return null;
+  const segments: string[] = [];
+  let current = selector.previousNamedSibling;
+  while (current?.type === "selector") {
+    if (!isArgumentSelector(current)) {
+      const name = selectorName(current);
+      if (!name) return null;
+      segments.unshift(name);
+    }
+    current = current.previousNamedSibling;
+  }
+  if (current?.type === "identifier" || current?.type === "this" || current?.type === "super") {
+    segments.unshift(current.text);
+  } else if (segments.length > 0) {
+    segments.unshift("_");
+  } else {
+    return null;
+  }
+  return segments.join(".");
+}
+
+function extractDartCall(node: Node): string | null {
+  if (node.type === "new_expression" || node.type === "const_object_expression") {
+    return node.namedChildren.find((child) => child.type === "type_identifier")?.text ?? null;
+  }
+  return dartCallee(node);
+}
+
+/** The class a local was constructed with: `final c = Cart();` or `var c = new Cart();`. */
+function dartConstructedType(definition: Node): string | null {
+  const name = definition.childForFieldName("name");
+  const value = name?.nextNamedSibling;
+  if (value?.type === "new_expression" || value?.type === "const_object_expression") {
+    return value.namedChildren.find((child) => child.type === "type_identifier")?.text ?? null;
+  }
+  if (value?.type === "identifier" && UPPER_IDENTIFIER.test(value.text)) {
+    const call = value.nextNamedSibling;
+    return isArgumentSelector(call) && !call?.nextNamedSibling ? value.text : null;
+  }
+  return null;
+}
+
+const DART_LOCALS: LocalTypeRules = {
+  scopes: new Set(["function_body", "function_expression_body", "class_body", "program"]),
+  declaration: "initialized_variable_definition",
+  read: (definition) => ({
+    name: definition.childForFieldName("name")?.text ?? null,
+    type: dartConstructedType(definition),
+  }),
+};
+
+/** Import prefixes per tree: `import 'src/helpers.dart' as h;` → `h`. */
+const dartPrefixCache = new WeakMap<object, Set<string>>();
+
+function dartImportPrefixes(node: Node): Set<string> {
+  const cached = dartPrefixCache.get(node.tree);
+  if (cached) return cached;
+  const prefixes = new Set<string>();
+  for (const specification of node.tree.rootNode.descendantsOfType("import_specification")) {
+    const prefix = specification.namedChildren.find((child) => child.type === "identifier");
+    if (prefix) prefixes.add(prefix.text);
+  }
+  dartPrefixCache.set(node.tree, prefixes);
+  return prefixes;
+}
+
+/**
+ * `h.round()` through an import prefix calls the library's top-level `round`, so the prefix is
+ * dropped (`h.Cart.total()` → `Cart.total()`); `cart.add()` after `final cart = Cart()` becomes `Cart.add`.
+ */
+function dartQualifyCall(callNode: Node, _callee: string, normalized: string): string | null {
+  const parts = normalized.split(".");
+  if (parts.length < 2) return null;
+  if (dartImportPrefixes(callNode).has(parts[0])) return parts.slice(1).join(".");
+  if (parts.length !== 2 || !/^[a-z_$][\w$]*$/.test(parts[0]) || parts[0] === "this") return null;
+  const type = localType(callNode, parts[0], DART_LOCALS);
+  return type ? `${type}.${parts[1]}` : normalized;
+}
+
+function extractDartImports(node: Node): string[] {
+  const uri = node.descendantsOfType("uri")[0];
+  const literal = uri?.text.trim();
+  if (!literal) return [];
+  const value = literal.replace(/^r?(['"]{1,3})([\s\S]*)\1$/, "$2");
+  return value.startsWith("dart:") ? [] : [value];
+}
+
+const dartPrivate = (name: string) => !name.split("::").pop()?.startsWith("_");
+
+const dartType = (nodeType: string, symbolType: string) => ({
+  nodeType,
+  symbolType,
+  extractName: dartTypeName,
+  establishesContext: true,
+  contextKind: "class" as const,
+  isExported: dartPrivate,
+});
+
+export const dartConfig: LanguageConfig = {
+  language: "dart",
+  symbolRules: [
+    dartType("class_definition", "class"),
+    dartType("mixin_declaration", "mixin"),
+    dartType("enum_declaration", "enum"),
+    dartType("extension_type_declaration", "class"),
+    {
+      nodeType: "extension_declaration",
+      symbolType: "extension",
+      contextOnly: true,
+      extractContextName: dartExtendedType,
+      contextKind: "class",
+    },
+    {
+      nodeType: "function_body",
+      symbolType: "function",
+      extractName: dartFunctionName,
+      spanStart: dartSignature,
+      establishesContext: true,
+      symbolTypeFor: dartFunctionType,
+      isExported: dartPrivate,
+    },
+  ],
+  importRules: [
+    { nodeType: "import_specification", extract: extractDartImports },
+    { nodeType: "part_directive", extract: extractDartImports },
+  ],
+  callRule: {
+    nodeType: "selector",
+    functionField: "function",
+    extractCall: extractDartCall,
+    extraNodeTypes: ["new_expression", "const_object_expression"],
+  },
+  callIgnores: new Set(),
+  normalizeCallName: compactCallee,
+  qualifyCall: dartQualifyCall,
+  contextNodeTypes: new Set(["function_body"]),
+  contextNameField: "name",
   keepQualifiedCallee: true,
 };

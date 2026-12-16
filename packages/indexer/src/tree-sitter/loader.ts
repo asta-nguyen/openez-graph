@@ -68,7 +68,7 @@ const GRAMMAR_PACKAGES: Record<string, { packageName: string; wasmFile: string }
 };
 
 /** Grammars compiled into packages/indexer/grammars because their npm package has no WASM. */
-const VENDORED_GRAMMARS = new Set(["swift"]);
+const VENDORED_GRAMMARS = new Set(["swift", "dart"]);
 
 /**
  * A vendored grammar sits in packages/indexer/grammars next to the sources, or in

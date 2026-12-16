@@ -41,6 +41,12 @@ export interface SymbolRule {
   /** dynamic symbol type override — C++ function_definition resolves to
    *  "method" (qualified declarator or class context) vs "function" */
   symbolTypeFor?: (node: Node, contextStack: ReadonlyArray<ContextFrame>) => string;
+  /**
+   * The node where the symbol's source starts, when it is not the rule's node — Dart keeps
+   * a function's signature and body as siblings, so the body is the symbol node and the
+   * signature before it sets the start line.
+   */
+  spanStart?: (node: Node) => Node | null;
 }
 
 /**
@@ -407,7 +413,9 @@ function walkTree(
             symbolType: symType,
             type: symType,
             exported,
-            startLine: startRow,
+            startLine: symbolRule.spanStart
+              ? (symbolRule.spanStart(node)?.startPosition.row ?? node.startPosition.row) + 1
+              : startRow,
             endLine: endRow,
             ...(effectiveReceiver ? { receiver: effectiveReceiver } : {}),
           });
@@ -535,13 +543,33 @@ function extractCallsInNode(
           )
       : []),
   ];
+  // Nested symbol ranges merged and sorted, so each call checks them with a binary search:
+  // a class with thousands of methods would otherwise cost calls × methods comparisons.
+  const nestedRanges: Array<[number, number]> = [];
+  for (const [start, end] of nestedSymbols
+    .map((ns): [number, number] => [ns.startIndex, ns.endIndex])
+    .sort((a, b) => a[0] - b[0])) {
+    const last = nestedRanges[nestedRanges.length - 1];
+    if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+    else nestedRanges.push([start, end]);
+  }
+  const insideNestedSymbol = (node: Node): boolean => {
+    let low = 0;
+    let high = nestedRanges.length - 1;
+    while (low <= high) {
+      const middle = (low + high) >> 1;
+      const [start, end] = nestedRanges[middle];
+      if (node.startIndex < start) high = middle - 1;
+      else if (node.startIndex >= end) low = middle + 1;
+      else return node.endIndex <= end;
+    }
+    return false;
+  };
+
   for (const callNode of callNodes) {
     // Skip calls inside nested symbols — they'll be extracted when processing
     // the nested symbol itself.
-    const insideNested = nestedSymbols.some(
-      (ns) => callNode.startIndex >= ns.startIndex && callNode.endIndex <= ns.endIndex,
-    );
-    if (insideNested) continue;
+    if (insideNestedSymbol(callNode)) continue;
 
     const calleeName = extractCallName(callNode, config.callRule);
     if (!calleeName) continue;

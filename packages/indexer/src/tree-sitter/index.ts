@@ -10,5 +10,12 @@ export {
   csharpConfig,
   javaConfig,
 } from "./configs";
-export { cConfig, kotlinConfig, phpConfig, swiftConfig, zigConfig } from "./configs-more";
+export {
+  cConfig,
+  dartConfig,
+  kotlinConfig,
+  phpConfig,
+  swiftConfig,
+  zigConfig,
+} from "./configs-more";
 export { loadLanguage, parseContent } from "./loader";

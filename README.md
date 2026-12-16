@@ -134,6 +134,7 @@ The project-local `.openez` directory is generated state and should not be commi
 - Zig and PHP: AST parsing with tree-sitter WASM grammars, file import edges (`@import`, `require`/`include`), and unique in-workspace call resolution (Zig calls through `std` are never linked)
 - C (`.c`): AST parsing with the tree-sitter C grammar, `#include "..."` import edges and unique in-workspace call resolution; `.h` headers are parsed as C++
 - Kotlin and Swift: AST parsing with tree-sitter WASM grammars and unique in-workspace call resolution, including `val c = Cart(); c.add()`. Kotlin `import pkg.Name` becomes a file import edge; Swift imports are modules and add none
+- Dart: AST parsing with a vendored tree-sitter WASM grammar, `import`/`part` edges (`package:<name>/...` resolves to that package's `lib/`), and unique in-workspace call resolution limited to what the calling file imports, directly or through `export`
 - CoffeeScript, Slim, CSS, SCSS, SASS, LESS, and Haml: scanned and chunked via fallback parser
 - YAML, JSON, and TOML: structure-aware chunks
 - Markdown: section-oriented chunks
