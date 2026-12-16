@@ -96,6 +96,20 @@ const surfaces = [
   },
 ];
 
+// Headline numbers from benchmarks/README.md; the /benchmark page has the full tables.
+const benchmarkRows: { label: string; values: [string, string, string]; best: number }[] = [
+  { label: "Callers found, zed (Rust)", values: ["99.5%", "99.5%", "76.2%"], best: -1 },
+  { label: "Callers found, prometheus (Go)", values: ["98.5%", "100%", "73.4%"], best: 1 },
+  { label: "Wrong callers, excalidraw (TS)", values: ["0.4%", "33%", "1.6%"], best: 0 },
+  {
+    label: "Plain-language file search, fastapi (Recall@5)",
+    values: [".75", ".58", ".58"],
+    best: 0,
+  },
+  { label: "Full index, zed", values: ["29 s", "90 s", "105 s"], best: 0 },
+  { label: "Index size, fastapi", values: ["86 MB", "36 MB", "37 MB"], best: 1 },
+];
+
 const features = [
   {
     icon: Layers,
@@ -411,6 +425,52 @@ export default async function LandingPage() {
                   )}
                 </div>
               ))}
+            </div>
+          </section>
+        </Reveal>
+
+        {/* ── BENCHMARK ── */}
+        <Reveal>
+          <section id="benchmark" className="mx-auto max-w-5xl px-6 py-20">
+            <SectionHead eyebrow="Measured in public" title="How it compares">
+              OpenEZ, CodeGraph and Graphify on excalidraw, fastapi, zed and prometheus, pinned so
+              anyone can rerun them.
+            </SectionHead>
+            <div className="overflow-x-auto rounded-xl border bg-card p-6">
+              <table className="w-full min-w-[520px] text-left text-sm">
+                <thead className="text-xs text-muted-foreground">
+                  <tr className="border-b">
+                    <th className="py-2 pr-3 font-medium"></th>
+                    <th className="py-2 pr-3 text-right font-medium">OpenEZ</th>
+                    <th className="py-2 pr-3 text-right font-medium">CodeGraph</th>
+                    <th className="py-2 text-right font-medium">Graphify</th>
+                  </tr>
+                </thead>
+                <tbody className="tabular-nums">
+                  {benchmarkRows.map((row) => (
+                    <tr key={row.label} className="border-b last:border-0">
+                      <td className="py-2.5 pr-3">{row.label}</td>
+                      {row.values.map((value, index) => (
+                        <td
+                          key={index}
+                          className={`py-2.5 text-right ${index < 2 ? "pr-3" : ""} ${
+                            index === row.best ? "font-semibold text-primary" : ""
+                          }`}
+                        >
+                          {value}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <p className="mt-4 text-xs leading-relaxed text-muted-foreground">
+                OpenEZ has the largest index on three of the four repos and uses more tokens per
+                answer, because it returns line-numbered source.{" "}
+                <a className="text-primary hover:underline" href="/benchmark">
+                  Full results and limits →
+                </a>
+              </p>
             </div>
           </section>
         </Reveal>

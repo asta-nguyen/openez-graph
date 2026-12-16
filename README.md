@@ -141,28 +141,51 @@ The project-local `.openez` directory is generated state and should not be commi
 
 Embeddings are optional. The default retrieval path works with SQLite full-text search and graph expansion.
 
-### Retrieval benchmark
+### Benchmark
 
-| Corpus                 | Suite       | OpenEZ      | Graphify    |
-| ---------------------- | ----------- | ----------- | ----------- |
-| Rust + TS desktop app  | concept     | .40 / .37   | .53 / .27   |
-|                        | identifiers | 1.00 / 1.00 | 1.00 / 1.00 |
-|                        | relations   | 1.00 / .94  | .50 / .16   |
-| Python FastAPI service | concept     | .91 / .71   | .45 / .31   |
-|                        | identifiers | 1.00 / 1.00 | .80 / .80   |
-|                        | relations   | .75 / .75   | .50 / .28   |
-| TS Next.js frontend    | concept     | .89 / .69   | .78 / .37   |
-|                        | identifiers | 1.00 / 1.00 | .89 / .89   |
-|                        | relations   | .75 / .75   | .75 / .25   |
+OpenEZ, [CodeGraph](https://github.com/colbymchenry/codegraph) and
+[Graphify](https://pypi.org/project/graphifyy/) on four public repositories, December 2026, no
+embeddings and no LLM calls. Every repo is pinned, so you can rerun it:
+[benchmarks/README.md](benchmarks/README.md) has the method, the truth files and the commands.
 
-Recall@5 / MRR, measured 2026-11-06 with no embeddings against Graphify 0.9.103 `--code-only`
-(no LLM calls). The Python and Next.js numbers are optimistic: OpenEZ's ranking was improved using
-those questions. The desktop app's concept suite is the fairest row, because it was written first
-and never tuned against; both tools miss most questions phrased differently from the code. Suites
-are small (4 to 15 questions), and warm query latency is comparable.
-See [BENCHMARK.md](BENCHMARK.md) for documentation questions, speed, and caveats, and
-[benchmarks/](benchmarks/README.md) for a public, reproducible comparison with CodeGraph on
-excalidraw and fastapi: callers, file retrieval, speed, and a ready-to-run agent suite.
+**Who calls a function** (recall / caller precision / line precision):
+
+| Repo                   | OpenEZ             | CodeGraph          | Graphify           |
+| ---------------------- | ------------------ | ------------------ | ------------------ |
+| excalidraw (TS)        | .994 / .996 / .983 | .999 / .670 / .757 | .590 / .984 / .986 |
+| fastapi (Python)       | 1.00 / 1.00 / 1.00 | 1.00 / .741 / .810 | .961 / .978 / .970 |
+| zed (Rust, 1.7M lines) | .995 / 1.00 / 1.00 | .995 / .984 / .986 | .762 / 1.00 / 1.00 |
+| prometheus (Go)        | .985 / 1.00 / 1.00 | 1.00 / 1.00 / 1.00 | .734 / 1.00 / 1.00 |
+
+**Index time** (full index / one-file update):
+
+| Repo       | OpenEZ        | CodeGraph     | Graphify     |
+| ---------- | ------------- | ------------- | ------------ |
+| excalidraw | 3.5 s / 0.3 s | 8.2 s / 1.8 s | 22 s / 8.5 s |
+| fastapi    | 4.4 s / 0.8 s | 5.7 s / 2.1 s | 15 s / 11 s  |
+| zed        | 29 s / 1.7 s  | 90 s / 8.2 s  | 105 s / 66 s |
+| prometheus | 6.8 s / 0.4 s | 13 s / 4.8 s  | 20 s / 16 s  |
+
+**Finding the right file for a question in plain words** (concept suite, Recall@5 / MRR):
+excalidraw OpenEZ .67 / .46, CodeGraph .42 / .26 (`explore`), Graphify .33 / .25; fastapi OpenEZ
+.75 / .56, CodeGraph .58 / .39 (`context`), Graphify .58 / .40.
+
+Where OpenEZ does worse:
+
+- **Index size is the largest** on most repos: 86 MB on fastapi against 36 MB for CodeGraph and
+  37 MB for Graphify, 627 MB on zed against 546 and 343 MB.
+- **Answers cost more tokens**: about 2,500 to 3,800 per concept question, against 1,100 to 1,600
+  for CodeGraph's `context` and about 1,500 to 1,700 for Graphify, because OpenEZ returns
+  line-numbered source.
+- CodeGraph has the best recall on prometheus (OpenEZ misses 6 calls inside a package-level
+  `var` initializer).
+
+How the truth was built: the TypeScript language service for excalidraw and jedi for fastapi.
+For zed and prometheus it is syntactic: 15 function names that are each defined once in the
+repository, and every call to them, which favours tools that resolve calls by name. OpenEZ's
+authors picked the symbols and wrote the questions, and the suites are small (12 concept
+questions per repo). An earlier run on private codebases, against Graphify only, is in
+[BENCHMARK.md](BENCHMARK.md).
 
 ### Embedding configuration
 

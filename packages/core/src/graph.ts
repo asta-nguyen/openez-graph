@@ -352,7 +352,19 @@ function callPattern(name: string): RegExp {
   return new RegExp(`(^|[^\\w$])${escapeRegExp(name)}\\s*(<[^>()]*>\\s*)?\\(`);
 }
 
-/** First line in `[start, end]` that calls `name`, else undefined. */
+/** A whole-line comment (`//`, `/*`, `*`, `#`), which can name a function without calling it. */
+const COMMENT_LINE = /^\s*(\/\/|\/\*|\*|#(?!\[))/;
+
+/** A line that declares `name` (`def name(`, `fn name(`, `func (r T) name(`, ...),
+ *  which matches the call pattern but is not a call. */
+function definitionPattern(name: string): RegExp {
+  return new RegExp(
+    `\\b(def|fn|func(\\s*\\([^)]*\\))?|function\\*?|fun|sub)\\s+${escapeRegExp(name)}\\s*[<([]`,
+  );
+}
+
+/** First line in `[start, end]` that calls `name`, else undefined. A recursive
+ *  function's own declaration line is skipped, so its self-call is shown. */
 function findCallLine(
   lines: string[] | null,
   name: string,
@@ -361,9 +373,11 @@ function findCallLine(
 ): number | undefined {
   if (!lines || !start) return undefined;
   const pattern = callPattern(name);
+  const definition = definitionPattern(name);
   const last = Math.min(lines.length, end && end >= start ? end : start);
   for (let line = start; line <= last; line++) {
-    if (pattern.test(lines[line - 1] ?? "")) return line;
+    const text = lines[line - 1] ?? "";
+    if (pattern.test(text) && !definition.test(text) && !COMMENT_LINE.test(text)) return line;
   }
   return undefined;
 }
@@ -387,7 +401,8 @@ function findModuleCallLines(
     );
   const found: number[] = [];
   for (let line = 1; line <= lines.length; line++) {
-    if (pattern.test(lines[line - 1] ?? "") && !inSymbol(line)) found.push(line);
+    const text = lines[line - 1] ?? "";
+    if (pattern.test(text) && !COMMENT_LINE.test(text) && !inSymbol(line)) found.push(line);
   }
   return found;
 }
