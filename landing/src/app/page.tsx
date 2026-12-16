@@ -146,7 +146,7 @@ const features = [
   {
     icon: Layers,
     title: "Semantic Indexing",
-    desc: "TS/JS get full AST-level indexing via oxc-parser. Python, Go, Rust, Ruby, C++, C#, and Java get language-aware AST parsing with native acceleration where available. Docs and config files get structure-aware chunking — all stored in local SQLite.",
+    desc: "TS/JS get full AST-level indexing via oxc-parser. Python, Go, Rust, Ruby, C, C++, C#, Java, Zig, PHP, Kotlin, Swift, and Dart get language-aware AST parsing and call edges. Docs and config files get structure-aware chunking — all stored in local SQLite.",
   },
   {
     icon: Search,
@@ -186,7 +186,7 @@ const tiers = [
   },
   {
     title: "Language-aware AST",
-    desc: "Tree-sitter symbols with native acceleration where available. Python, Go, Rust, and Ruby also fall back to regex.",
+    desc: "Symbols and call edges resolved to unique in-workspace targets. Native parsing for the first seven, tree-sitter WASM for the rest.",
     langs: [
       { name: "Python", color: "text-green-400" },
       { name: "Go", color: "text-cyan-400" },
@@ -195,6 +195,12 @@ const tiers = [
       { name: "C++", color: "text-sky-400" },
       { name: "C#", color: "text-violet-400" },
       { name: "Java", color: "text-orange-300" },
+      { name: "C", color: "text-slate-300" },
+      { name: "Zig", color: "text-amber-300" },
+      { name: "PHP", color: "text-indigo-400" },
+      { name: "Kotlin", color: "text-purple-400" },
+      { name: "Swift", color: "text-orange-400" },
+      { name: "Dart", color: "text-sky-300" },
     ],
   },
   {
@@ -496,7 +502,7 @@ export default async function LandingPage() {
         <Reveal>
           <section className="mx-auto max-w-5xl px-6 py-20">
             <SectionHead eyebrow="Index Anything" title="Every language you use">
-              Twenty formats, indexed at the depth each one supports.
+              Twenty-six formats, indexed at the depth each one supports.
             </SectionHead>
             <div className="grid gap-4 md:grid-cols-2">
               {tiers.map((t) => (
@@ -534,6 +540,12 @@ export default async function LandingPage() {
                 <div className="min-w-0 flex-1">
                   <h3 className="mb-2 text-sm font-semibold">Install the CLI</h3>
                   <CommandBox command="npm install -g @openez-graph/cli" />
+                  <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                    No Node? On macOS and Linux:{" "}
+                    <code className="font-mono text-[11px] text-card-foreground">
+                      curl -fsSL https://raw.githubusercontent.com/{REPO}/main/install.sh | sh
+                    </code>
+                  </p>
                 </div>
               </li>
               <li className="flex gap-4">

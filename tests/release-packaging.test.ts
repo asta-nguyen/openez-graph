@@ -65,8 +65,11 @@ describe("release packaging", () => {
       version: "1.8.0",
       os: ["darwin"],
       cpu: ["arm64"],
-      files: ["bin"],
+      files: ["bin", "README.md"],
     });
+    expect(fs.readFileSync(path.join(tmp, "out/cli-darwin-arm64/README.md"), "utf8")).toContain(
+      "npm install -g @openez-graph/cli",
+    );
     expect(fs.readFileSync(path.join(tmp, "out/cli-darwin-arm64/bin/openez"), "utf8")).toBe(
       "darwin-arm64",
     );

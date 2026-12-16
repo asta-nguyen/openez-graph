@@ -5,63 +5,136 @@
 [![npm version](https://img.shields.io/npm/v/@openez-graph/cli.svg)](https://www.npmjs.com/package/@openez-graph/cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-OpenEZ Graph indexes your codebase into a local SQLite database, builds a code graph (symbols, files, chunks, edges), and exposes it through MCP tools for AI coding agents like Claude Code, Codex, OpenCode, Windsurf, and Devin.
+OpenEZ Graph indexes your codebase into a local SQLite database, builds a code graph (symbols, files, chunks, edges), and exposes it through MCP tools for terminal coding agents like Claude Code, Codex, OpenCode, Gemini CLI and Devin CLI.
 
 **Zero config. No Docker. No Postgres. No Redis. Just install and go.**
 
-> **v1.0: Bun-powered, Rust-native parsing.** The CLI now runs exclusively on [Bun](https://bun.sh) 1.1+ with native `bun:sqlite` (no `better-sqlite3` compilation step). TS/JS parsing uses [oxc-parser](https://oxc.rs) (Rust-based, ~13x faster than Babel) instead of `ts-morph`. Python/Go/Rust/Ruby/C++/C#/Java use a bundled Rust extension where available (see [Native acceleration](#native-acceleration)), else tree-sitter (WASM); on parse failure Python/Go/Rust/Ruby fall back to regex while C++/C#/Java degrade to generic text chunks. Requires Bun 1.1+.
+This package installs one self-contained `openez` executable for your platform through an optional per-platform package (`@openez-graph/cli-linux-x64`, `-linux-arm64`, `-darwin-arm64`, `-darwin-x64`, `-win32-x64`). It needs only Node 18+ to start; Bun is used only as a fallback on other platforms.
 
 ## Features
 
-- **Bun-powered** — native `bun:sqlite` driver, no native compilation, near-instant startup
-- **Rust-native parsing** — [oxc-parser](https://oxc.rs) for TS/JS (~13x faster than Babel); bundled Rust extension for file scanning and Python/Go/Rust/Ruby/C++/C#/Java parsing on linux-x64, darwin-arm64, and win32-x64, with WASM tree-sitter fallback elsewhere (regex for Python/Go/Rust/Ruby, generic text chunks for C++/C#/Java)
-- **Zero-config** — auto-registers workspace, auto-indexes; opt-in auto-sync via `OPENEZ_MCP_WATCH=1`
-- **SQLite-first** — all data stored locally in `.openez/` per workspace, no Postgres/Redis
-- **FTS5 full-text search** — SQLite FTS5 with BM25 ranking and porter tokenizer
-- **Vector search** — optional OpenAI/Ollama/local embeddings with cosine similarity
-- **MCP-first** — exposes `code_query`, `code_outline`, `code_context`, `graph_neighbors`, `memory_recall`, `memory_write`, `index_workspace`, `list_workspaces` tools
-- **Multi-workspace** — register and query across multiple codebases
-- **Code graph** — symbols, files, chunks, and edges (calls, imports, contains)
-- **Web dashboard** — built-in graph explorer and workspace management UI
-- **Auto-sync** — file watcher re-indexes on changes (2s debounce)
+- **Self-contained executable**: SQLite, the Rust parsing extension and the web dashboard are built in
+- **Rust-native parsing**: [oxc-parser](https://oxc.rs) for TS/JS (~13x faster than Babel), a Rust extension for file scanning and Python/Go/Rust/Ruby/C++/C#/Java, tree-sitter (WASM) for Zig, PHP, C, Kotlin, Swift and Dart
+- **Zero-config**: auto-registers the workspace and auto-indexes; opt-in auto-sync via `OPENEZ_MCP_WATCH=1`
+- **SQLite-first**: all data stored locally in `.openez/` per workspace, no Postgres/Redis
+- **FTS5 full-text search**: SQLite FTS5 with BM25 ranking and porter tokenizer
+- **Vector search**: optional OpenAI/Ollama/local embeddings with cosine similarity
+- **MCP-first**: `code_query` first, plus `code_outline`, `code_context`, `diff_context`, `graph_neighbors`, `memory_recall`, `memory_write`, `index_workspace`, `list_workspaces`
+- **Multi-workspace**: register and query across multiple codebases
+- **Code graph**: symbols, files, chunks, and edges (calls, imports, contains)
+- **Web dashboard**: built-in graph explorer and workspace management UI
 
 ## Install
 
 ```bash
 npm install -g @openez-graph/cli
-openez setup claude    # or: codex, opencode, windsurf, devin, gemini, antigravity, cursor, kiro, copilot
+openez setup claude    # or: codex, opencode, gemini, devin, copilot, antigravity, cursor, kiro
 ```
 
 Or run without installing:
 
 ```bash
-npx @openez-graph/cli setup claude    # or: codex, opencode, windsurf, devin, gemini, antigravity, cursor, kiro, copilot
+npx @openez-graph/cli setup claude    # or: codex, opencode, gemini, devin, copilot, antigravity, cursor, kiro
 ```
 
 Restart your agent. Done.
 
-## Quick start
+Without Node, install the same executable with a script (it checks the SHA-256 of the download):
 
 ```bash
-# 1. Install
-npm install -g @openez-graph/cli
-
-# 2. Wire up your agent
-openez setup claude       # Claude Code
-openez setup codex        # Codex
-openez setup opencode     # OpenCode
-openez setup windsurf     # Windsurf / Devin Desktop
-openez setup devin        # Devin CLI
-openez setup gemini       # Gemini CLI
-openez setup antigravity  # Antigravity CLI (agy)
-openez setup cursor       # Grok Build CLI (grok), formerly Cursor
-openez setup kiro         # Kiro CLI (kiro-cli)
-openez setup copilot      # GitHub Copilot CLI (copilot)
-
-# 3. Restart your agent — it will auto-index (auto-sync opt-in via OPENEZ_MCP_WATCH=1)
+curl -fsSL https://raw.githubusercontent.com/asta-nguyen/openez-graph/main/install.sh | sh   # macOS, Linux
+irm https://raw.githubusercontent.com/asta-nguyen/openez-graph/main/install.ps1 | iex       # Windows PowerShell
+scoop install https://github.com/asta-nguyen/openez-graph/releases/latest/download/openez.json
 ```
 
-Every `setup` writes the OpenEZ instructions block into the project's `AGENTS.md`, `CLAUDE.md` (Claude Code) or `GEMINI.md` (Gemini CLI). `openez setup claude` also adds two hooks to the project's `.claude/settings.local.json`: a UserPromptSubmit hook that adds one short line before each prompt in an indexed project (slash commands and replies under four words get nothing), and a PreToolUse hook that, once per session before the agent greps or runs `grep`/`rg`, reminds it to try `code_query` first. Neither blocks anything. It adds allow rules for the read-only OpenEZ tools and for `openez query`/`openez callers` to `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`) so they run without a permission prompt; `memory_write`, `index_workspace` and `remove_workspace` still ask. The server marks `code_query` to load upfront, so Claude Code's tool search does not hide it. `openez setup codex` and `openez setup devin` add a SessionStart hook (user-level `~/.codex/hooks.json`, or `$CODEX_HOME/hooks.json` when set, and `~/.config/devin/config.json`) that adds the same reminder when a session starts in an indexed project, because their PreToolUse hooks cannot add context without blocking; Codex runs it only after you trust it with `/hooks`. `openez setup gemini` adds the same SessionStart reminder to `~/.gemini/settings.json`, and `openez setup copilot` adds it as the Copilot CLI user hook file `~/.copilot/hooks/openez.json`. OpenCode, Windsurf, Antigravity CLI, Grok Build CLI and Kiro CLI rely on the instructions block.
+## Agent setup
+
+Install openez once (above), then run `openez setup <agent>` from the project you want indexed. Setup
+registers the MCP server at user level, so it works in every project, and writes the OpenEZ
+instructions block into the project's instructions file. Restart the agent afterwards.
+
+| Agent              | Command                      | MCP config it writes                                             | Instructions | Check                 |
+| ------------------ | ---------------------------- | ---------------------------------------------------------------- | ------------ | --------------------- |
+| Claude Code        | `openez setup claude .`      | `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json` if set)      | `CLAUDE.md`  | `claude mcp list`     |
+| Codex              | `openez setup codex .`       | `~/.codex/config.toml` (`$CODEX_HOME/config.toml` if set)        | `AGENTS.md`  | `codex mcp list`      |
+| OpenCode           | `openez setup opencode .`    | `~/.config/opencode/opencode.json` (or `opencode.jsonc`)         | `AGENTS.md`  | `opencode mcp list`   |
+| Gemini CLI         | `openez setup gemini .`      | `~/.gemini/settings.json`                                        | `GEMINI.md`  | `gemini mcp list`     |
+| Devin CLI          | `openez setup devin .`       | `~/.config/devin/mcp_config.json` (`%APPDATA%\devin` on Windows) | `AGENTS.md`  | ask for the MCP tools |
+| GitHub Copilot CLI | `openez setup copilot .`     | `~/.copilot/mcp-config.json` (`$COPILOT_HOME` if set)            | `AGENTS.md`  | `copilot mcp list`    |
+| Antigravity CLI    | `openez setup antigravity .` | `~/.gemini/config/mcp_config.json`                               | `AGENTS.md`  | `agy mcp list`        |
+| Grok Build CLI     | `openez setup cursor .`      | `~/.cursor/mcp.json`                                             | `AGENTS.md`  | `grok mcp list`       |
+| Kiro CLI           | `openez setup kiro .`        | `~/.kiro/settings/mcp.json`                                      | `AGENTS.md`  | `kiro-cli mcp list`   |
+
+In every agent, the check lists a server named `openez`. Then ask the agent something like "where
+is the config loaded?" in an indexed project: it should call `code_query`. The first index is
+created when the server first starts in a project; `openez status .` shows it.
+
+Setup records the full path of the `openez` executable. If you move or reinstall openez somewhere
+else, run setup again.
+
+### What each setup adds besides the MCP server
+
+- **Claude Code**: a UserPromptSubmit hook and a once-per-session PreToolUse reminder (before grep)
+  in the project's `.claude/settings.local.json`, and allow rules for the read-only OpenEZ tools and
+  `openez query`/`openez callers` in `~/.claude/settings.json`. `memory_write`, `index_workspace`
+  and `remove_workspace` still ask for permission.
+- **Codex**: a SessionStart reminder in `~/.codex/hooks.json`. Codex runs it only after you trust it:
+  open Codex and run `/hooks`.
+- **Devin CLI**: a SessionStart reminder in `~/.config/devin/config.json`.
+- **Gemini CLI**: a SessionStart reminder in `~/.gemini/settings.json`.
+- **GitHub Copilot CLI**: a SessionStart reminder in `~/.copilot/hooks/openez.json`.
+- **OpenCode, Antigravity CLI, Grok Build CLI, Kiro CLI**: the instructions block only.
+
+The instructions files are safe to commit or to ignore; setup updates its own block and leaves the
+rest of the file alone.
+
+### Manual configuration
+
+If you prefer not to run setup, add a server named `openez` that starts `openez serve --mcp`. Use
+the full path from `which openez` (`where openez` on Windows) if the agent does not see your shell's
+`PATH`.
+
+Claude Code (or `claude mcp add --scope user openez -- openez serve --mcp`):
+
+```json
+{ "mcpServers": { "openez": { "type": "stdio", "command": "openez", "args": ["serve", "--mcp"] } } }
+```
+
+Codex, in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.openez]
+command = "openez"
+args = ["serve", "--mcp"]
+startup_timeout_sec = 120
+```
+
+OpenCode, in `~/.config/opencode/opencode.json`:
+
+```json
+{
+  "mcp": { "openez": { "type": "local", "command": ["openez", "serve", "--mcp"], "enabled": true } }
+}
+```
+
+GitHub Copilot CLI, in `~/.copilot/mcp-config.json`:
+
+```json
+{
+  "mcpServers": {
+    "openez": { "type": "local", "command": "openez", "args": ["serve", "--mcp"], "tools": ["*"] }
+  }
+}
+```
+
+Gemini CLI, Devin CLI, Antigravity CLI, Grok Build CLI and Kiro CLI use the same `mcpServers` shape
+in the files in the table above:
+
+```json
+{ "mcpServers": { "openez": { "command": "openez", "args": ["serve", "--mcp"] } } }
+```
+
+Kiro CLI also takes `"timeout": 120000`, which setup adds so the first index has time to finish.
 
 ## Commands
 
@@ -149,53 +222,57 @@ The server sends MCP server instructions telling agents to call `code_query` fir
 | Go                                                              | native or tree-sitter (WASM) | Symbol extraction (functions, methods, types, consts, vars incl. grouped declarations), receiver-qualified methods, package-aware calls resolved through `go.mod` modules and declared package names (unique in-workspace targets only; function-granular shadowing; `vendor/` files text-indexed but excluded from the graph; no Go symbol/call cap)                                                                                                                                                                                                                                                                                                                                                                                                             |
 | Rust                                                            | native or tree-sitter (WASM) | Symbol extraction, impl blocks, calls. Call edges resolve through Cargo crate roots and module paths — `crate`/`self`/`super` paths, `use` bindings (groups, `self`, `as`, `pub use` re-exports), and the crate's own library name bind to unique in-crate symbols; `Type::f`, `Self::f`, and `self.m()` resolve for statically known types. External crates, glob imports, unknown receivers, shadowed locals, and ambiguous or unresolved paths produce no edge; no Rust symbol/call cap                                                                                                                                                                                                                                                                        |
 | Ruby                                                            | native or tree-sitter (WASM) | Symbol extraction (classes, modules, instance + singleton methods, `class << self`, lambda/proc assignments), scope-aware call edges — `self.foo` and constant receivers (`Invoice.build`, `Billing::Invoice.build`) bind to a unique method of the caller's own or lexically-enclosing class/module (reopened classes included), bare calls bind to the caller's class/module then unique top-level methods; ordinary receivers (`other.tax`, `@client.get`, `user&.name`) and dynamic calls (`send`, `eval`, …) produce no edge; inherited/mixin dispatch is not resolved; `require_relative` resolves literal `.rb` paths only; no Ruby symbol/call cap                                                                                                        |
-| C / C++ headers (`.cpp/.cc/.cxx/.c++/.hpp/.hh/.hxx/.h++/.h/.C`) | native or tree-sitter (WASM) | Symbol extraction (namespaces, classes, structs, unions, enums, aliases, functions, methods, constructors/destructors, templates, out-of-line `A::f` definitions, prototypes). Call edges are translation-unit aware: quoted `#include` paths resolve importer-dir → workspace-root → unique suffix (never outside the workspace, cycles safe), declarations and definitions pair by qualified name, and only unique visible targets edge — receiver-variable types, inheritance, overload choice, template specialization, macros, and using-directives are not resolved; angle/system includes produce no edges; a `.h` file with a syntax error gets generic chunks and no graph records; lowercase `.c` is not indexed; no C++ symbol/call cap                |
+| C / C++ headers (`.cpp/.cc/.cxx/.c++/.hpp/.hh/.hxx/.h++/.h/.C`) | native or tree-sitter (WASM) | Symbol extraction (namespaces, classes, structs, unions, enums, aliases, functions, methods, constructors/destructors, templates, out-of-line `A::f` definitions, prototypes). Call edges are translation-unit aware: quoted `#include` paths resolve importer-dir → workspace-root → unique suffix (never outside the workspace, cycles safe), declarations and definitions pair by qualified name, and only unique visible targets edge — receiver-variable types, inheritance, overload choice, template specialization, macros, and using-directives are not resolved; angle/system includes produce no edges; a `.h` file with a syntax error gets generic chunks and no graph records; no C++ symbol/call cap                                               |
 | C# (`.cs` / `.csx`)                                             | native or tree-sitter (WASM) | Symbol extraction (namespaces, classes, structs, interfaces, records, enums, delegates, fields, properties, methods, constructors, destructors, nested types, partial types merged per project root via nearest `*.csproj`), usings (ordinary/alias/global/static). Call edges resolve through the C# lookup order — enclosing member types, enclosing namespaces innermost→global, then usings + the project root's global usings — to unique targets only: same-type/`this` calls, type-qualified calls, and uniquely bound using-static calls; overloads, variable receivers, inherited members, external names, and cross-root duplicates produce no edge; no C# symbol/call cap. No regex fallback — a missing grammar yields searchable text chunks         |
 | Java                                                            | native or tree-sitter (WASM) | Symbol extraction (package, classes, interfaces, enums, records, fields, methods, constructors — nested types as `Outer::Inner::m`). Call edges resolve through a package/type/member index only: bare and `this` calls bind to a unique method of the innermost enclosing type, `Type.m()` resolves through enclosing member types, the file's own types, explicit single-type imports, then same-package types, dotted receivers must equal the package-qualified type name, and bare calls may bind a single static import. Variable receivers, overloads, inherited members, wildcards, external imports, and anonymous-class unqualified calls produce no edge; no Java symbol/call cap. No regex fallback — a missing grammar yields searchable text chunks |
+| C (`.c`)                                                        | tree-sitter (WASM)           | Symbols, `#include "..."` import edges, unique in-workspace call resolution                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Zig                                                             | tree-sitter (WASM)           | Symbols, `@import` edges, unique in-workspace call resolution (calls through `std` are never linked)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| PHP                                                             | tree-sitter (WASM)           | Symbols, `require`/`include` edges, unique in-workspace call resolution                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Kotlin                                                          | tree-sitter (WASM)           | Symbols, `import pkg.Name` file edges, unique in-workspace call resolution including `val c = Cart(); c.add()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Swift                                                           | tree-sitter (WASM)           | Symbols and unique in-workspace call resolution (imports are modules and add no edges)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Dart                                                            | tree-sitter (WASM)           | Symbols, `import`/`part` edges (`package:<name>/...` resolves to that package's `lib/`), call resolution limited to what the file imports                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | CoffeeScript / Slim / CSS / SCSS / SASS / LESS / Haml           | Fallback parser              | Scanned and chunked (no symbol extraction)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | YAML / JSON / TOML                                              | Structure-aware              | Structure-aware chunking                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | Markdown                                                        | Section-oriented             | Section-oriented chunking                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 ## Native acceleration
 
-The CLI bundles a small Rust extension (N-API) that accelerates file scanning
-and Python/Go/Rust/Ruby/C++/C#/Java parsing. It ships prebuilt binaries for **linux-x64 (glibc),
-darwin-arm64, and win32-x64 (MSVC)**.
+Every platform package's executable has the Rust extension (N-API) built in, which accelerates file
+scanning and Python/Go/Rust/Ruby/C++/C#/Java parsing.
 
-On every other platform — macOS x64, Linux arm64, musl-based Linux (e.g.
-Alpine), Windows arm64 — the CLI automatically uses the fallback path: fast-glob
-scanning plus WASM tree-sitter parsing — on failure, Python/Go/Rust/Ruby fall
-back to regex while C++/C#/Java degrade to generic text chunks. Everything
-works the same, just slower.
+On a platform without a package (for example musl-based Linux such as Alpine, or Windows arm64), the
+CLI runs on Bun and uses the fallback path: fast-glob scanning plus WASM tree-sitter parsing. On
+failure, Python/Go/Rust/Ruby fall back to regex while C++/C#/Java degrade to generic text chunks.
+Everything works the same, just slower.
 
-Set `OPENEZ_NATIVE=0` to force the fallback path even when a native binary is
-present (useful for debugging or comparing output).
+Set `OPENEZ_NATIVE=0` to force the fallback path (useful for debugging or comparing output).
+Native and fallback extraction are not guaranteed to produce byte-identical output; the known
+differences are tracked in [issue #39](https://github.com/asta-nguyen/openez-graph/issues/39).
 
-Native and fallback extraction are not guaranteed to produce byte-identical
-output. The known differences are pinned by the native/WASM parity test suite
-and tracked in [issue #39](https://github.com/asta-nguyen/openez-graph/issues/39).
+## Benchmark
 
-## Retrieval quality
+OpenEZ, [CodeGraph](https://github.com/colbymchenry/codegraph) and
+[Graphify](https://pypi.org/project/graphifyy/) on four pinned public repositories, December 2026,
+no embeddings and no LLM calls.
 
-| Corpus                 | Suite       | OpenEZ      | Graphify    |
+**Who calls a function** (recall / caller precision):
+
+| Repo                   | OpenEZ      | CodeGraph   | Graphify    |
 | ---------------------- | ----------- | ----------- | ----------- |
-| Rust + TS desktop app  | concept     | .40 / .37   | .53 / .27   |
-|                        | identifiers | 1.00 / 1.00 | 1.00 / 1.00 |
-|                        | relations   | 1.00 / .94  | .50 / .16   |
-| Python FastAPI service | concept     | .91 / .71   | .45 / .31   |
-|                        | identifiers | 1.00 / 1.00 | .80 / .80   |
-|                        | relations   | .75 / .75   | .50 / .28   |
-| TS Next.js frontend    | concept     | .89 / .69   | .78 / .37   |
-|                        | identifiers | 1.00 / 1.00 | .89 / .89   |
-|                        | relations   | .75 / .75   | .75 / .25   |
+| excalidraw (TS)        | .994 / .996 | .999 / .670 | .590 / .984 |
+| fastapi (Python)       | 1.00 / 1.00 | 1.00 / .741 | .961 / .978 |
+| zed (Rust, 1.7M lines) | .995 / 1.00 | .995 / .984 | .762 / 1.00 |
+| prometheus (Go)        | .985 / 1.00 | 1.00 / 1.00 | .734 / 1.00 |
 
-Recall@5 / MRR, measured 2026-11-06 with no embeddings against Graphify 0.9.103 `--code-only`
-(no LLM calls). The Python and Next.js numbers are optimistic: OpenEZ's ranking was improved using
-those questions. The desktop app's concept suite is the fairest row, because it was written first
-and never tuned against; both tools miss most questions phrased differently from the code. Suites
-are small (4 to 15 questions), and warm query latency is comparable.
+**Full index time**: OpenEZ is fastest on all four (zed: 29 s, CodeGraph 90 s, Graphify 105 s).
 
-FTS-only remains the default. Embedding comparison is opt-in and is not claimed by this benchmark.
+Where OpenEZ does worse: the index is the largest on three of the four repos (fastapi: 86 MB
+against 36 to 37 MB), and answers cost more tokens because they include line-numbered source.
+OpenEZ's authors picked the symbols and wrote the questions. Method, caveats and commands to rerun
+it are in [benchmarks/README.md](https://github.com/asta-nguyen/openez-graph/blob/main/benchmarks/README.md)
+and on the [benchmark page](https://openez.astalife.co/benchmark).
+
+FTS-only is the default; embeddings are opt-in and not part of this benchmark:
 
 ```bash
 # Enable Ollama embeddings (bge-m3 recommended for code search)
@@ -210,7 +287,7 @@ openez config set embedding.local_model jina-code-static-256
 openez embed .
 ```
 
-See [BENCHMARK.md](https://github.com/asta-nguyen/openez-graph/blob/main/BENCHMARK.md) for full analysis.
+An earlier run on private codebases is in [BENCHMARK.md](https://github.com/asta-nguyen/openez-graph/blob/main/BENCHMARK.md).
 
 ## Web dashboard
 
@@ -227,7 +304,8 @@ Opens a full web dashboard at `http://localhost:17881` with:
 
 ## Requirements
 
-- [Bun](https://bun.sh) 1.1+ (single-binary install: `curl -fsSL https://bun.sh/install | bash`)
+- Node 18+ to start the `openez` command (the executable itself needs nothing else), on Linux x64/arm64 (glibc), macOS Apple Silicon/Intel, or Windows x64
+- Other platforms: [Bun](https://bun.sh) 1.1+
 - No external services needed
 
 ## Changelog

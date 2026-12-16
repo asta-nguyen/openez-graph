@@ -30,7 +30,7 @@ The script downloads one self-contained executable for your platform from the la
 [GitHub release](https://github.com/asta-nguyen/openez-graph/releases), checks its SHA-256 and puts
 it in `~/.local/bin` (`%LOCALAPPDATA%\openez\bin` on Windows). It needs neither Bun nor Node.
 
-Replace `codex` with `claude`, `opencode`, `windsurf`, `devin`, `gemini` (Gemini CLI), `antigravity` (Antigravity CLI, `agy`), `cursor` (Grok Build CLI, `grok`, formerly Cursor), `kiro` (Kiro CLI), or `copilot` (GitHub Copilot CLI). Restart the agent after setup.
+Replace `codex` with your agent: see [Agent setup](#agent-setup) for every supported agent, what setup changes and how to check it. Restart the agent after setup.
 
 Other ways to install:
 
@@ -53,12 +53,101 @@ xattr -d com.apple.quarantine openez
 
 The MCP runtime registers the current project, creates its first index when needed, and keeps the index synchronized as files change.
 
+## Agent setup
+
+Install openez once (above), then run `openez setup <agent>` from the project you want indexed. Setup
+registers the MCP server at user level, so it works in every project, and writes the OpenEZ
+instructions block into the project's instructions file. Restart the agent afterwards.
+
+| Agent              | Command                      | MCP config it writes                                             | Instructions | Check                 |
+| ------------------ | ---------------------------- | ---------------------------------------------------------------- | ------------ | --------------------- |
+| Claude Code        | `openez setup claude .`      | `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json` if set)      | `CLAUDE.md`  | `claude mcp list`     |
+| Codex              | `openez setup codex .`       | `~/.codex/config.toml` (`$CODEX_HOME/config.toml` if set)        | `AGENTS.md`  | `codex mcp list`      |
+| OpenCode           | `openez setup opencode .`    | `~/.config/opencode/opencode.json` (or `opencode.jsonc`)         | `AGENTS.md`  | `opencode mcp list`   |
+| Gemini CLI         | `openez setup gemini .`      | `~/.gemini/settings.json`                                        | `GEMINI.md`  | `gemini mcp list`     |
+| Devin CLI          | `openez setup devin .`       | `~/.config/devin/mcp_config.json` (`%APPDATA%\devin` on Windows) | `AGENTS.md`  | ask for the MCP tools |
+| GitHub Copilot CLI | `openez setup copilot .`     | `~/.copilot/mcp-config.json` (`$COPILOT_HOME` if set)            | `AGENTS.md`  | `copilot mcp list`    |
+| Antigravity CLI    | `openez setup antigravity .` | `~/.gemini/config/mcp_config.json`                               | `AGENTS.md`  | `agy mcp list`        |
+| Grok Build CLI     | `openez setup cursor .`      | `~/.cursor/mcp.json`                                             | `AGENTS.md`  | `grok mcp list`       |
+| Kiro CLI           | `openez setup kiro .`        | `~/.kiro/settings/mcp.json`                                      | `AGENTS.md`  | `kiro-cli mcp list`   |
+
+In every agent, the check lists a server named `openez`. Then ask the agent something like "where
+is the config loaded?" in an indexed project: it should call `code_query`. The first index is
+created when the server first starts in a project; `openez status .` shows it.
+
+Setup records the full path of the `openez` executable. If you move or reinstall openez somewhere
+else, run setup again.
+
+### What each setup adds besides the MCP server
+
+- **Claude Code**: a UserPromptSubmit hook and a once-per-session PreToolUse reminder (before grep)
+  in the project's `.claude/settings.local.json`, and allow rules for the read-only OpenEZ tools and
+  `openez query`/`openez callers` in `~/.claude/settings.json`. `memory_write`, `index_workspace`
+  and `remove_workspace` still ask for permission.
+- **Codex**: a SessionStart reminder in `~/.codex/hooks.json`. Codex runs it only after you trust it:
+  open Codex and run `/hooks`.
+- **Devin CLI**: a SessionStart reminder in `~/.config/devin/config.json`.
+- **Gemini CLI**: a SessionStart reminder in `~/.gemini/settings.json`.
+- **GitHub Copilot CLI**: a SessionStart reminder in `~/.copilot/hooks/openez.json`.
+- **OpenCode, Antigravity CLI, Grok Build CLI, Kiro CLI**: the instructions block only.
+
+The instructions files are safe to commit or to ignore; setup updates its own block and leaves the
+rest of the file alone.
+
+### Manual configuration
+
+If you prefer not to run setup, add a server named `openez` that starts `openez serve --mcp`. Use
+the full path from `which openez` (`where openez` on Windows) if the agent does not see your shell's
+`PATH`.
+
+Claude Code (or `claude mcp add --scope user openez -- openez serve --mcp`):
+
+```json
+{ "mcpServers": { "openez": { "type": "stdio", "command": "openez", "args": ["serve", "--mcp"] } } }
+```
+
+Codex, in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.openez]
+command = "openez"
+args = ["serve", "--mcp"]
+startup_timeout_sec = 120
+```
+
+OpenCode, in `~/.config/opencode/opencode.json`:
+
+```json
+{
+  "mcp": { "openez": { "type": "local", "command": ["openez", "serve", "--mcp"], "enabled": true } }
+}
+```
+
+GitHub Copilot CLI, in `~/.copilot/mcp-config.json`:
+
+```json
+{
+  "mcpServers": {
+    "openez": { "type": "local", "command": "openez", "args": ["serve", "--mcp"], "tools": ["*"] }
+  }
+}
+```
+
+Gemini CLI, Devin CLI, Antigravity CLI, Grok Build CLI and Kiro CLI use the same `mcpServers` shape
+in the files in the table above:
+
+```json
+{ "mcpServers": { "openez": { "command": "openez", "args": ["serve", "--mcp"] } } }
+```
+
+Kiro CLI also takes `"timeout": 120000`, which setup adds so the first index has time to finish.
+
 ## Why OpenEZ
 
 Coding agents repeatedly spend context reading the same files. OpenEZ creates a reusable local index so agents can retrieve relevant code and relationships without sending the whole codebase to an external database.
 
-- **Bun-powered for speed** — runs on [Bun](https://bun.sh) 1.1+ with native `bun:sqlite`, no native compilation step, near-instant startup, and faster indexing than Node.js + `better-sqlite3`
-- **Rust-native parsing** — TS/JS parsed with [oxc-parser](https://oxc.rs) (~13x faster than Babel); Python/Go/Rust/Ruby parsed with tree-sitter (WASM) with regex fallback
+- **One self-contained executable** for Linux (x64, arm64), macOS (Apple Silicon, Intel) and Windows x64, with SQLite built in; no Bun, Node or native compilation needed
+- **Rust-native parsing**: TS/JS with [oxc-parser](https://oxc.rs) (~13x faster than Babel), Python/Go/Rust/Ruby/C++/C#/Java with a Rust extension built into every executable, and Zig, PHP, C, Kotlin, Swift and Dart with tree-sitter (WASM)
 - Local SQLite storage in WAL mode
 - Multi-workspace indexing and retrieval
 - Full-text search with exact symbol-name matching, graph expansion, and optional embedding reranking

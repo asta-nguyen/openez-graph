@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- README and the npm package README: an Agent setup section for every supported CLI agent (command, config file it writes, how to check it, manual configuration), and the npm README no longer says Bun is required. Platform packages get a README pointing to @openez-graph/cli.
+- Landing: the benchmark page and the home comparison are drawn as charts; the language list includes C, Zig, PHP, Kotlin, Swift and Dart.
+
 ### Fixed
 
 - Release workflow: npm publish read `npm-packages/cli-*` as a GitHub shorthand and failed for v1.8.0. Packages are now published by path, versions already on npm are skipped, and the workflow can be run by hand with a tag to publish only the npm packages of an existing release (executables come from that release, checksums verified).

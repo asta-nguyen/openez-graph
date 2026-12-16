@@ -87,6 +87,24 @@ export const npmPlatformPackage = (target: Target) => `${NPM_SCOPE}/cli-${target
  * Writes one npm package per platform into <outDir>, each holding that platform's executable and
  * installed only on a matching os/cpu (the esbuild and Biome pattern). Returns their directories.
  */
+/** README for a platform package, shown on its npm page. */
+export function platformReadme(target: Target): string {
+  return [
+    `# ${npmPlatformPackage(target)}`,
+    "",
+    `The \`openez\` executable for ${target}. Do not install this package directly: install`,
+    "[@openez-graph/cli](https://www.npmjs.com/package/@openez-graph/cli), which picks the package",
+    "for your platform.",
+    "",
+    "```bash",
+    "npm install -g @openez-graph/cli",
+    "```",
+    "",
+    `Documentation: https://github.com/${REPO}`,
+    "",
+  ].join("\n");
+}
+
 export function writePlatformPackages(version: string, binDir: string, outDir: string): string[] {
   checkVersion(version);
   return TARGETS.map(({ target, os, cpu }) => {
@@ -107,10 +125,11 @@ export function writePlatformPackages(version: string, binDir: string, outDir: s
       repository: { type: "git", url: `git+https://github.com/${REPO}.git` },
       os: [os],
       cpu: [cpu],
-      files: ["bin"],
+      files: ["bin", "README.md"],
       preferUnplugged: true,
     };
     fs.writeFileSync(path.join(dir, "package.json"), `${JSON.stringify(pkg, null, 2)}\n`);
+    fs.writeFileSync(path.join(dir, "README.md"), platformReadme(target));
     return dir;
   });
 }
