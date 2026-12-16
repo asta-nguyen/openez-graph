@@ -1,0 +1,79 @@
+name: binary
+
+# Builds the standalone openez executable on each platform and runs the smoke test on it.
+# The executables are kept as workflow artifacts only; nothing is published or released.
+on:
+  workflow_dispatch:
+  push:
+    branches: [beta]
+    paths:
+      - "apps/cli/**"
+      - "packages/**"
+      - ".github/workflows/binary.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: linux-x64
+          - runner: ubuntu-22.04-arm
+            target: linux-arm64
+          - runner: macos-14
+            target: darwin-arm64
+          - runner: macos-15-intel
+            target: darwin-x64
+          - runner: windows-latest
+            target: win32-x64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        env:
+          HUSKY: "0"
+
+      - name: Build native extension
+        shell: bash
+        run: |
+          rm -f packages/native/*.node
+          pnpm --filter @openez-graph/native build
+
+      - name: Build executable
+        shell: bash
+        run: bun apps/cli/scripts/build-binary.ts --target ${{ matrix.target }}
+
+      - name: Size
+        shell: bash
+        run: ls -l apps/cli/bin/
+
+      - name: Smoke test
+        shell: bash
+        run: apps/cli/scripts/smoke-binary.sh apps/cli/bin/openez-${{ matrix.target }}${{ startsWith(matrix.target, 'win32') && '.exe' || '' }}
+
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: openez-${{ matrix.target }}
+          path: apps/cli/bin/
+          retention-days: 7
+          if-no-files-found: error

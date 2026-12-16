@@ -1,9 +1,11 @@
 // Builds a standalone `openez` executable with `bun build --compile`: the Bun runtime, the CLI,
 // the OpenEZ native addon, oxc-parser's addon and the SQLite templates in one file, so the
 // machine needs neither Bun nor Node.
-//   bun apps/cli/scripts/build-binary.ts [--target linux-x64|linux-arm64] [--outfile <path>]
-// Only Linux targets for now. The native addon for the target must be built first
-// (`pnpm --filter @openez-graph/native build` on that platform).
+//   bun apps/cli/scripts/build-binary.ts [--target <target>] [--outfile <path>]
+// Targets: linux-x64, linux-arm64, darwin-x64, darwin-arm64, win32-x64 (default: this machine).
+// Build on the target platform: the native addon (`pnpm --filter @openez-graph/native build`)
+// and oxc-parser's addon package must be the ones for that platform. macOS builds are not
+// signed for distribution; see apps/cli/scripts/sign-macos.sh.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -12,6 +14,9 @@ import path from "node:path";
 const TARGETS = {
   "linux-x64": { bun: "bun-linux-x64", napi: "linux-x64-gnu" },
   "linux-arm64": { bun: "bun-linux-arm64", napi: "linux-arm64-gnu" },
+  "darwin-x64": { bun: "bun-darwin-x64", napi: "darwin-x64" },
+  "darwin-arm64": { bun: "bun-darwin-arm64", napi: "darwin-arm64" },
+  "win32-x64": { bun: "bun-windows-x64", napi: "win32-x64-msvc" },
 } as const;
 type Target = keyof typeof TARGETS;
 
@@ -29,7 +34,10 @@ if (!(target in TARGETS)) {
   process.exit(2);
 }
 const { bun: bunTarget, napi } = TARGETS[target];
-const outfile = path.resolve(option("--outfile") ?? path.join(cliDir, "bin", `openez-${target}`));
+const exe = target.startsWith("win32") ? ".exe" : "";
+const outfile = path.resolve(
+  option("--outfile") ?? path.join(cliDir, "bin", `openez-${target}${exe}`),
+);
 
 function fail(message: string): never {
   console.error(message);
@@ -53,7 +61,7 @@ try {
 }
 
 // SQLite templates with the current schema.
-execFileSync("bun", [path.join(repoRoot, "packages/db/scripts/build-template.ts")], {
+execFileSync(process.execPath, [path.join(repoRoot, "packages/db/scripts/build-template.ts")], {
   cwd: repoRoot,
   stdio: "inherit",
 });
@@ -124,7 +132,7 @@ if (script && /\\.m?js$/.test(script) && !script.startsWith("-")) {
 
 fs.mkdirSync(path.dirname(outfile), { recursive: true });
 execFileSync(
-  "bun",
+  process.execPath,
   [
     "build",
     "--compile",
