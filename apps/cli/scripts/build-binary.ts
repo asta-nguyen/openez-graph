@@ -87,6 +87,20 @@ const wasmFiles = [
   }
 });
 
+// Web dashboard (`openez serve --web`): the Vite build, embedded as "web/<path>".
+const webDir = path.join(repoRoot, "apps/web");
+execFileSync(process.execPath, [path.join(webDir, "node_modules/vite/bin/vite.js"), "build"], {
+  cwd: webDir,
+  stdio: "inherit",
+});
+const webDist = path.join(webDir, "dist");
+if (!fs.existsSync(path.join(webDist, "index.html"))) fail(`Web build did not write ${webDist}.`);
+const webFiles = (fs.readdirSync(webDist, { recursive: true }) as string[])
+  .map((relative) => relative.split(path.sep).join("/"))
+  .filter((relative) => fs.statSync(path.join(webDist, relative)).isFile())
+  .sort()
+  .map((relative) => [`web/${relative}`, path.join(webDist, relative)] as [string, string]);
+
 const version = JSON.parse(fs.readFileSync(path.join(cliDir, "package.json"), "utf8")).version;
 let buildId = "unknown";
 try {
@@ -98,6 +112,7 @@ const assets: Array<[string, string]> = [
   ["oxc-parser.node", oxcAddon],
   ...templates,
   ...wasmFiles,
+  ...webFiles,
 ];
 
 // The generated entry embeds each asset and registers its path before the CLI loads. Hook
