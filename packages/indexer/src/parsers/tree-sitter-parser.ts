@@ -24,6 +24,7 @@ import {
   parseWithTreeSitter,
   pythonConfig,
   rubyConfig,
+  phpConfig,
   rustConfig,
   zigConfig,
 } from "../tree-sitter";
@@ -38,10 +39,11 @@ const LANGUAGE_CONFIGS = {
   cpp: cppConfig,
   java: javaConfig,
   zig: zigConfig,
+  php: phpConfig,
 } as const;
 
 /** Languages with no regex parser: a failed WASM parse leaves plain text chunks. */
-const CHUNK_ONLY_FALLBACK = new Set(["csharp", "java", "zig"]);
+const CHUNK_ONLY_FALLBACK = new Set(["csharp", "java", "zig", "php"]);
 
 const REGEX_FALLBACKS: Record<
   string,

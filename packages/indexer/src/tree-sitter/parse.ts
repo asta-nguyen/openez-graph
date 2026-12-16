@@ -82,6 +82,11 @@ export interface CallRule {
    * `type_conversion_expression` with a `generic_type` type node.
    */
   typeConversion?: { nodeType: string; typeField: string; requiredTypeKind: string };
+  /**
+   * Further node types that are calls, read through `extractCall` — PHP has
+   * `$a->m()`, `A::m()` and `new A()` besides `f()`.
+   */
+  extraNodeTypes?: readonly string[];
 }
 
 export interface LanguageConfig {
@@ -193,7 +198,7 @@ function lastPathSegment(value: string): string {
 }
 
 function isCallNode(node: Node, callRule: CallRule): boolean {
-  if (node.type === callRule.nodeType) return true;
+  if (node.type === callRule.nodeType || callRule.extraNodeTypes?.includes(node.type)) return true;
   const tc = callRule.typeConversion;
   return (
     tc !== undefined &&
@@ -516,7 +521,10 @@ function extractCallsInNode(
     });
 
   const callNodes = [
-    ...symbolNode.descendantsOfType(config.callRule.nodeType),
+    ...symbolNode.descendantsOfType([
+      config.callRule.nodeType,
+      ...(config.callRule.extraNodeTypes ?? []),
+    ]),
     ...(config.callRule.typeConversion
       ? symbolNode
           .descendantsOfType(config.callRule.typeConversion.nodeType)
