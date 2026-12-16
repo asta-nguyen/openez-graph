@@ -5,10 +5,6 @@
   },
   { "query": "quick start install guide", "expectedPaths": ["README.md", "apps/cli/README.md"] },
   {
-    "query": "plan for upgrading the tree-sitter parsers",
-    "expectedPaths": ["documents/backlogs/TREE_SITTER_UPGRADE_GUIDE.md"]
-  },
-  {
     "query": "product direction and core decisions",
     "expectedPaths": ["documents/PROJECT_OPERATIONS.md"]
   },

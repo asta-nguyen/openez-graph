@@ -8,7 +8,7 @@ Evidence behind the goal, measured on 2026-10-30 against `cfbfcfa`: a 25k-chunk 
 
 Evidence from the live install, read-only on 2026-10-31 (`sqlite3 -readonly`, nothing opened through openez, nothing modified):
 
-- Workspace `external repo A` (25,211 chunks, the 25k workspace above) is registered as `indexing_status = running` with `index_lease_expires_at = 2026-10-30T08:28:52.972Z`, no owner, about 21 hours before the reading. Its `.openez/workspace.json` was written at 15:27 local time on 2026-10-30, so the index process died within a minute of starting. The row is still `running`.
+- A local workspace (25,211 chunks, the 25k workspace above) is registered as `indexing_status = running` with `index_lease_expires_at = 2026-10-30T08:28:52.972Z`, no owner, about 21 hours before the reading. Its `.openez/workspace.json` was written at 15:27 local time on 2026-10-30, so the index process died within a minute of starting. The row is still `running`.
 - The same workspace's database is healthy now: `chunks = chunks_fts = distinct chunk_id = 25,211`, 0 orphan FTS rows, 3 FTS triggers. The repair has already converged once, so the original cause of its drift cannot be read from the current state.
 - Workspace `work-11` is `running` since a lease that expired on 2026-10-09.
 - Registry rows `baseline-treatment2` and `run1` carry `last_error = "database is locked"`, which is what a connection without `busy_timeout` reports.
@@ -71,7 +71,7 @@ Out of scope:
 
 - Before the first source edit, run and record `bun test tests/workspace-db.test.ts tests/fts-retrieval.test.ts tests/registry.test.ts tests/embedding-migration.test.ts tests/index-workspace.test.ts tests/remove-workspace.test.ts` and `pnpm typecheck`.
 - Each task writes its failing test first (named cases in `tasks.md`), shows it fails on `cfbfcfa`, then makes it pass. Guard cases that already pass on `cfbfcfa` are marked as such in `tasks.md` and must keep passing.
-- One-off replay, not a permanent runner: on a disposable workspace of at least 20k chunks with exactly one FTS row removed, `openez status` must finish in under 10 s. The pre-change measurement was 10 min 52 s on 25k chunks. Never point it at a user's normal workspace database, and never open a live workspace such as `external repo A` with openez to reproduce: opening is what runs the repair.
+- One-off replay, not a permanent runner: on a disposable workspace of at least 20k chunks with exactly one FTS row removed, `openez status` must finish in under 10 s. The pre-change measurement was 10 min 52 s on 25k chunks. Never point it at a user's normal workspace database, and never open a live workspace such as a local workspace with openez to reproduce: opening is what runs the repair.
 - After Task 3, measure peak `index.sqlite-wal` size and index time (full, and incremental with one changed file) on that workspace before and after, and apply the 3 times WAL limit and the 10 s incremental limit above.
 - Finish with `bun test`, `pnpm typecheck` and `pnpm build:cli`.
 
