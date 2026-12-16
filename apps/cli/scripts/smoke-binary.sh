@@ -8,7 +8,8 @@ set -euo pipefail
 
 binary=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+# On Windows a just-stopped server can still hold files for a moment; leftovers are harmless.
+trap 'rm -rf "$work" 2>/dev/null || true' EXIT
 project="$work/project"
 home="$work/home"
 mkdir -p "$project/src" "$project/pkg" "$home"
