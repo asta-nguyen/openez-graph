@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-16
+
 Run `openez setup <agent>` again after upgrading so the MCP entry moves to where the agent reads it.
 
 ### Added
@@ -488,7 +490,9 @@ Remediation release — index/graph correctness, data protection, and web flow f
 
 [1.5.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.4.0...v1.5.0
 [1.6.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.5.0...v1.6.0
-[1.7.1]: https://github.com/asta-nguyen/openez-graph/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/asta-nguyen/openez-graph/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.7.1...v1.8.0
+[1.7.1]: https://github.com/asta-nguyen/openez-graph/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.6.1...v1.7.0
 [1.6.1]: https://github.com/asta-nguyen/openez-graph/compare/v1.6.0...v1.6.1
 [1.4.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.3.1...v1.4.0
