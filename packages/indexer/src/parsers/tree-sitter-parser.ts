@@ -16,6 +16,7 @@ import {
   markPythonCallShadowing,
 } from "../python-resolver";
 import {
+  cConfig,
   cppConfig,
   cppHeaderConfig,
   csharpConfig,
@@ -44,10 +45,11 @@ const LANGUAGE_CONFIGS = {
   php: phpConfig,
   kotlin: kotlinConfig,
   swift: swiftConfig,
+  c: cConfig,
 } as const;
 
 /** Languages with no regex parser: a failed WASM parse leaves plain text chunks. */
-const CHUNK_ONLY_FALLBACK = new Set(["csharp", "java", "zig", "php", "kotlin", "swift"]);
+const CHUNK_ONLY_FALLBACK = new Set(["csharp", "java", "zig", "php", "kotlin", "swift", "c"]);
 
 const REGEX_FALLBACKS: Record<
   string,

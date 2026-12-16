@@ -51,6 +51,7 @@
     "@tree-sitter-grammars/tree-sitter-kotlin": "1.1.0",
     "@tree-sitter-grammars/tree-sitter-zig": "1.1.2",
     "oxc-parser": "^0.143.0",
+    "tree-sitter-c": "0.24.1",
     "tree-sitter-c-sharp": "0.23.5",
     "tree-sitter-cpp": "^0.23.4",
     "tree-sitter-go": "^0.25.0",
