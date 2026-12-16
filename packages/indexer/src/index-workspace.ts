@@ -776,10 +776,11 @@ export async function indexWorkspace(input: {
     const forceRechunk =
       runMode === "incremental" && repo.getMeta("chunking_fingerprint") !== chunkingFingerprint;
     let graphInvalidated = false;
+    let invalidatedGeneration = 0;
 
     const invalidateGraph = async () => {
       if (graphInvalidated) return;
-      await activeRegistry.invalidateWorkspaceGraph(workspace.id);
+      invalidatedGeneration = await activeRegistry.invalidateWorkspaceGraph(workspace.id);
       graphInvalidated = true;
     };
 
@@ -1158,6 +1159,19 @@ export async function indexWorkspace(input: {
         chunksWritten,
         embeddingsWritten: 0,
       });
+
+      // A graph build that ran while this run was writing saw a partial index. Now
+      // that every write is committed, move the generation past it so it rebuilds.
+      if (graphInvalidated) {
+        const current = await activeRegistry.getWorkspace(workspace.id);
+        if (
+          current?.graphStatus === "running" ||
+          (current?.graphStatus === "completed" &&
+            current.graphGeneration === invalidatedGeneration)
+        ) {
+          await activeRegistry.invalidateWorkspaceGraph(workspace.id);
+        }
+      }
 
       const docCount = await repo.getDocumentCount();
       const chunkCountResult = await repo.getChunkCount();
@@ -1799,14 +1813,10 @@ export async function buildGraphGeneration(
     symCount: number;
   }> = [];
 
-  // Map: filePath -> doc.id (for chunk lookups)
-  const docIdByPath = new Map<string, string>();
-  for (const doc of graphDocs) {
-    docIdByPath.set(doc.path, doc.id);
-  }
+  const docByPath = new Map(graphDocs.map((doc) => [doc.path, doc]));
 
   for (const [filePath, parsed] of parsedFiles) {
-    const doc = graphDocs.find((d) => d.path === filePath);
+    const doc = docByPath.get(filePath);
     if (!doc) continue;
     const language = parsed.language ?? doc.language ?? "text";
     if (language === "go" && isGoVendorPath(filePath)) continue;
