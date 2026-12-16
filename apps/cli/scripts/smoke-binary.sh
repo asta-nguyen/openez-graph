@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Smoke test for a standalone openez executable: index a small TypeScript and Python project,
+# find callers, set up Claude Code, run a hook script and answer an MCP request, all in a
+# temporary HOME. On Linux and macOS, PATH is cut down to /usr/bin:/bin so Bun or Node
+# installed elsewhere cannot be used by accident.
+#   apps/cli/scripts/smoke-binary.sh <path-to-executable>
+set -euo pipefail
+
+binary=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+project="$work/project"
+home="$work/home"
+mkdir -p "$project/src" "$project/pkg" "$home"
+
+cat >"$project/src/math.ts" <<'TS'
+export function addOne(value: number): number {
+  return value + 1;
+}
+TS
+cat >"$project/src/app.ts" <<'TS'
+import { addOne } from "./math";
+
+export function run(): number {
+  return addOne(41);
+}
+TS
+cat >"$project/pkg/__init__.py" <<'PY'
+PY
+cat >"$project/pkg/helpers.py" <<'PY'
+def scale(value):
+    return value * 2
+PY
+cat >"$project/pkg/main.py" <<'PY'
+from pkg.helpers import scale
+
+
+def main():
+    return scale(21)
+PY
+
+case "$(uname -s)" in
+  MINGW* | MSYS* | CYGWIN*) run_path="$PATH" ;;
+  *) run_path="/usr/bin:/bin" ;;
+esac
+oz() {
+  env HOME="$home" USERPROFILE="$home" PATH="$run_path" EMBEDDING_PROVIDER=none \
+    AI_MEMORY_REGISTRY_DB_PATH="$home/registry.sqlite" "$binary" "$@"
+}
+fail() {
+  echo "FAIL: $*" >&2
+  exit 1
+}
+
+echo "version: $(oz --version)"
+
+cd "$project"
+oz init . >"$work/init.log" 2>&1 || {
+  cat "$work/init.log"
+  fail "openez init"
+}
+
+# The Python files go through the embedded native addon, which logs its batch.
+grep -q "native-batch" "$work/init.log" || fail "native addon not used: $(cat "$work/init.log")"
+
+ts_callers=$(oz callers addOne -p . 2>/dev/null)
+echo "$ts_callers" | grep -q "1 caller" || fail "TypeScript callers: $ts_callers"
+echo "$ts_callers" | grep -q "app.ts:4 run" || fail "TypeScript call site: $ts_callers"
+
+py_callers=$(oz callers scale -p . 2>/dev/null)
+echo "$py_callers" | grep -q "1 caller" || fail "Python callers: $py_callers"
+
+oz setup claude . >"$work/setup.log" 2>&1 || {
+  cat "$work/setup.log"
+  fail "openez setup claude"
+}
+grep -q "serve" "$home/.claude.json" || fail "no MCP server in .claude.json"
+
+hook=$(ls "$home"/.openez/hooks/claude-prompt-reminder.mjs)
+hook_out=$(printf '{"session_id":"s","cwd":"%s","hook_event_name":"UserPromptSubmit","prompt":"where is the scale helper defined in this project?"}' "$project" |
+  oz "$hook")
+echo "$hook_out" | grep -q "OpenEZ" || fail "hook printed: $hook_out"
+
+mcp_out=$(printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}' |
+  oz serve --mcp 2>/dev/null | head -n 1)
+echo "$mcp_out" | grep -q '"serverInfo"' || fail "MCP initialize: $mcp_out"
+
+echo "OK: init, callers (TypeScript and Python), setup claude, hook and MCP all work"
