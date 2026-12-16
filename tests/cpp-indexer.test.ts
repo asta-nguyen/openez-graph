@@ -43,7 +43,7 @@ afterEach(() => {
 });
 
 describe("C++ document classification", () => {
-  test("C++ extensions map to cpp; lowercase .c stays unindexed", () => {
+  test("C++ extensions map to cpp; lowercase .c is C", () => {
     for (const ext of [".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".h"]) {
       const info = inferDocumentKind(`x${ext}`);
       expect(info.kind, ext).toBe("code");
@@ -54,8 +54,8 @@ describe("C++ document classification", () => {
     expect(upper.language).toBe("cpp");
 
     const lower = inferDocumentKind("x.c");
-    expect(lower.kind).not.toBe("code");
-    expect(lower.language).not.toBe("cpp");
+    expect(lower.kind).toBe("code");
+    expect(lower.language).toBe("c");
   });
 });
 
@@ -207,7 +207,7 @@ describe("C++ tree-sitter extraction", () => {
 });
 
 describe("C++ indexing end-to-end", () => {
-  test("C++ files index, .C discovered, .c not scanned, error .h chunks only", async () => {
+  test("C++ files index, .C discovered, .c indexed as C, error .h chunks only", async () => {
     fs.writeFileSync(path.join(workspaceRoot, "lib.h"), "#pragma once\nint helper();\n");
     fs.writeFileSync(
       path.join(workspaceRoot, "lib.cpp"),
@@ -233,8 +233,8 @@ describe("C++ indexing end-to-end", () => {
     expect(upperDoc?.language).toBe("cpp");
     const headerDoc = await repo.getDocumentByPath("lib.h");
     expect(headerDoc?.language).toBe("cpp");
-    // lowercase .c is not even scanned.
-    expect(await repo.getDocumentByPath("lower.c")).toBeNull();
+    // lowercase .c is C, not C++.
+    expect((await repo.getDocumentByPath("lower.c"))?.language).toBe("c");
 
     // .h with syntax errors: generic text chunks exist, zero graph records.
     const badDoc = await repo.getDocumentByPath("bad.h");

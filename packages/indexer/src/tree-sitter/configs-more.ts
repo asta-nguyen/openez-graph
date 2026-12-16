@@ -1,5 +1,6 @@
 import type { Node } from "web-tree-sitter";
 
+import { cppFunctionName, cppTypeName, extractCppImports } from "./configs";
 import type { LanguageConfig } from "./parse";
 
 /**
@@ -464,5 +465,63 @@ export const swiftConfig: LanguageConfig = {
   }),
   contextNodeTypes: new Set(["function_declaration", "init_declaration"]),
   contextNameField: "name",
+  keepQualifiedCallee: true,
+};
+
+// ── C ──
+
+const cIsExported = (_name: string, node: Node) =>
+  !node.children.some(
+    (child) => child.type === "storage_class_specifier" && child.text === "static",
+  );
+
+const cType = (nodeType: string, symbolType: string) => ({
+  nodeType,
+  symbolType,
+  extractName: cppTypeName,
+  isExported: () => true,
+});
+
+/**
+ * C files (`.c`); headers stay with the C++ grammar. Functions, structs, unions, enums and
+ * typedef names become symbols. Only calls by name are kept: a call through a function
+ * pointer or a struct field cannot be resolved from the source.
+ */
+export const cConfig: LanguageConfig = {
+  language: "c",
+  symbolRules: [
+    {
+      nodeType: "function_definition",
+      symbolType: "function",
+      extractName: cppFunctionName,
+      establishesContext: true,
+      isExported: cIsExported,
+    },
+    cType("struct_specifier", "struct"),
+    cType("union_specifier", "union"),
+    cType("enum_specifier", "enum"),
+    {
+      nodeType: "type_definition",
+      symbolType: "typealias",
+      extractName: (node) => {
+        const declarator = node.childForFieldName("declarator");
+        return declarator?.type === "type_identifier" ? declarator.text : null;
+      },
+      isExported: () => true,
+    },
+  ],
+  importRules: [{ nodeType: "preproc_include", extract: extractCppImports }],
+  callRule: {
+    nodeType: "call_expression",
+    functionField: "function",
+    extractCall: (node) => {
+      const fn = node.childForFieldName("function");
+      return fn?.type === "identifier" ? fn.text : null;
+    },
+  },
+  callIgnores: new Set(["sizeof"]),
+  normalizeCallName: compactCallee,
+  contextNodeTypes: new Set(["function_definition"]),
+  contextNameField: "declarator",
   keepQualifiedCallee: true,
 };

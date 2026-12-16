@@ -708,7 +708,7 @@ function cppFunctionDeclarator(node: Node): Node | null {
  *  field_identifier, qualified_identifier, destructor_name, operator_name,
  *  or template_function (its `name` field) — with whitespace and template
  *  arguments stripped (`a::b::f`, `~A`, `operator==`, `id<int>` → `id`). */
-function cppFunctionName(node: Node): string | null {
+export function cppFunctionName(node: Node): string | null {
   const declarator = cppFunctionDeclarator(node);
   const nameNode = declarator?.childForFieldName("declarator");
   if (!declarator || !nameNode) return null;
@@ -723,7 +723,7 @@ function cppFunctionName(node: Node): string | null {
 /** class/struct/union/enum specifier name — only when the specifier has a
  *  `body`, so elaborated type uses (`class Foo *p`) and forward
  *  declarations emit no symbol. */
-function cppTypeName(node: Node): string | null {
+export function cppTypeName(node: Node): string | null {
   if (!node.childForFieldName("body")) return null;
   return node.childForFieldName("name")?.text ?? null;
 }
@@ -750,7 +750,7 @@ function cppFunctionType(node: Node, contextStack: ReadonlyArray<ContextFrame>):
 
 /** Quoted `#include "..."` paths only — angle/system includes
  *  (system_lib_string) and macro-computed paths produce no import path. */
-function extractCppImports(node: Node): string[] {
+export function extractCppImports(node: Node): string[] {
   const paths: string[] = [];
   if (node.type !== "preproc_include") return paths;
   const pathNode = node.childForFieldName("path");

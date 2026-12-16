@@ -1,0 +1,42 @@
+{
+  "calls": [
+    {
+      "from": "src/util/math.c#add_one",
+      "to": "src/util/math.c#bound"
+    },
+    {
+      "from": "src/util/math.c#clamp",
+      "to": "src/util/math.c#bound"
+    },
+    {
+      "from": "src/main.c#helper",
+      "to": "src/util/math.c#add_one"
+    },
+    {
+      "from": "src/main.c#helper",
+      "to": "src/main.c#bound"
+    },
+    {
+      "from": "src/main.c#point_scale",
+      "to": "src/util/math.c#clamp"
+    },
+    {
+      "from": "src/main.c#main",
+      "to": "src/main.c#point_scale"
+    },
+    {
+      "from": "src/main.c#main",
+      "to": "src/main.c#helper"
+    }
+  ],
+  "imports": [
+    {
+      "from": "src/main.c",
+      "to": "src/util/math.h"
+    },
+    {
+      "from": "src/util/math.c",
+      "to": "src/util/math.h"
+    }
+  ]
+}

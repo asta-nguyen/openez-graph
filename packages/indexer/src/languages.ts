@@ -34,9 +34,9 @@ export const codeExtensions = new Map<string, string>([
   [".rb", "ruby"],
   [".rake", "ruby"],
   [".gemspec", "ruby"],
-  // C++ (no C parser exists, so `.h` maps to cpp; lowercase `.c` stays
-  // unindexed). Uppercase `.C` is added here too — `inferDocumentKind`
-  // preserves the raw-case extension for this key.
+  // C++. Headers (`.h`) map to cpp because they are shared by C and C++
+  // sources; lowercase `.c` is C (below). Uppercase `.C` is C++ —
+  // `inferDocumentKind` preserves the raw-case extension for this key.
   [".cpp", "cpp"],
   [".cc", "cpp"],
   [".cxx", "cpp"],
@@ -55,6 +55,7 @@ export const codeExtensions = new Map<string, string>([
   [".kt", "kotlin"],
   [".kts", "kotlin"],
   [".swift", "swift"],
+  [".c", "c"],
 ]);
 
 export const configExtensions = new Map<string, string>([
@@ -92,7 +93,7 @@ export interface LanguageInfo {
 export function inferDocumentKind(filePath: string): LanguageInfo {
   const rawExtension = path.extname(filePath);
   // `.C` is the only case-sensitive C++ extension — keep its raw case so it
-  // can map to cpp while lowercase `.c` remains unindexed.
+  // maps to cpp while lowercase `.c` maps to C.
   const extension = rawExtension === ".C" ? rawExtension : rawExtension.toLowerCase();
 
   if (markdownExtensions.has(extension)) {
