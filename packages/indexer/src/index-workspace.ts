@@ -39,6 +39,7 @@ import {
   type PythonResolver,
 } from "./python-resolver";
 import { createRubyImportResolver, createRubyResolver, type RubyResolver } from "./ruby-resolver";
+import { createUniqueResolver, UNIQUE_RESOLVER_LANGUAGES } from "./unique-resolver";
 import { createJavaResolver, type JavaResolver } from "./java-resolver";
 import { scanWorkspaceFiles } from "./scanner";
 import type { IndexedChunk, IndexWorkspaceSummary } from "./types";
@@ -266,6 +267,18 @@ export function createWorkspaceFileResolver(
 
       if (importPath.startsWith(".")) {
         return resolveRelativeImport(importerRelativePath, importPath);
+      }
+
+      // Zig `@import("math.zig")`, C `#include "util.h"`, PHP `require "lib/db.php"` and
+      // Dart `import "src/a.dart"` name a file relative to the importer.
+      if (
+        language &&
+        UNIQUE_RESOLVER_LANGUAGES.has(language) &&
+        /\.[A-Za-z]+$/.test(importPath) &&
+        !importPath.includes(":") &&
+        !path.isAbsolute(importPath)
+      ) {
+        return resolveRelativeImport(importerRelativePath, `./${importPath}`);
       }
 
       return null;
@@ -1522,6 +1535,28 @@ export async function buildGraphGeneration(
         })
       : null;
 
+  // Zig, PHP, Kotlin, Swift, C and Dart: unique-only resolution over their own symbols
+  // (C also reaches C++-parsed headers) — see unique-resolver.ts.
+  const uniqueResolverFiles = [...parsedFiles.keys()].filter((p) => {
+    const language = parsedFiles.get(p)?.language ?? "";
+    return UNIQUE_RESOLVER_LANGUAGES.has(language) || language === "cpp";
+  });
+  const uniqueResolver = uniqueResolverFiles.some((p) =>
+    UNIQUE_RESOLVER_LANGUAGES.has(parsedFiles.get(p)?.language ?? ""),
+  )
+    ? createUniqueResolver(
+        uniqueResolverFiles.flatMap((file) => {
+          const parsed = parsedFiles.get(file);
+          return (parsed?.definedSymbols ?? []).map((s) => ({
+            filePath: file,
+            language: parsed?.language ?? "",
+            name: s.name,
+            symbolType: s.symbolType,
+          }));
+        }),
+      )
+    : null;
+
   // Ruby call resolution is scope-aware: bare calls bind to a unique method
   // of the caller's own class/module (across reopened-class files) then to a
   // unique top-level method; ::-qualified callees walk the caller's lexical
@@ -1698,7 +1733,8 @@ export async function buildGraphGeneration(
       language === "rust" ||
       language === "csharp" ||
       language === "cpp" ||
-      language === "java";
+      language === "java" ||
+      UNIQUE_RESOLVER_LANGUAGES.has(language);
     const symbols = uncapped ? parsed.definedSymbols : parsed.definedSymbols.slice(0, 30);
     const symNodeStart = allNodeInputs.length;
     for (const sym of symbols) {
@@ -2234,6 +2270,16 @@ export async function buildGraphGeneration(
       // emits only unique workspace targets.
       const target = javaResolver?.resolveCall({
         filePath: call.filePath,
+        callerName: call.callerName,
+        calleeName: call.calleeName,
+      });
+      calleeNodeId = target
+        ? symbolNodeIdsByFileAndName.get(`${target.filePath}\0${target.symbolName}`)
+        : undefined;
+    } else if (UNIQUE_RESOLVER_LANGUAGES.has(parsedFiles.get(call.filePath)?.language ?? "")) {
+      const target = uniqueResolver?.resolveCall({
+        filePath: call.filePath,
+        language: parsedFiles.get(call.filePath)?.language ?? "",
         callerName: call.callerName,
         calleeName: call.calleeName,
       });

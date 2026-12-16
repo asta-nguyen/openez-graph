@@ -1,0 +1,12 @@
+{
+  "calls": [
+    { "from": "src/math.zig#twice", "to": "src/math.zig#addOne" },
+    { "from": "src/main.zig#Point::init", "to": "src/main.zig#helper" },
+    { "from": "src/main.zig#Point::doubled", "to": "src/main.zig#Point::scale" },
+    { "from": "src/main.zig#helper", "to": "src/math.zig#addOne" },
+    { "from": "src/main.zig#main", "to": "src/main.zig#Point::init" },
+    { "from": "src/main.zig#main", "to": "src/main.zig#Point::doubled" },
+    { "from": "src/main.zig#test helper adds one", "to": "src/main.zig#helper" }
+  ],
+  "imports": [{ "from": "src/main.zig", "to": "src/math.zig" }]
+}

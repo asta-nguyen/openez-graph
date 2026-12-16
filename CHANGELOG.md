@@ -11,6 +11,7 @@ Run `openez setup <agent>` again after upgrading so the MCP entry moves to where
 
 ### Added
 
+- Zig (`.zig`): functions, structs, enums, unions and `test` blocks become symbols (`Point::init`), `@import("file.zig")` becomes an imports edge, and calls resolve to a single workspace symbol or not at all: bare calls, `self.method()`, `Type.method()`, and `alias.function()` when the name is unique. The grammar runs as WASM and is embedded in the standalone executable.
 - `openez setup gemini` writes the MCP server to `~/.gemini/settings.json`, the OpenEZ block to `GEMINI.md` and a SessionStart reminder hook to the same settings file.
 - `openez setup antigravity` writes the MCP server to `~/.gemini/config/mcp_config.json`, which the Antigravity CLI (`agy`) reads.
 - `openez setup cursor` writes the MCP server to `~/.cursor/mcp.json`, which the Grok Build CLI (`grok`, formerly Cursor) loads through its Cursor compatibility source.

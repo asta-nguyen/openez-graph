@@ -59,6 +59,7 @@ function resolveWebTreeSitterWasm(): string | null {
  */
 const GRAMMAR_PACKAGES: Record<string, { packageName: string; wasmFile: string }> = {
   csharp: { packageName: "tree-sitter-c-sharp", wasmFile: "tree-sitter-c_sharp.wasm" },
+  zig: { packageName: "@tree-sitter-grammars/tree-sitter-zig", wasmFile: "tree-sitter-zig.wasm" },
 };
 
 function resolveGrammarWasm(language: string): string | null {

@@ -71,6 +71,9 @@ importers:
 
   apps/cli:
     dependencies:
+      '@tree-sitter-grammars/tree-sitter-zig':
+        specifier: 1.1.2
+        version: 1.1.2
       oxc-parser:
         specifier: ^0.143.0
         version: 0.143.0
@@ -386,6 +389,9 @@ importers:
       '@openez-graph/native':
         specifier: workspace:*
         version: link:../native
+      '@tree-sitter-grammars/tree-sitter-zig':
+        specifier: 1.1.2
+        version: 1.1.2
       fast-glob:
         specifier: ^3.3.3
         version: 3.3.3
@@ -2472,6 +2478,14 @@ packages:
   '@tanstack/virtual-file-routes@1.162.0':
     resolution: {integrity: sha512-uhOeFyxLcU41HzvrxsGpiWdcMbScY1EDgbZ5K7DVRMYInbLYWAC0EA/kx9wXAoSM8q82bUG2hRl8+EAjE6XAbA==}
     engines: {node: '>=20.19'}
+
+  '@tree-sitter-grammars/tree-sitter-zig@1.1.2':
+    resolution: {integrity: sha512-J0L31HZ2isy3F5zb2g5QWQOv2r/pbruQNL9ADhuQv2pn5BQOzxt80WcEJaYXBeuJ8GHxVT42slpCna8k1c8LOw==}
+    peerDependencies:
+      tree-sitter: ^0.22.1
+    peerDependenciesMeta:
+      tree-sitter:
+        optional: true
 
   '@ts-morph/common@0.27.0':
     resolution: {integrity: sha512-Wf29UqxWDpc+i61k3oIOzcUfQt79PIT9y/MWfAGlrkjg6lBC1hwDECLXPVJAhWjiGbfBCxZd65F/LIZF3+jeJQ==}
@@ -6684,6 +6698,11 @@ snapshots:
   '@tanstack/store@0.9.3': {}
 
   '@tanstack/virtual-file-routes@1.162.0': {}
+
+  '@tree-sitter-grammars/tree-sitter-zig@1.1.2':
+    dependencies:
+      node-addon-api: 8.9.1
+      node-gyp-build: 4.8.4
 
   '@ts-morph/common@0.27.0':
     dependencies:
