@@ -245,6 +245,7 @@ failure, Python/Go/Rust/Ruby fall back to regex while C++/C#/Java degrade to gen
 Everything works the same, just slower.
 
 Set `OPENEZ_NATIVE=0` to force the fallback path (useful for debugging or comparing output).
+Set `OPENEZ_PARSE_WORKERS=<n>` to choose how many workers parse files in parallel (`0` or `1` disables workers).
 Native and fallback extraction are not guaranteed to produce byte-identical output; the known
 differences are tracked in [issue #39](https://github.com/asta-nguyen/openez-graph/issues/39).
 

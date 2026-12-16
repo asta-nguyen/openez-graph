@@ -14,7 +14,11 @@ function getBuildId() {
 }
 
 export default defineConfig({
-  entry: ["src/cli.ts"],
+  entry: {
+    cli: "src/cli.ts",
+    // Separate entry so the indexer can spawn it as a Worker from dist/.
+    "parse-worker": "../../packages/indexer/src/parse-worker.ts",
+  },
   format: ["cjs"],
   target: "node20",
   platform: "node",

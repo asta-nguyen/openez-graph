@@ -1016,4 +1016,23 @@ describe("indexWorkspace", () => {
     );
     expect(Number(symbolNodes[0]?.c ?? 0)).toBe(0);
   });
+
+  it("makes top-level describe blocks searchable through FTS", async () => {
+    fs.writeFileSync(
+      path.join(workspaceRoot, "elbowArrow.test.tsx"),
+      [
+        'describe("elbow arrow routing", () => {',
+        '  it("routes around obstacles", () => {',
+        "    expect(1).toBe(1);",
+        "  });",
+        "});",
+      ].join("\n"),
+    );
+    const workspace = await createRegistryRepository().ensureWorkspace({ rootPath: workspaceRoot });
+    await indexWorkspace({ workspaceId: workspace.id });
+    await waitForFts(workspace.id);
+
+    const results = await createWorkspaceRepository(workspaceRoot).fullTextSearch("elbow", 10);
+    expect(results.some((result) => result.content.includes("elbow arrow routing"))).toBe(true);
+  });
 });
