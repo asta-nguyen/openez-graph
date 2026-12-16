@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { isStandaloneExecutable } from "@openez-graph/config";
+
 declare const __dirname: string | undefined;
 
 function getThisDir(): string {
@@ -33,6 +35,15 @@ export function getBunRuntime(): string {
 }
 
 export function resolveCliInvocation(): CliInvocation {
+  // Standalone executable: it is the CLI and the runtime, so agents launch it directly.
+  if (isStandaloneExecutable()) {
+    return {
+      command: process.execPath,
+      args: ["serve", "--mcp"],
+      repoRoot: path.dirname(process.execPath),
+    };
+  }
+
   const thisDir = getThisDir();
 
   // Bundled mode: __dirname is dist/

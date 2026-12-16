@@ -9,6 +9,7 @@
     "dev:web": "pnpm --filter @openez-graph/web dev:all",
     "build:web": "pnpm --filter @openez-graph/web build",
     "build:cli": "pnpm --filter @openez-graph/cli build",
+    "build:binary": "bun apps/cli/scripts/build-binary.ts",
     "openez": "pnpm --filter @openez-graph/cli openez",
     "init": "pnpm --filter @openez-graph/cli openez init",
     "index": "pnpm --filter @openez-graph/cli openez index",

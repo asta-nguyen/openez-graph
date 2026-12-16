@@ -1,3 +1,4 @@
+import { getEmbeddedFile } from "@openez-graph/config";
 import { exactTokenCounter } from "@openez-graph/core";
 
 import { hashContent } from "../hash";
@@ -14,10 +15,20 @@ const TS_ONLY_LANGUAGES = new Set(["typescript", "tsx"]);
 let _oxc: any | null | undefined;
 function getOxc(): any | null {
   if (_oxc !== undefined) return _oxc;
+  // Standalone executable: oxc-parser's loader finds its addon through node_modules, which the
+  // binary does not have, so point it at the embedded copy (napi-rs reads this variable).
+  const embedded = getEmbeddedFile("oxc-parser.node");
+  const previous = process.env.NAPI_RS_NATIVE_LIBRARY_PATH;
+  if (embedded) process.env.NAPI_RS_NATIVE_LIBRARY_PATH = embedded;
   try {
     _oxc = require("oxc-parser");
   } catch {
     _oxc = null;
+  } finally {
+    if (embedded) {
+      if (previous === undefined) delete process.env.NAPI_RS_NATIVE_LIBRARY_PATH;
+      else process.env.NAPI_RS_NATIVE_LIBRARY_PATH = previous;
+    }
   }
   return _oxc;
 }

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { getEmbeddedFile } from "@openez-graph/config";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 
 import * as schema from "./schema";
@@ -21,6 +22,9 @@ const nativeCache = new Map<string, ReturnType<typeof createNativeDatabase>>();
 
 // Resolve a bundled file (template.sqlite, registry-template.sqlite) that ships alongside the CLI binary.
 export function resolveBundledFile(filename: string): string | null {
+  // Standalone executable: the template is embedded in the binary.
+  const embedded = getEmbeddedFile(filename);
+  if (embedded) return embedded;
   const candidates = [
     // Bundled CLI: __dirname is dist/ → template sits next to cli.cjs
     path.join(__dirname, filename),

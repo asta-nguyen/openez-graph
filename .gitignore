@@ -40,3 +40,7 @@ video/*
 
 # benchmark
 graphify-out/
+
+# Standalone executable build
+apps/cli/.binary-build/
+apps/cli/bin/

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import module from "node:module";
 import path from "node:path";
 
+import { getEmbeddedFile } from "@openez-graph/config";
 import { Language, Node, Parser, Tree } from "web-tree-sitter";
 
 declare const __non_webpack_require__: typeof require | undefined;
@@ -39,6 +40,8 @@ function resolvePackageFile(packageName: string, subPath: string): string | null
 function resolveWebTreeSitterWasm(): string | null {
   // The runtime wasm is at web-tree-sitter/tree-sitter.wasm (not web-tree-sitter.wasm)
   const candidates = [
+    // Standalone executable: embedded in the binary.
+    getEmbeddedFile("web-tree-sitter.wasm"),
     resolvePackageFile("web-tree-sitter", "tree-sitter.wasm"),
     resolvePackageFile("web-tree-sitter", "web-tree-sitter.wasm"),
   ];
@@ -63,6 +66,8 @@ function resolveGrammarWasm(language: string): string | null {
     packageName: `tree-sitter-${language}`,
     wasmFile: `tree-sitter-${language}.wasm`,
   };
+  const embedded = getEmbeddedFile(wasmFile);
+  if (embedded) return embedded;
   // Individual grammar packages ship the .wasm in their package root.
   const grammarPath = resolvePackageFile(packageName, wasmFile);
   if (grammarPath && fs.existsSync(grammarPath)) return grammarPath;
@@ -91,7 +96,9 @@ async function ensureInit(): Promise<void> {
       const wasmDir = path.dirname(wasmPath);
       const wasmBase = path.basename(wasmPath);
       moduleOptions.locateFile = (file: string) =>
-        file === wasmBase || file === "tree-sitter.wasm" ? wasmPath : path.join(wasmDir, file);
+        file === wasmBase || file === "tree-sitter.wasm" || file === "web-tree-sitter.wasm"
+          ? wasmPath
+          : path.join(wasmDir, file);
     }
     await Parser.init(moduleOptions);
   })();
