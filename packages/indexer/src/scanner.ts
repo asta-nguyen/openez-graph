@@ -285,7 +285,9 @@ export async function scanWorkspaceFiles(input: {
       const stat = await fsAsync.stat(absolutePath);
       return {
         absolutePath,
-        relativePath: path.relative(rootPath, absolutePath),
+        // Stored paths always use "/", as the native scanner returns them, so Windows
+        // indexes match ignore patterns and paths written on other systems.
+        relativePath: path.relative(rootPath, absolutePath).split(path.sep).join("/"),
         sizeBytes: stat.size,
         mtimeMs: Math.trunc(stat.mtimeMs),
       } satisfies FileToIndex;

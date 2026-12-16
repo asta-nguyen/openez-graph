@@ -33,6 +33,7 @@ Run `openez setup <agent>` again after upgrading so the MCP entry moves to where
 
 ### Fixed
 
+- On Windows, a scan with an explicit include list returned file paths with `\` (`src\keep.ts`) while the native scanner returned `src/keep.ts`. Stored paths now always use `/`.
 - `openez setup claude` writes the MCP server to `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`), the user-scope file Claude Code reads, instead of `~/.claude/settings.json`, which Claude Code ignores for MCP servers. The stale entry in `~/.claude/settings.json` is removed.
 - `openez setup devin` writes the MCP server to `~/.config/devin/mcp_config.json` (`%APPDATA%\devin` on Windows) and removes the old entry from `config.json`; the SessionStart hook stays in `config.json`.
 - `openez setup opencode` keeps an existing OpenCode 2 `mcp.servers` layout, edits `opencode.jsonc` when that is the only global config, and never adds a second file.
