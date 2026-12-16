@@ -111,16 +111,22 @@ bun benchmarks/scripts/ts-callers.ts excalidraw benchmarks/callers/excalidraw-sy
 python -I benchmarks/scripts/py-callers.py fastapi benchmarks/callers/fastapi-symbols.json > /tmp/fa.json
 bun benchmarks/scripts/score-callers.ts excalidraw /tmp/ex.json openez
 bun benchmarks/scripts/score-callers.ts excalidraw /tmp/ex.json codegraph
+bun benchmarks/scripts/score-callers.ts excalidraw /tmp/ex.json graphify
 
 # Finding files
 bun benchmarks/scripts/run-retrieval.ts excalidraw benchmarks/questions/excalidraw openez
 bun benchmarks/scripts/run-retrieval.ts excalidraw benchmarks/questions/excalidraw codegraph-explore
+bun benchmarks/scripts/run-retrieval.ts excalidraw benchmarks/questions/excalidraw graphify
 
 # Speed and size
 benchmarks/scripts/run-perf.sh excalidraw packages/element/src/mutateElement.ts
 ```
 
 The committed `callers/*-truth.json` files are the truth used for the tables above.
+
+The `graphify` tool (pip package `graphifyy`) needs a graph built first with
+`graphify extract . --code-only` in each repo, which uses no LLM. It is optional and not part of
+the tables above.
 
 ## Before each release
 

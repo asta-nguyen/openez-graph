@@ -1,13 +1,17 @@
 // Suite A, retrieval: runs every question file in a repo's question folder through
 // one tool and scores the ranked file list against expectedPaths.
-//   bun benchmarks/scripts/run-retrieval.ts <repoRoot> <questionsDir> openez|codegraph|codegraph-explore [codegraphBin]
+//   bun benchmarks/scripts/run-retrieval.ts <repoRoot> <questionsDir> openez|codegraph|codegraph-explore|graphify [toolBin]
 // openez: code_query (default maxTokens 4000); ranked files are result.sources.
 // codegraph: `codegraph context <question> -f json`; ranked files are the order
 // in which files first appear in entryPoints, codeBlocks, nodes, relatedFiles.
 // codegraph-explore: `codegraph explore <question>` (the codegraph_explore MCP
 // tool); ranked files are the order in which file paths first appear in it.
+// graphify: `graphify query <question>` (default 2,000-token budget, as its MCP
+// query tool) after `graphify extract . --code-only`; ranked files are the order
+// in which NODE lines' src= files first appear.
 // Tokens are counted on the text an agent would read: answerContext for
-// openez, the markdown output of `codegraph context` or `codegraph explore`.
+// openez, the markdown output of `codegraph context` or `codegraph explore`, the
+// text of `graphify query`.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -16,10 +20,10 @@ const [repoRoot, questionsDir, tool, codegraphBin = "codegraph"] = process.argv.
 if (
   !repoRoot ||
   !questionsDir ||
-  !["openez", "codegraph", "codegraph-explore"].includes(tool ?? "")
+  !["openez", "codegraph", "codegraph-explore", "graphify"].includes(tool ?? "")
 ) {
   console.error(
-    "usage: run-retrieval.ts <repoRoot> <questionsDir> openez|codegraph|codegraph-explore [codegraphBin]",
+    "usage: run-retrieval.ts <repoRoot> <questionsDir> openez|codegraph|codegraph-explore|graphify [toolBin]",
   );
   process.exit(2);
 }
@@ -86,8 +90,32 @@ function codegraphAnswer(explore: boolean): (query: string) => Promise<Answer> {
   };
 }
 
+function graphifyAnswer(): (query: string) => Promise<Answer> {
+  const bin = codegraphBin === "codegraph" ? "graphify" : codegraphBin;
+  return async (query) => {
+    let text = "";
+    try {
+      text = execFileSync(bin, ["query", query, "--graph", "graphify-out/graph.json"], {
+        cwd: root,
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+    } catch (error: any) {
+      // Exit 3 (ambiguous) and 4 (no match) still print an answer.
+      text = String(error.stdout ?? "");
+    }
+    const files = [...text.matchAll(/^NODE .+? \[src=([^ \]]+)/gm)].map((match) => match[1]!);
+    return { paths: [...new Set(files)], tokens: countTokens(text) };
+  };
+}
+
 const answer =
-  tool === "openez" ? await openezAnswer() : codegraphAnswer(tool === "codegraph-explore");
+  tool === "openez"
+    ? await openezAnswer()
+    : tool === "graphify"
+      ? graphifyAnswer()
+      : codegraphAnswer(tool === "codegraph-explore");
 const percentile = (values: number[], p: number) => {
   const sorted = [...values].sort((a, b) => a - b);
   return sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))]! : 0;

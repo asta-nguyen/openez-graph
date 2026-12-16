@@ -1,9 +1,9 @@
 // Scores a tool's caller lists against a ground-truth file from ts-callers.ts or
 // py-callers.py. Usage:
-//   bun benchmarks/scripts/score-callers.ts <repoRoot> <truth.json> openez|codegraph [codegraphBin]
+//   bun benchmarks/scripts/score-callers.ts <repoRoot> <truth.json> openez|codegraph|graphify [toolBin]
 // A true call site counts as found when the tool reports a caller in the same
 // file whose range contains the call (an openez function caller), or lists the
-// call's exact line (openez top-level code, CodeGraph). A reported caller is
+// call's exact line (openez top-level code, CodeGraph, Graphify). A reported caller is
 // correct when it holds at least one true call site. Line precision is the
 // share of exactly reported lines that are true call sites.
 import { execFileSync } from "node:child_process";
@@ -68,7 +68,41 @@ function codegraphCallers(): (key: string) => Promise<Reported[]> {
   };
 }
 
-const lookup = tool === "openez" ? await openezCallers() : codegraphCallers();
+// Graphify (`graphifyy`, after `graphify extract . --code-only`) prints one call site per line:
+// `path:line  caller()`. Sites in the same caller become one reported caller.
+function graphifyCallers(): (key: string) => Promise<Reported[]> {
+  return async (key) => {
+    const [file, qualified] = key.split("#");
+    const name = qualified!.split(".").at(-1)!;
+    let out = "";
+    try {
+      out = execFileSync(
+        codegraphBin === "codegraph" ? "graphify" : codegraphBin,
+        ["callers", `${file}:${name}`, "--graph", "graphify-out/graph.json"],
+        { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+      );
+    } catch (error: any) {
+      // Exit 3 (ambiguous) and 4 (no match) still print what was found.
+      out = String(error.stdout ?? "");
+    }
+    const byCaller = new Map<string, Reported>();
+    for (const match of out.matchAll(/^(\S+?):(\d+)\s+(.+)$/gm)) {
+      const [, sitePath, line, caller] = match;
+      const id = `${sitePath}\0${caller}`;
+      const entry = byCaller.get(id) ?? { path: sitePath!, start: 0, end: 0, lines: [] };
+      entry.lines!.push(Number(line));
+      byCaller.set(id, entry);
+    }
+    return [...byCaller.values()];
+  };
+}
+
+const lookup =
+  tool === "openez"
+    ? await openezCallers()
+    : tool === "graphify"
+      ? graphifyCallers()
+      : codegraphCallers();
 const contains = (reported: Reported, call: { path: string; line: number }) =>
   reported.path === call.path &&
   (reported.lines?.length
