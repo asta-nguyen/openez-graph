@@ -9,6 +9,7 @@ repeat it. Date: December 2026. OpenEZ: this repository's `beta` branch, no embe
 | excalidraw | TypeScript | `0d01218` |
 | fastapi    | Python     | `fa94265` |
 | zed        | Rust       | `329ef48` |
+| prometheus | Go         | `1492150` |
 
 There are two suites:
 
@@ -80,6 +81,38 @@ whole graph were read by hand: all pointed at the right method. The fallback onl
 multi-word names that are not std-style (`as_*`, `unwrap_*`, …), in a crate the caller depends on
 by path, never for a receiver whose declared type is another type, and never for a method the
 workspace also calls on a dependency's type.
+
+### Who calls a function: Go (prometheus)
+
+[prometheus](https://github.com/prometheus/prometheus) at `1492150`: 786 `.go` files, about
+430,000 lines. The truth is built the same way as for zed (`syntax-callers.ts go`): 15 functions
+and methods whose name is defined once in the repository, and every call whose last selector is
+that name.
+
+| Symbols, call sites | Tool               | Recall | Caller precision | Line precision |
+| ------------------- | ------------------ | -----: | ---------------: | -------------: |
+| 15, 398             | OpenEZ before this |  0.857 |            1.000 |              – |
+|                     | OpenEZ             |  0.985 |            1.000 |              – |
+|                     | CodeGraph          |  1.000 |            1.000 |          1.000 |
+|                     | Graphify           |  0.734 |            1.000 |          1.000 |
+
+| Tool      | Full index | One-file update | Index size |
+| --------- | ---------: | --------------: | ---------: |
+| OpenEZ    |      6.8 s |           0.4 s |     127 MB |
+| CodeGraph |       13 s |           4.8 s |     117 MB |
+| Graphify  |       20 s |            16 s |      98 MB |
+
+OpenEZ used to skip every method call on a value (`engine.SetQueryLimits()`, `h.putSeriesBuffer()`
+with `h *Head`), and receiver calls to a method in another file of the same package. It now
+works out the value's type from parameters, `var` declarations, composite literals, `new(T)`,
+type assertions, a workspace function's first result, and struct fields (embedded ones included),
+and only falls back to a method name declared once in the workspace when the source shows no
+type. The fallback never fires for a value whose type comes from outside the workspace
+(`sb *strings.Builder`, `x := pmetric.NewGauge()`), for a method name the workspace also calls on
+such a value, for a package outside the workspace (`binary.PutUvarint`), or from non-test code into
+a `_test.go` file. The 6 calls OpenEZ still misses sit in function literals inside a package-level
+`var` initializer, which OpenEZ does not attribute to any caller. Full index went from 5.2 s to
+6.8 s with the type work.
 
 ### Finding the right file
 
@@ -159,7 +192,8 @@ bun benchmarks/scripts/run-retrieval.ts excalidraw benchmarks/questions/excalidr
 benchmarks/scripts/run-perf.sh excalidraw packages/element/src/mutateElement.ts
 ```
 
-For zed, clone `https://github.com/zed-industries/zed.git` at `329ef48`, then:
+For zed, clone `https://github.com/zed-industries/zed.git` at `329ef48` (prometheus:
+`https://github.com/prometheus/prometheus.git` at `1492150`, with `go` in place of `rust`), then:
 
 ```sh
 bun benchmarks/scripts/syntax-callers.ts rust zed benchmarks/callers/zed-symbols.json /tmp/zed.json 15

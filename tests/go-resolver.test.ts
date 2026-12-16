@@ -342,3 +342,110 @@ describe("blankGoTrivia", () => {
     expect(out).not.toContain(" x");
   });
 });
+
+describe("go-resolver static types for method calls", () => {
+  const files = {
+    "go.mod": "module example.com/m\n",
+    "store/store.go": [
+      "package store",
+      "",
+      'import "bytes"',
+      "",
+      "type Engine struct {",
+      "\tbuf  *bytes.Buffer",
+      "\tnext *Engine",
+      "\tBase",
+      "}",
+      "",
+      "type Base struct{ id int }",
+      "",
+      "type Querier interface{ Run() }",
+      "",
+      "func NewEngine() *Engine { return &Engine{} }",
+      "",
+      "func Open() (*Engine, error) { return nil, nil }",
+      "",
+    ].join("\n"),
+    "app/app.go": [
+      "package app",
+      "",
+      "import (",
+      '\t"strings"',
+      '\t"example.com/m/store"',
+      ")",
+      "",
+      "func Run(q store.Querier, sb *strings.Builder, v any) {",
+      "\te := store.NewEngine()",
+      "\tlit := &store.Engine{}",
+      "\topened, err := store.Open()",
+      "\tvar typed store.Base",
+      "\tcast := v.(*store.Engine)",
+      "\talias := e",
+      '\tr := strings.NewReader("x")',
+      "\tif err != nil {",
+      "\t\tshadow := 1",
+      "\t\t_ = shadow",
+      "\t}",
+      "\t_, _, _, _, _, _ = lit, opened, typed, cast, alias, r",
+      "}",
+      "",
+      "func Twice() {",
+      "\tx := store.NewEngine()",
+      "\tif true {",
+      '\t\tx := strings.NewReader("")',
+      "\t\t_ = x",
+      "\t}",
+      "}",
+      "",
+    ].join("\n"),
+  };
+
+  test("types come from parameters, constructors, literals, assertions and fields", () => {
+    const resolver = resolverFor(makeWorkspace(files));
+    const type = (expr: string, caller = "Run") =>
+      resolver.typeOfExpression("app/app.go", caller, expr);
+    const engine = { kind: "type", dir: "store", name: "Engine" };
+    expect(type("q")).toEqual({ kind: "type", dir: "store", name: "Querier" });
+    expect(type("e")).toEqual(engine);
+    expect(type("lit")).toEqual(engine);
+    expect(type("opened")).toEqual(engine);
+    expect(type("typed")).toEqual({ kind: "type", dir: "store", name: "Base" });
+    expect(type("cast")).toEqual(engine);
+    expect(type("alias")).toEqual(engine);
+    expect(type("e.next")).toEqual(engine);
+    expect(type("e.next.buf")).toEqual({ kind: "external" });
+    expect(type("sb")).toEqual({ kind: "external" });
+    expect(type("r")).toEqual({ kind: "external" });
+    expect(type("strings")).toBeNull();
+    expect(type("missing")).toBeNull();
+    expect(type("x", "Twice")).toEqual({ kind: "conflict" });
+    expect(resolver.isInterface({ dir: "store", name: "Querier" })).toBe(true);
+    expect(resolver.embeddedTypes({ dir: "store", name: "Engine" })).toEqual([
+      { dir: "store", name: "Base" },
+    ]);
+  });
+
+  test("methods called on outside types are collected", () => {
+    const resolver = resolverFor(
+      makeWorkspace({
+        ...files,
+        "app/use.go": [
+          "package app",
+          "",
+          'import "strings"',
+          "",
+          "func Use(sb *strings.Builder) {",
+          '\tsb.WriteString("x")',
+          '\tr := strings.NewReader("")',
+          "\tr.ReadRune()",
+          "}",
+          "",
+        ].join("\n"),
+      }),
+    );
+    const names = resolver.externalMethodNames();
+    expect(names.has("WriteString")).toBe(true);
+    expect(names.has("ReadRune")).toBe(true);
+    expect(names.has("NewReader")).toBe(false);
+  });
+});

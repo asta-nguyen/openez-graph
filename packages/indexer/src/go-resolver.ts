@@ -31,6 +31,9 @@ export interface GoFileContext {
   localNamesByCaller: Map<string, Set<string>>;
   /** Workspace-relative directory of the package this file belongs to. */
   packageDir: string;
+  /** Names bound by imports from outside the workspace (best guess: the
+   *  alias, or the last path element without a `/vN` suffix). */
+  externalImports: Set<string>;
 }
 
 interface GoModule {
@@ -53,7 +56,54 @@ export interface GoResolver {
    *  eligibility); when true, `_test.go` files declaring the same package
    *  name join the caller's own package. */
   packageFiles(dir: string, packageName: string, includeTests: boolean): string[];
+  /** Static type of `expr` as seen inside `callerName` of `relPath`. */
+  typeOfExpression(relPath: string, callerName: string, expr: string): GoTypeHint;
+  /** Embedded field types of a workspace struct, for promoted methods. */
+  embeddedTypes(type: GoTypeRef): GoTypeRef[];
+  /** True when `type` is declared as an interface in its package. */
+  isInterface(type: GoTypeRef): boolean;
+  /** Method names called on values whose declared type comes from outside
+   *  the workspace (`b *bytes.Buffer`, `r *http.Request`). */
+  externalMethodNames(): Set<string>;
 }
+
+/** A named type declared in a workspace package directory. */
+export interface GoTypeRef {
+  dir: string;
+  name: string;
+}
+
+/** Result of a type lookup: a workspace type, a type from outside the
+ *  workspace (stdlib, modules, builtins), conflicting bindings, or unknown. */
+export type GoTypeHint =
+  | ({ kind: "type" } & GoTypeRef)
+  | { kind: "external" }
+  | { kind: "conflict" }
+  | null;
+
+const GO_BUILTIN_TYPES = new Set([
+  "bool",
+  "byte",
+  "complex64",
+  "complex128",
+  "error",
+  "float32",
+  "float64",
+  "int",
+  "int8",
+  "int16",
+  "int32",
+  "int64",
+  "rune",
+  "string",
+  "uint",
+  "uint8",
+  "uint16",
+  "uint32",
+  "uint64",
+  "uintptr",
+  "any",
+]);
 
 /** Blank comments (and optionally string contents), preserving byte offsets
  *  and newlines so positions stay meaningful. Import parsing blanks comments
@@ -298,6 +348,111 @@ interface GoFuncSig {
   localNames: string[];
   bodyStart: number;
   bodyEnd: number;
+  /** Declared or assigned bindings: `type` is a type expression, `value` an
+   *  expression whose type is inferred on demand (`first` takes the first
+   *  result of a multi-value right-hand side). */
+  bindings: GoBinding[];
+  /** First result type of the signature, as written, or null. */
+  resultType: string | null;
+}
+
+interface GoBinding {
+  name: string;
+  kind: "type" | "value" | "first";
+  text: string;
+}
+
+/** Split `text` on `sep` at bracket depth 0. */
+function splitTopLevel(text: string, sep: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let cur = "";
+  for (const ch of text) {
+    if (ch === "(" || ch === "[" || ch === "{") depth++;
+    if (ch === ")" || ch === "]" || ch === "}") depth--;
+    if (ch === sep && depth === 0) {
+      parts.push(cur);
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  parts.push(cur);
+  return parts;
+}
+
+/** `(a, b int, c *T)` → [[a,int],[b,int],[c,*T]]. Unnamed lists give []. */
+function bindingsInParamList(text: string): Array<[string, string]> {
+  const inner = text.replace(/^\(/, "").replace(/\)$/, "");
+  const segments = splitTopLevel(inner, ",").map((part) => part.trim());
+  const out: Array<[string, string]> = [];
+  let pending: string[] = [];
+  for (const segment of segments) {
+    if (!segment) continue;
+    const m = /^([A-Za-z_]\w*)\s+(\S[\s\S]*)$/.exec(segment);
+    if (m) {
+      for (const name of [...pending, m[1]]) out.push([name, m[2].trim()]);
+      pending = [];
+    } else if (/^[A-Za-z_]\w*$/.test(segment)) {
+      pending.push(segment);
+    } else {
+      pending = [];
+    }
+  }
+  return out;
+}
+
+/** Bindings introduced inside a function body: `x := expr`, `x, y := a, b`,
+ *  `var x T`, `var x = expr`, and grouped `var (...)` lines. */
+function bindingsInBody(body: string): GoBinding[] {
+  const out: GoBinding[] = [];
+  const addPairs = (names: string[], values: string[]) => {
+    const cleanNames = names.map((n) => n.trim());
+    if (values.length === cleanNames.length) {
+      cleanNames.forEach((name, i) => {
+        if (name !== "_") out.push({ name, kind: "value", text: values[i].trim() });
+      });
+    } else if (values.length === 1 && cleanNames[0] && cleanNames[0] !== "_") {
+      out.push({ name: cleanNames[0], kind: "first", text: values[0].trim() });
+    }
+  };
+  const shortDecl =
+    /(?:^|[;{}\n])[ \t]*(?:if[ \t]+|switch[ \t]+|else[ \t]+if[ \t]+)?([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)*)[ \t]*:=[ \t]*([^\n]*)/g;
+  let m: RegExpExecArray | null;
+  while ((m = shortDecl.exec(body)) !== null) {
+    if (/^range\b/.test(m[2])) continue;
+    const rhs = splitTopLevel(m[2], ";")[0] ?? "";
+    addPairs(m[1].split(","), splitTopLevel(rhs, ","));
+  }
+  const varDecl =
+    /(?:^|[;{}\n])[ \t]*var[ \t]+([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)*)[ \t]*([^\n;]*)/g;
+  while ((m = varDecl.exec(body)) !== null) {
+    pushVarSpec(m[1], m[2], out, addPairs);
+  }
+  const groupedVar = /(?:^|[;{}\n])[ \t]*var[ \t]*\(([^)]*)\)/g;
+  while ((m = groupedVar.exec(body)) !== null) {
+    for (const line of m[1].split("\n")) {
+      const spec = /^[ \t]*([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)*)[ \t]*(.*)$/.exec(line);
+      if (spec) pushVarSpec(spec[1], spec[2], out, addPairs);
+    }
+  }
+  return out;
+}
+
+function pushVarSpec(
+  namesText: string,
+  rest: string,
+  out: GoBinding[],
+  addPairs: (names: string[], values: string[]) => void,
+): void {
+  const names = namesText.split(",").map((n) => n.trim());
+  const eq = rest.indexOf("=");
+  const typeText = (eq >= 0 ? rest.slice(0, eq) : rest).trim();
+  if (typeText) {
+    for (const name of names) if (name !== "_") out.push({ name, kind: "type", text: typeText });
+  } else if (eq >= 0) {
+    addPairs(names, splitTopLevel(rest.slice(eq + 1), ","));
+  }
 }
 
 function receiverTypeOf(recvText: string): string | null {
@@ -366,10 +521,28 @@ function scanFuncLocals(blanked: string): GoFuncSig[] {
     const range = bodyRange(blanked, j);
     if (!range) continue;
     const locals = new Set<string>();
+    const bindings: GoBinding[] = [];
     if (receiver) {
       // receiver text `(v *T)` — first word is the var name
       const recvName = /^[ \t]*([A-Za-z_]\w*)/.exec(receiver.replace(/^\(+|\)+$/g, ""));
       if (recvName) locals.add(recvName[1]);
+    }
+    for (const [name, type] of [
+      ...(receiver ? bindingsInParamList(receiver) : []),
+      ...bindingsInParamList(blanked.slice(paramsStart, paramsEnd)),
+      ...(resultsText ? bindingsInParamList(resultsText) : []),
+    ]) {
+      bindings.push({ name, kind: "type", text: type });
+    }
+    bindings.push(...bindingsInBody(blanked.slice(range.start + 1, range.end)));
+    let resultType: string | null = null;
+    if (resultsText) {
+      const first = splitTopLevel(resultsText.replace(/^\(/, "").replace(/\)$/, ""), ",")[0];
+      const words = (first ?? "").trim().split(/\s+/);
+      resultType = words.length >= 2 ? words.slice(1).join(" ") : (words[0] ?? null) || null;
+    } else {
+      const tm = /^[ \t]*([A-Za-z_*[\]\w.]+)[ \t]*\{/.exec(blanked.slice(paramsEnd, j + 1));
+      resultType = tm ? tm[1] : null;
     }
     for (const n of namesInParamList(blanked.slice(paramsStart, paramsEnd))) locals.add(n);
     if (resultsText) for (const n of namesInParamList(resultsText)) locals.add(n);
@@ -380,6 +553,8 @@ function scanFuncLocals(blanked: string): GoFuncSig[] {
       localNames: [...locals],
       bodyStart: range.start,
       bodyEnd: range.end,
+      bindings,
+      resultType,
     });
   }
 
@@ -401,6 +576,9 @@ function scanFuncLocals(blanked: string): GoFuncSig[] {
     if (depth !== 0) continue;
     for (const name of namesInParamList(blanked.slice(paramsStart, paramsEnd))) {
       owner.localNames.push(name);
+    }
+    for (const [name, type] of bindingsInParamList(blanked.slice(paramsStart, paramsEnd))) {
+      owner.bindings.push({ name, kind: "type", text: type });
     }
   }
   return sigs;
@@ -578,11 +756,16 @@ export function createGoResolver(options: {
     const imports = new Map<string, { dir: string; packageName: string }>();
     const ambiguousNames = new Set<string>();
     const bound = new Map<string, number>();
+    const externalImports = new Set<string>();
     for (const spec of extractImportSpecs(commentBlanked)) {
       const alias = spec.alias;
       if (alias === "_" || alias === ".") continue; // blank/dot bind nothing
       const target = packageForImport(rel, spec.path);
-      if (!target) continue; // external/unmatched imports bind no name
+      if (!target) {
+        // external/unmatched imports bind no name for package calls
+        externalImports.add(alias ?? externalPackageName(spec.path));
+        continue;
+      }
       const name = alias ?? target.packageName;
       bound.set(name, (bound.get(name) ?? 0) + 1);
       imports.set(name, target);
@@ -606,12 +789,333 @@ export function createGoResolver(options: {
       ambiguousNames,
       localNamesByCaller,
       packageDir: dir === "." ? "" : dir,
+      externalImports,
     };
     contextCache.set(rel, ctx);
     return ctx;
   }
 
-  return { contextForFile, packageForImport, packageFiles };
+  // ── Static types for method calls ──
+  // Bindings come from parameter, result, receiver, `var` and `:=` text; the
+  // type of a value is inferred from composite literals, `new(T)`, type
+  // assertions, conversions-free calls of workspace functions (their first
+  // result type), struct fields, and other bindings. Anything else is
+  // unknown, which the caller treats as "no hint".
+
+  const sigCache = new Map<string, GoFuncSig[]>();
+  const sigsOf = (rel: string): GoFuncSig[] => {
+    let sigs = sigCache.get(rel);
+    if (!sigs) {
+      sigs = scanFuncLocals(triviaBlankedOf(rel) ?? "");
+      sigCache.set(rel, sigs);
+    }
+    return sigs;
+  };
+  const callerKey = (sig: GoFuncSig) =>
+    sig.receiverType ? `${sig.receiverType}::${sig.name}` : sig.name;
+
+  interface GoPackageTypes {
+    /** Struct name → field name → {type text, declaring file}. */
+    fields: Map<string, Map<string, { type: string; file: string }>>;
+    /** Struct name → embedded field types, with the declaring file. */
+    embedded: Map<string, Array<{ type: string; file: string }>>;
+    interfaces: Set<string>;
+    declared: Set<string>;
+    /** Package-level function name → first result type and declaring file. */
+    results: Map<string, { type: string; file: string } | null>;
+  }
+  const packageTypesCache = new Map<string, GoPackageTypes>();
+  function packageTypes(dir: string): GoPackageTypes {
+    const cached = packageTypesCache.get(dir);
+    if (cached) return cached;
+    const info: GoPackageTypes = {
+      fields: new Map(),
+      embedded: new Map(),
+      interfaces: new Set(),
+      declared: new Set(),
+      results: new Map(),
+    };
+    const entry = dirIndex.get(dir);
+    const files = entry
+      ? [...entry.filesByPackage.values()].flatMap((b) => [...b.regular, ...b.tests])
+      : [];
+    for (const file of files) {
+      const text = triviaBlankedOf(file) ?? "";
+      // `type T struct {`, and `T struct {` inside a `type (...)` group.
+      const typeRe =
+        /^[ \t]*(?:type[ \t]+)?([A-Za-z_]\w*)(?:\[[^\]\n]*\])?[ \t]+(struct|interface)[ \t]*\{/gm;
+      let m: RegExpExecArray | null;
+      while ((m = typeRe.exec(text)) !== null) {
+        const name = m[1];
+        info.declared.add(name);
+        if (m[2] === "interface") {
+          info.interfaces.add(name);
+          continue;
+        }
+        const brace = m.index + m[0].length - 1;
+        const range = bodyRange(text, brace);
+        if (!range) continue;
+        const fields = new Map<string, { type: string; file: string }>();
+        const embedded: Array<{ type: string; file: string }> = [];
+        for (const rawLine of text.slice(range.start + 1, range.end).split(/[\n;]/)) {
+          const line = rawLine.trim();
+          if (!line) continue;
+          const named = /^([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s+([^\s].*?)\s*$/.exec(line);
+          if (named && !/^[\w.*]+$/.test(line)) {
+            const type = named[2].replace(/\s+$/, "");
+            for (const field of named[1].split(",")) fields.set(field.trim(), { type, file });
+          } else if (/^\*?[A-Za-z_][\w.]*$/.test(line)) {
+            embedded.push({ type: line, file });
+            const short = line.replace(/^\*/, "").split(".").pop()!;
+            fields.set(short, { type: line, file });
+          }
+        }
+        info.fields.set(name, fields);
+        info.embedded.set(name, embedded);
+      }
+      const otherType = /^[ \t]*type[ \t]+([A-Za-z_]\w*)\b/gm;
+      while ((m = otherType.exec(text)) !== null) info.declared.add(m[1]);
+      for (const sig of sigsOf(file)) {
+        if (sig.receiverType) continue;
+        const value = sig.resultType ? { type: sig.resultType, file } : null;
+        info.results.set(sig.name, info.results.has(sig.name) ? null : value);
+      }
+    }
+    packageTypesCache.set(dir, info);
+    return info;
+  }
+
+  const fileDir = (rel: string) => {
+    const dir = norm(path.dirname(rel));
+    return dir === "." ? "" : dir;
+  };
+
+  /** Resolve a written type (`*T`, `pkg.T`, `T[K]`) as seen from `rel`. */
+  function resolveTypeText(rel: string, typeText: string): GoTypeHint {
+    const text = typeText
+      .trim()
+      .replace(/^(?:\*|&)+/, "")
+      .replace(/\[[^\]]*\]$/, "")
+      .trim();
+    const qualified = /^([A-Za-z_]\w*)\.([A-Za-z_]\w*)$/.exec(text);
+    if (qualified) {
+      const ctx = contextForFile(rel);
+      if (ctx?.ambiguousNames.has(qualified[1])) return null;
+      const target = ctx?.imports.get(qualified[1]);
+      if (!target) return { kind: "external" };
+      return { kind: "type", dir: target.dir, name: qualified[2] };
+    }
+    if (!/^[A-Za-z_]\w*$/.test(text)) return null;
+    if (GO_BUILTIN_TYPES.has(text)) return { kind: "external" };
+    const dir = fileDir(rel);
+    if (!packageTypes(dir).declared.has(text)) return null;
+    return { kind: "type", dir, name: text };
+  }
+
+  function bindingsFor(rel: string, caller: string, name: string): GoBinding[] {
+    return sigsOf(rel)
+      .filter((sig) => callerKey(sig) === caller)
+      .flatMap((sig) => sig.bindings.filter((b) => b.name === name));
+  }
+
+  function typeOfBinding(rel: string, caller: string, name: string, depth: number): GoTypeHint {
+    const bindings = bindingsFor(rel, caller, name);
+    if (bindings.length === 0) return null;
+    let result: GoTypeHint = null;
+    let sawUnknown = false;
+    for (const binding of bindings) {
+      const hint =
+        binding.kind === "type"
+          ? resolveTypeText(rel, binding.text)
+          : inferExpression(rel, caller, binding.text, depth + 1, binding.kind === "first");
+      if (!hint) {
+        sawUnknown = true;
+        continue;
+      }
+      if (hint.kind === "conflict") return hint;
+      if (!result) result = hint;
+      else if (!sameHint(result, hint)) return { kind: "conflict" };
+    }
+    // One known binding beside unknown ones could be a different type.
+    if (result && sawUnknown && result.kind === "type") return { kind: "conflict" };
+    return result;
+  }
+
+  function sameHint(a: NonNullable<GoTypeHint>, b: NonNullable<GoTypeHint>): boolean {
+    if (a.kind !== b.kind) return false;
+    if (a.kind === "type" && b.kind === "type") return a.dir === b.dir && a.name === b.name;
+    return true;
+  }
+
+  function fieldType(type: GoTypeRef, field: string, depth: number): GoTypeHint {
+    if (depth > 3) return null;
+    const info = packageTypes(type.dir);
+    const own = info.fields.get(type.name)?.get(field);
+    if (own) return resolveTypeText(own.file, own.type);
+    for (const embedded of info.embedded.get(type.name) ?? []) {
+      const inner = resolveTypeText(embedded.file, embedded.type);
+      if (inner?.kind === "type") {
+        const found = fieldType(inner, field, depth + 1);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+
+  function functionResult(dir: string, name: string): GoTypeHint {
+    const result = packageTypes(dir).results.get(name);
+    return result ? resolveTypeText(result.file, result.type) : null;
+  }
+
+  function inferExpression(
+    rel: string,
+    caller: string,
+    rawExpr: string,
+    depth: number,
+    firstOfMany = false,
+  ): GoTypeHint {
+    if (depth > 4) return null;
+    const expr = rawExpr.trim();
+    if (!expr) return null;
+    let m = /^&?((?:[A-Za-z_]\w*\.)?[A-Za-z_]\w*)(?:\[[^\]]*\])?\s*\{/.exec(expr);
+    if (m) return resolveTypeText(rel, m[1]);
+    m = /^new\(\s*([\w.*]+(?:\[[^\]]*\])?)\s*\)$/.exec(expr);
+    if (m) return resolveTypeText(rel, m[1]);
+    m = /\.\(\s*(\*?[A-Za-z_][\w.]*)\s*\)$/.exec(expr);
+    if (m) return resolveTypeText(rel, m[1]);
+    if (firstOfMany && !/\)$/.test(expr)) return null;
+    m = /^([A-Za-z_]\w*)\.([A-Za-z_]\w*)(?:\[[^\]]*\])?\(/.exec(expr);
+    if (m && closesAtEnd(expr, m[0].length - 1)) {
+      const ctx = contextForFile(rel);
+      const shadowed = ctx?.localNamesByCaller.get(caller)?.has(m[1]);
+      if (!shadowed && ctx?.imports.has(m[1]) && !ctx.ambiguousNames.has(m[1])) {
+        return functionResult(ctx.imports.get(m[1])!.dir, m[2]);
+      }
+      if (!shadowed && ctx?.externalImports.has(m[1])) return { kind: "external" };
+      return null;
+    }
+    m = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?\(/.exec(expr);
+    if (m && closesAtEnd(expr, m[0].length - 1)) {
+      if (GO_BUILTIN_TYPES.has(m[1])) return { kind: "external" };
+      return functionResult(fileDir(rel), m[1]);
+    }
+    if (firstOfMany) return null;
+    if (/^[A-Za-z_]\w*$/.test(expr)) return typeOfBinding(rel, caller, expr, depth);
+    m = /^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\.([A-Za-z_]\w*)$/.exec(expr);
+    if (m) {
+      const base = inferExpression(rel, caller, m[1], depth + 1);
+      if (base?.kind === "type") return fieldType(base, m[2], 0);
+      return base?.kind === "external" ? base : null;
+    }
+    return null;
+  }
+
+  /** True when the `(` at `open` closes at the end of `expr`. */
+  function closesAtEnd(expr: string, open: number): boolean {
+    let depth = 0;
+    for (let i = open; i < expr.length; i++) {
+      if (expr[i] === "(") depth++;
+      else if (expr[i] === ")" && --depth === 0) return i === expr.length - 1;
+    }
+    return false;
+  }
+
+  function typeOfExpression(relPath: string, callerName: string, expr: string): GoTypeHint {
+    const rel = norm(relPath);
+    const root = /^([A-Za-z_]\w*)/.exec(expr.trim())?.[1];
+    // A package qualifier is not a value.
+    if (root && !expr.includes("(")) {
+      const ctx = contextForFile(rel);
+      const isPackage = ctx?.imports.has(root) || ctx?.externalImports.has(root);
+      if (isPackage && !ctx?.localNamesByCaller.get(callerName)?.has(root)) return null;
+    }
+    return inferExpression(rel, callerName, expr, 0);
+  }
+
+  function embeddedTypes(type: GoTypeRef): GoTypeRef[] {
+    const out: GoTypeRef[] = [];
+    for (const embedded of packageTypes(type.dir).embedded.get(type.name) ?? []) {
+      const hint = resolveTypeText(embedded.file, embedded.type);
+      if (hint?.kind === "type") out.push({ dir: hint.dir, name: hint.name });
+    }
+    return out;
+  }
+
+  function isInterface(type: GoTypeRef): boolean {
+    return packageTypes(type.dir).interfaces.has(type.name);
+  }
+
+  let externalMethods: Set<string> | null = null;
+  function externalMethodNames(): Set<string> {
+    if (externalMethods) return externalMethods;
+    externalMethods = new Set();
+    for (const file of goFileSet) {
+      if (file.split("/").some((part) => IGNORED_DIR.test(part))) continue;
+      const text = triviaBlankedOf(file) ?? "";
+      const externalFields = externalFieldNames(fileDir(file));
+      for (const sig of sigsOf(file)) {
+        const caller = callerKey(sig);
+        const names = new Set(sig.bindings.map((b) => b.name));
+        const body = text.slice(sig.bodyStart, sig.bodyEnd);
+        for (const name of names) {
+          if (!body.includes(`${name}.`)) continue;
+          if (typeOfBinding(file, caller, name, 0)?.kind !== "external") continue;
+          collectCalls(body, new RegExp(`\\b${name}\\.([A-Za-z_]\\w*)\\s*\\(`, "g"));
+        }
+        for (const field of externalFields) {
+          if (!body.includes(`.${field}.`)) continue;
+          collectCalls(body, new RegExp(`\\.${field}\\.([A-Za-z_]\\w*)\\s*\\(`, "g"));
+        }
+      }
+    }
+    return externalMethods;
+  }
+
+  function collectCalls(body: string, callRe: RegExp): void {
+    let m: RegExpExecArray | null;
+    while ((m = callRe.exec(body)) !== null) externalMethods!.add(m[1]);
+  }
+
+  const externalFieldCache = new Map<string, string[]>();
+  /** Struct fields in a package whose declared type comes from outside the
+   *  workspace, by name. */
+  function externalFieldNames(dir: string): string[] {
+    let names = externalFieldCache.get(dir);
+    if (!names) {
+      const found = new Set<string>();
+      for (const fields of packageTypes(dir).fields.values()) {
+        for (const [name, field] of fields) {
+          if (resolveTypeText(field.file, field.type)?.kind === "external") found.add(name);
+        }
+      }
+      names = [...found];
+      externalFieldCache.set(dir, names);
+    }
+    return names;
+  }
+
+  return {
+    contextForFile,
+    packageForImport,
+    packageFiles,
+    typeOfExpression,
+    embeddedTypes,
+    isInterface,
+    externalMethodNames,
+  };
+}
+
+/** Default package name guess for an import path from outside the
+ *  workspace: `gopkg.in/yaml.v3` → yaml, `github.com/x/go-kit/v2` → kit. */
+function externalPackageName(importPath: string): string {
+  const parts = importPath.split("/");
+  let last = parts[parts.length - 1] ?? importPath;
+  if (/^v\d+$/.test(last) && parts.length > 1) last = parts[parts.length - 2];
+  return last
+    .replace(/\.v\d+$/, "")
+    .replace(/^go-/, "")
+    .replace(/[-.]go$/, "")
+    .replace(/-/g, "");
 }
 
 /** True when a workspace-relative path sits under a `vendor` segment. */

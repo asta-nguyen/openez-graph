@@ -16,5 +16,11 @@
     "commit": "329ef4875474f3074993e546f7f64034836ef073",
     "language": "rust",
     "touchFile": "crates/editor/src/code_lens.rs"
+  },
+  "prometheus": {
+    "url": "https://github.com/prometheus/prometheus.git",
+    "commit": "1492150e5e7a38402695b12b15d791eb7c4fd042",
+    "language": "go",
+    "touchFile": "tsdb/head.go"
   }
 }
