@@ -34,7 +34,7 @@ language service for excalidraw ([`ts-callers.ts`](scripts/ts-callers.ts)) and j
 | excalidraw (17, 1,426)     | OpenEZ before beta |  0.487 |                – |              – |
 |                            | OpenEZ             |  0.994 |            0.996 |          0.976 |
 |                            | CodeGraph          |  0.999 |            0.670 |          0.757 |
-| fastapi (12, 128)          | OpenEZ             |  0.938 |            1.000 |              – |
+| fastapi (12, 128)          | OpenEZ             |  1.000 |            1.000 |              – |
 |                            | CodeGraph          |  1.000 |            0.741 |          0.810 |
 
 - Before `beta`, OpenEZ missed calls made outside any function: top-level code, test callbacks and

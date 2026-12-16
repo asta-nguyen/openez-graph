@@ -1797,9 +1797,12 @@ fn walk_tree(
         let qualified_callee = if let Some((rv, rt)) =
           context_stack.last().and_then(|f| f.receiver.as_ref())
         {
-          if callee_raw.starts_with(&format!("{}.", rv)) {
-            // Method name is the last selector segment: n.next.Traverse()
-            // on receiver n *Node qualifies as Node::Traverse.
+          if callee_raw.starts_with(&format!("{}.", rv))
+            && !callee_raw[rv.len() + 1..].contains('.')
+          {
+            // Only a direct receiver call qualifies: g.Close() on receiver
+            // g *G is G::Close. A field chain (g.f.Close()) names another
+            // value whose type the resolver works out.
             let method = normalized.rsplit('.').next().unwrap_or(&normalized);
             format!("{}::{}", rt, method)
           } else {
@@ -1829,12 +1832,10 @@ fn walk_tree(
           // matching parse.ts's walkTree.
           if !config.per_symbol_calls {
             if let Some(caller) = context_stack.last().map(|f| f.name.clone()) {
-              if qualified_callee != caller {
-                call_expressions.push(NativeCallExpression {
-                  caller_name: caller,
-                  callee_name: qualified_callee,
-                });
-              }
+              call_expressions.push(NativeCallExpression {
+                caller_name: caller,
+                callee_name: qualified_callee,
+              });
             }
           }
         }
@@ -1962,7 +1963,6 @@ fn extract_calls_in_node(
       || config.call_ignores.contains(callee_raw.as_str())
       || config.call_ignores.contains(normalized.as_str())
       || (config.keep_qualified_calls && config.call_ignores.contains(call_identifier))
-      || final_callee == caller_name
     {
       continue;
     }

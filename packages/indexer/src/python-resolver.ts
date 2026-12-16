@@ -439,7 +439,22 @@ function boundNamesInRange(
 ): Set<string> {
   const names = new Set<string>();
   const slice = blankedLines.slice(startLine - 1, endLine).join("\n");
+  // The range's own `def` header binds its name in the parent scope, not
+  // inside the function, so a recursive call is not a shadowed local.
+  let ownHeader = true;
   for (const stmt of pythonLogicalStatements(slice)) {
+    const text = stmt.text.trim();
+    if (ownHeader && text.startsWith("@")) continue;
+    if (ownHeader) {
+      ownHeader = false;
+      const defMatch = /^(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/.exec(text);
+      if (defMatch) {
+        const open = text.indexOf("(", defMatch[0].length - 1);
+        const params = open >= 0 ? parenSlice(text, open) : null;
+        if (params !== null) for (const n of namesInParams(params)) names.add(n);
+        continue;
+      }
+    }
     boundNamesInStatement(stmt.text, names);
   }
   return names;

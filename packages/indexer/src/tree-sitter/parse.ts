@@ -483,7 +483,9 @@ function walkTree(
         ) {
           const receiver = contextStack[contextStack.length - 1]?.receiver;
           const tracked =
-            receiver && calleeName.startsWith(`${receiver.varName}.`)
+            receiver &&
+            calleeName.startsWith(`${receiver.varName}.`) &&
+            !calleeName.slice(receiver.varName.length + 1).includes(".")
               ? `${receiver.typeName}::${normalized.split(".").pop()}`
               : normalized;
           calledIdentifiers.add(config.keepQualifiedCallee ? trackedId : tracked);
@@ -580,7 +582,9 @@ function extractCallsInNode(
     // This matches the regex parser behavior and prevents call edges from
     // targeting the wrong same-named method on a different type.
     const qualifiedCallee =
-      receiverInfo && calleeName.startsWith(`${receiverInfo.varName}.`)
+      receiverInfo &&
+      calleeName.startsWith(`${receiverInfo.varName}.`) &&
+      !calleeName.slice(receiverInfo.varName.length + 1).includes(".")
         ? `${receiverInfo.typeName}::${normalized.split(".").pop()}`
         : normalized;
 
@@ -593,8 +597,7 @@ function extractCallsInNode(
       !finalCallee ||
       config.callIgnores.has(calleeName) ||
       config.callIgnores.has(normalized) ||
-      (config.keepQualifiedCallee && config.callIgnores.has(callIdentifier)) ||
-      finalCallee === callerName
+      (config.keepQualifiedCallee && config.callIgnores.has(callIdentifier))
     ) {
       continue;
     }

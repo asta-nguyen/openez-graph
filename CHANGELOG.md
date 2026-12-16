@@ -39,6 +39,7 @@ Run `openez setup <agent>` again after upgrading so the MCP entry moves to where
 
 ### Fixed
 
+- A function that calls itself now lists itself as a caller (`walk()` inside `walk`, `self.size()` inside `Tree.size`, `this.run()`, `Self::mk()`, and a bare call to the enclosing method in Java, C#, C++, Ruby, Kotlin, Swift and Dart). Parsers used to drop every such call, so fastapi caller recall was 0.938; it is now 1.000. A call that only resolves to its caller by name, such as `self.items.len()` inside `len`, still adds no edge. Go calls through a receiver field (`g.f.Close()` inside `G.Close`) are no longer qualified as the receiver's own method, and Swift calls after a binary operator (`n * fact(n - 1)`) are no longer lost.
 - On Windows, a scan with an explicit include list returned file paths with `\` (`src\keep.ts`) while the native scanner returned `src/keep.ts`. Stored paths now always use `/`.
 - `openez setup claude` writes the MCP server to `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`), the user-scope file Claude Code reads, instead of `~/.claude/settings.json`, which Claude Code ignores for MCP servers. The stale entry in `~/.claude/settings.json` is removed.
 - `openez setup devin` writes the MCP server to `~/.config/devin/mcp_config.json` (`%APPDATA%\devin` on Windows) and removes the old entry from `config.json`; the SessionStart hook stays in `config.json`.

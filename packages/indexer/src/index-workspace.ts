@@ -62,9 +62,47 @@ const RESOLVABLE_SOURCE_EXTENSIONS = [
 // Parser version tags stored alongside cached parse results in
 // `parsed_documents`. Bump these when parser logic changes so stale cache
 // entries are invalidated on the next index/graph build.
+const SELF_RECEIVERS = new Set(["self", "this", "Self", "cls", "static"]);
+// Languages where a bare `name()` inside a method calls that method on the
+// implicit receiver.
+const IMPLICIT_RECEIVER_LANGUAGES = new Set([
+  "java",
+  "csharp",
+  "cpp",
+  "ruby",
+  "kotlin",
+  "swift",
+  "dart",
+]);
+
+/**
+ * Whether a call's text names its own caller: `walk()` inside `walk`,
+ * `self.size()` / `this.run()` / `Self::mk()` inside the method of that name,
+ * or a callee the parser already qualified to the caller's own name.
+ */
+export function isSyntacticSelfCall(
+  callerName: string,
+  calleeName: string,
+  language = "",
+): boolean {
+  if (!callerName || !calleeName) return false;
+  const normalize = (name: string) => name.replaceAll("::", ".").replaceAll(".static.", ".");
+  const caller = normalize(callerName);
+  const callee = normalize(calleeName);
+  if (caller === callee) return true;
+  const callerMember = caller.slice(caller.lastIndexOf(".") + 1);
+  const separator = callee.lastIndexOf(".");
+  if (separator <= 0) {
+    return IMPLICIT_RECEIVER_LANGUAGES.has(language) && callee === callerMember;
+  }
+  const receiver = callee.slice(0, separator);
+  const member = callee.slice(separator + 1);
+  return SELF_RECEIVERS.has(receiver) && member === callerMember && caller.includes(".");
+}
+
 const PARSER_VERSION_OXC = "oxc-v7";
-const PARSER_VERSION_NATIVE = "native-v10";
-const PARSER_VERSION_FALLBACK = "fallback-v11";
+const PARSER_VERSION_NATIVE = "native-v11";
+const PARSER_VERSION_FALLBACK = "fallback-v12";
 /** Dart `export 'src/client.dart' show Client;` → the exported library. */
 const DART_EXPORT_DIRECTIVE = /^\s*export\s+['"]([^'"]+)['"]/gm;
 const GRAPH_PARSER_VERSIONS = `${PARSER_VERSION_OXC}|${PARSER_VERSION_NATIVE}|${PARSER_VERSION_FALLBACK}`;
@@ -2367,7 +2405,20 @@ export async function buildGraphGeneration(
           : globalSymbolNodes.get(call.calleeName);
       }
     }
-    if (!calleeNodeId || callerNodeId === calleeNodeId) continue;
+    if (!calleeNodeId) continue;
+    // A call that resolves to its own caller is kept only when the call text
+    // names the caller itself (recursion), never when a different call
+    // happened to resolve there.
+    if (
+      callerNodeId === calleeNodeId &&
+      !isSyntacticSelfCall(
+        call.callerName,
+        call.calleeName,
+        parsedFiles.get(call.filePath)?.language ?? "",
+      )
+    ) {
+      continue;
+    }
     allEdges.push({
       fromNodeId: callerNodeId,
       toNodeId: calleeNodeId,
