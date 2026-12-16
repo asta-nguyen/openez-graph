@@ -56,6 +56,7 @@ export const codeExtensions = new Map<string, string>([
   [".kts", "kotlin"],
   [".swift", "swift"],
   [".c", "c"],
+  [".dart", "dart"],
 ]);
 
 export const configExtensions = new Map<string, string>([

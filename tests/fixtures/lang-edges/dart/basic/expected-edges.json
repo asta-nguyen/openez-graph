@@ -1,0 +1,86 @@
+{
+  "calls": [
+    {
+      "from": "lib/cart.dart#Point::clamped",
+      "to": "lib/cart.dart#Point"
+    },
+    {
+      "from": "lib/cart.dart#Point::doubled",
+      "to": "lib/cart.dart#Point::scale"
+    },
+    {
+      "from": "lib/cart.dart#Cart::add",
+      "to": "lib/cart.dart#Cart::total"
+    },
+    {
+      "from": "lib/cart.dart#Cart::total",
+      "to": "lib/util/money.dart#roundTotal"
+    },
+    {
+      "from": "lib/cart.dart#Cart::total",
+      "to": "lib/util/money.dart#Money::sum"
+    },
+    {
+      "from": "lib/cart.dart#checkout",
+      "to": "lib/cart.dart#Cart"
+    },
+    {
+      "from": "lib/cart.dart#checkout",
+      "to": "lib/cart.dart#Cart::add"
+    },
+    {
+      "from": "lib/cart.dart#checkout",
+      "to": "lib/cart.dart#Point::clamped"
+    },
+    {
+      "from": "lib/cart.dart#checkout",
+      "to": "lib/cart.dart#Point::doubled"
+    },
+    {
+      "from": "lib/cart.dart#checkout",
+      "to": "lib/util/strings.dart#String::slug"
+    },
+    {
+      "from": "lib/cart.dart#checkout",
+      "to": "lib/util/money.dart#Cents::twice"
+    },
+    {
+      "from": "lib/cart.dart#checkout",
+      "to": "lib/util/money.dart#Cents::zero"
+    },
+    {
+      "from": "lib/cart.dart#checkout",
+      "to": "lib/util/tax.dart#tax"
+    },
+    {
+      "from": "lib/other/uri.dart#Uri::parse",
+      "to": "lib/other/uri.dart#Uri"
+    },
+    {
+      "from": "lib/util/money.dart#Cents::zero",
+      "to": "lib/util/money.dart#Cents"
+    },
+    {
+      "from": "lib/util/tax.dart#withTax",
+      "to": "lib/util/tax.dart#tax"
+    },
+    {
+      "from": "lib/util/tax.dart#withTax",
+      "to": "lib/util/tax.dart#withTax::complete"
+    }
+  ],
+  "imports": [
+    {
+      "from": "lib/cart.dart",
+      "to": "lib/util/money.dart"
+    },
+    {
+      "from": "lib/cart.dart",
+      "to": "lib/util/strings.dart"
+    },
+    {
+      "from": "lib/cart.dart",
+      "to": "lib/util/util.dart"
+    }
+  ]
+}

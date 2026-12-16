@@ -5,12 +5,14 @@
  *
  * 1. Bare calls (`helper()`): a function nested in the caller, then (where a bare name can
  *    reach a member) a member of an enclosing type, then a same-file top-level symbol, then
- *    a unique top-level symbol of the language.
+ *    a unique top-level symbol of the language (for Dart, in a file the caller imports).
  * 2. Calls through the receiver of the enclosing type (`self.scale()`, `$this->save()`):
  *    a member of that type only.
- * 3. Calls through a type name (`Point.init()`, `Cart::total()`): a member of that type.
+ * 3. Calls through a type name (`Point.init()`, `Cart::total()`): a member of that type
+ *    (for Dart, declared in a file the caller imports).
  * 4. Calls through a variable or module alias (`p.scale()`, `math.addOne()`): a unique
- *    callable with that name, except for names too common to identify a symbol.
+ *    method with that name (or, for Zig module aliases, a top-level function), except for
+ *    names too common to identify a symbol.
  *
  * Symbol names use `::` between scopes (`Point::init`), as the tree-sitter walker writes them.
  */
@@ -38,6 +40,17 @@ interface LanguageRules {
    * reaches a workspace function of that name in the same file.
    */
   builtins: ReadonlySet<string>;
+  /**
+   * Whether `x.f()` through a variable can reach a top-level function: Zig module aliases
+   * (`math.addOne()`) do; elsewhere such a call reaches methods only.
+   */
+  receiverReachesFunctions: boolean;
+  /**
+   * Whether a name reaches another file only through an import (Dart): a bare call or a
+   * `Type.member` call must land in a file the caller imports, directly or through the
+   * imported files' `export`s.
+   */
+  importScoped: boolean;
 }
 
 const RULES: Record<string, LanguageRules> = {
@@ -47,6 +60,8 @@ const RULES: Record<string, LanguageRules> = {
     externalRoots: new Set(["std", "builtin"]),
     targetLanguages: new Set(["zig"]),
     builtins: new Set(),
+    receiverReachesFunctions: true,
+    importScoped: false,
   },
   php: {
     selfNames: new Set(["this", "self", "static"]),
@@ -63,6 +78,8 @@ const RULES: Record<string, LanguageRules> = {
       "sprintf",
       "strlen",
     ]),
+    receiverReachesFunctions: false,
+    importScoped: false,
   },
   kotlin: {
     selfNames: new Set(["this"]),
@@ -100,6 +117,8 @@ const RULES: Record<string, LanguageRules> = {
       "setOf",
       "with",
     ]),
+    receiverReachesFunctions: false,
+    importScoped: false,
   },
   swift: {
     selfNames: new Set(["self", "Self"]),
@@ -118,6 +137,8 @@ const RULES: Record<string, LanguageRules> = {
       "stride",
       "zip",
     ]),
+    receiverReachesFunctions: false,
+    importScoped: false,
   },
   c: {
     selfNames: new Set(),
@@ -125,6 +146,8 @@ const RULES: Record<string, LanguageRules> = {
     externalRoots: new Set(),
     targetLanguages: new Set(["c", "cpp"]),
     builtins: new Set(["free", "malloc", "memcpy", "memset", "printf", "strlen"]),
+    receiverReachesFunctions: false,
+    importScoped: false,
   },
   dart: {
     selfNames: new Set(["this"]),
@@ -132,6 +155,8 @@ const RULES: Record<string, LanguageRules> = {
     externalRoots: new Set(["super"]),
     targetLanguages: new Set(["dart"]),
     builtins: new Set(["identical", "print"]),
+    receiverReachesFunctions: false,
+    importScoped: true,
   },
 };
 
@@ -253,7 +278,19 @@ export function splitCallee(calleeName: string): { receiver: string[]; name: str
   return { receiver: segments, name };
 }
 
-export function createUniqueResolver(symbols: UniqueResolverSymbol[]): UniqueResolver {
+export interface UniqueResolverOptions {
+  /** Workspace files a file imports (and includes as parts), resolved. */
+  importsOf?: (filePath: string) => ReadonlySet<string>;
+  /** Workspace files a file re-exports, resolved. */
+  exportsOf?: (filePath: string) => ReadonlySet<string>;
+  /** The package (directory holding the manifest) a file belongs to, or null. */
+  packageOf?: (filePath: string) => string | null;
+}
+
+export function createUniqueResolver(
+  symbols: UniqueResolverSymbol[],
+  options: UniqueResolverOptions = {},
+): UniqueResolver {
   const byName = new Map<string, UniqueResolverSymbol[]>();
   const byLast = new Map<string, UniqueResolverSymbol[]>();
   const typeNames = new Map<string, Set<string>>();
@@ -303,6 +340,39 @@ export function createUniqueResolver(symbols: UniqueResolverSymbol[]): UniqueRes
   const isCallable = (s: UniqueResolverSymbol) =>
     CALLABLE_TYPES.has(s.symbolType) || TYPE_TYPES.has(s.symbolType);
 
+  const visibleCache = new Map<string, Set<string>>();
+  /** The caller's file, its imports and everything those re-export, transitively. */
+  const visibleFiles = (filePath: string): Set<string> => {
+    let files = visibleCache.get(filePath);
+    if (files) return files;
+    files = new Set([filePath]);
+    const queue = [...(options.importsOf?.(filePath) ?? [])];
+    while (queue.length > 0) {
+      const file = queue.pop()!;
+      if (files.has(file)) continue;
+      files.add(file);
+      queue.push(...(options.exportsOf?.(file) ?? []));
+    }
+    visibleCache.set(filePath, files);
+    return files;
+  };
+
+  /**
+   * Whether `call.filePath` can name `symbol` under the language's import rules. A file with
+   * no imports (a `part of` file shares its library's imports) sees its whole package.
+   */
+  const visible = (
+    symbol: UniqueResolverSymbol,
+    call: UniqueResolverCall,
+    rules: LanguageRules,
+  ) => {
+    if (!rules.importScoped || !options.importsOf) return true;
+    if (visibleFiles(call.filePath).has(symbol.filePath)) return true;
+    if (options.importsOf(call.filePath).size > 0) return false;
+    const callerPackage = options.packageOf?.(call.filePath) ?? null;
+    return callerPackage !== null && callerPackage === options.packageOf?.(symbol.filePath);
+  };
+
   const isKnownType = (name: string, rules: LanguageRules) =>
     [...rules.targetLanguages].some((language) => typeNames.get(language)?.has(name));
 
@@ -345,7 +415,7 @@ export function createUniqueResolver(symbols: UniqueResolverSymbol[]): UniqueRes
             exact(name, call, rules, (s) => isCallable(s) && s.filePath === call.filePath),
           );
         }
-        return toTarget(exact(name, call, rules, isCallable));
+        return toTarget(exact(name, call, rules, (s) => isCallable(s) && visible(s, call, rules)));
       }
 
       const root = receiver[0];
@@ -366,14 +436,21 @@ export function createUniqueResolver(symbols: UniqueResolverSymbol[]): UniqueRes
           (s) =>
             rules.targetLanguages.has(s.language) &&
             isCallable(s) &&
-            (s.name === `${typeName}::${name}` || s.name.endsWith(`::${typeName}::${name}`)),
+            (s.name === `${typeName}::${name}` || s.name.endsWith(`::${typeName}::${name}`)) &&
+            visible(s, call, rules),
         );
         return toTarget(unique(members));
       }
 
+      // An unknown capitalised receiver is a type from outside the workspace
+      // (`ProtectedJniExtensions.lookup()`), not a variable.
+      if (/^[A-Z]/.test(typeName)) return null;
       if (COMMON_MEMBER_NAMES.has(name)) return null;
       const candidates = (byLast.get(name) ?? []).filter(
-        (s) => rules.targetLanguages.has(s.language) && CALLABLE_TYPES.has(s.symbolType),
+        (s) =>
+          rules.targetLanguages.has(s.language) &&
+          CALLABLE_TYPES.has(s.symbolType) &&
+          (s.symbolType !== "function" || rules.receiverReachesFunctions),
       );
       return toTarget(unique(candidates));
     },

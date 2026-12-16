@@ -64,7 +64,9 @@ const RESOLVABLE_SOURCE_EXTENSIONS = [
 // entries are invalidated on the next index/graph build.
 const PARSER_VERSION_OXC = "oxc-v7";
 const PARSER_VERSION_NATIVE = "native-v10";
-const PARSER_VERSION_FALLBACK = "fallback-v10";
+const PARSER_VERSION_FALLBACK = "fallback-v11";
+/** Dart `export 'src/client.dart' show Client;` → the exported library. */
+const DART_EXPORT_DIRECTIVE = /^\s*export\s+['"]([^'"]+)['"]/gm;
 const GRAPH_PARSER_VERSIONS = `${PARSER_VERSION_OXC}|${PARSER_VERSION_NATIVE}|${PARSER_VERSION_FALLBACK}`;
 
 /** C++ headers reject the full native parse on any syntax error. */
@@ -264,6 +266,22 @@ export function createWorkspaceFileResolver(
       }
 
       if (language === "cpp") return null; // C++ includes resolve in the TU-aware resolver.
+
+      // Dart `package:shop/util/money.dart` names `lib/util/money.dart` of package `shop`:
+      // the unique workspace file at that path, preferring one under a `shop/` directory.
+      if (language === "dart" && importPath.startsWith("package:")) {
+        const [packageName, ...rest] = importPath.slice("package:".length).split("/");
+        if (!packageName || rest.length === 0) return null;
+        const libPath = `lib/${rest.join("/")}`;
+        const matches = [...knownRelativePaths].filter(
+          (p) => p === libPath || p.endsWith(`/${libPath}`),
+        );
+        if (matches.length === 1) return matches[0];
+        const inPackage = matches.filter(
+          (p) => p === `${packageName}/${libPath}` || p.endsWith(`/${packageName}/${libPath}`),
+        );
+        return inPackage.length === 1 ? inPackage[0] : null;
+      }
 
       if (importPath.startsWith(".")) {
         return resolveRelativeImport(importerRelativePath, importPath);
@@ -1535,6 +1553,21 @@ export async function buildGraphGeneration(
         })
       : null;
 
+  const uniqueImportTargets = new Map<string, Set<string>>();
+  const uniqueExportTargets = new Map<string, Set<string>>();
+  const dartPackages = new Map<string, string | null>();
+  /** Nearest directory at or above `dir` holding a pubspec.yaml ("" for the root). */
+  const dartPackageOf = (dir: string): string | null => {
+    const key = dir === "." ? "" : dir;
+    const cached = dartPackages.get(key);
+    if (cached !== undefined) return cached;
+    let found: string | null = null;
+    if (fsSync.existsSync(path.join(rootPath, key, "pubspec.yaml"))) found = key;
+    else if (key !== "") found = dartPackageOf(path.posix.dirname(key));
+    dartPackages.set(key, found);
+    return found;
+  };
+
   // Zig, PHP, Kotlin, Swift, C and Dart: unique-only resolution over their own symbols
   // (C also reaches C++-parsed headers) — see unique-resolver.ts.
   const uniqueResolverFiles = [...parsedFiles.keys()].filter((p) => {
@@ -1554,6 +1587,41 @@ export async function buildGraphGeneration(
             symbolType: s.symbolType,
           }));
         }),
+        {
+          importsOf: (file) => {
+            let targets = uniqueImportTargets.get(file);
+            if (!targets) {
+              targets = new Set(
+                (parsedFiles.get(file)?.importPaths ?? [])
+                  .map((specifier) => resolveModuleSpecifier(file, specifier))
+                  .filter((target): target is string => target !== null),
+              );
+              uniqueImportTargets.set(file, targets);
+            }
+            return targets;
+          },
+          exportsOf: (file) => {
+            let targets = uniqueExportTargets.get(file);
+            if (!targets) {
+              targets = new Set();
+              if (parsedFiles.get(file)?.language === "dart") {
+                let source = "";
+                try {
+                  source = fsSync.readFileSync(path.join(rootPath, file), "utf8");
+                } catch {
+                  // Unreadable files re-export nothing.
+                }
+                for (const match of source.matchAll(DART_EXPORT_DIRECTIVE)) {
+                  const target = resolveModuleSpecifier(file, match[1]!);
+                  if (target) targets.add(target);
+                }
+              }
+              uniqueExportTargets.set(file, targets);
+            }
+            return targets;
+          },
+          packageOf: (file) => dartPackageOf(path.posix.dirname(file)),
+        },
       )
     : null;
 
