@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Release workflow: npm publish read `npm-packages/cli-*` as a GitHub shorthand and failed for v1.8.0. Packages are now published by path, versions already on npm are skipped, and the workflow can be run by hand with a tag to publish only the npm packages of an existing release (executables come from that release, checksums verified).
+
 ## [1.8.0] - 2026-12-16
 
 Run `openez setup <agent>` again after upgrading so the MCP entry moves to where the agent reads it.
