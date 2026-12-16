@@ -25,6 +25,7 @@ import {
   pythonConfig,
   rubyConfig,
   rustConfig,
+  zigConfig,
 } from "../tree-sitter";
 import type { CodeParser, ParseInput, ParsedDocument } from "./types";
 
@@ -36,7 +37,11 @@ const LANGUAGE_CONFIGS = {
   csharp: csharpConfig,
   cpp: cppConfig,
   java: javaConfig,
+  zig: zigConfig,
 } as const;
+
+/** Languages with no regex parser: a failed WASM parse leaves plain text chunks. */
+const CHUNK_ONLY_FALLBACK = new Set(["csharp", "java", "zig"]);
 
 const REGEX_FALLBACKS: Record<
   string,
@@ -94,7 +99,7 @@ export class TreeSitterParser implements CodeParser {
       tsResult ??
       (language === "cpp"
         ? cppGenericFallback(input.content, counter)
-        : language === "csharp" || language === "java"
+        : CHUNK_ONLY_FALLBACK.has(language)
           ? makeFallbackChunks(input.content, input.content.split("\n"), counter)
           : REGEX_FALLBACKS[language](input.content, counter));
 
@@ -109,11 +114,7 @@ export class TreeSitterParser implements CodeParser {
     }
 
     return {
-      parser: tsResult
-        ? this.name
-        : language === "csharp" || language === "java"
-          ? "fallback"
-          : "regex",
+      parser: tsResult ? this.name : CHUNK_ONLY_FALLBACK.has(language) ? "fallback" : "regex",
       language,
       kind: "code",
       chunks: result.chunks,

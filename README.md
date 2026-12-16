@@ -131,6 +131,7 @@ The project-local `.openez` directory is generated state and should not be commi
 
 - TypeScript and JavaScript: rich AST indexing with Rust-based `oxc-parser`
 - Python, Go, Rust, Ruby, C++, C#, and Java: language-aware AST parsing with optional native acceleration and unique in-workspace call resolution; Python, Go, Rust, and Ruby also have regex fallback
+- Zig: AST parsing with the tree-sitter WASM grammar, `@import` edges, and unique in-workspace call resolution (calls through `std` are never linked)
 - CoffeeScript, Slim, CSS, SCSS, SASS, LESS, and Haml: scanned and chunked via fallback parser
 - YAML, JSON, and TOML: structure-aware chunks
 - Markdown: section-oriented chunks

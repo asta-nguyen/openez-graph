@@ -50,6 +50,7 @@ export const codeExtensions = new Map<string, string>([
   [".cs", "csharp"],
   [".csx", "csharp"],
   [".java", "java"],
+  [".zig", "zig"],
 ]);
 
 export const configExtensions = new Map<string, string>([

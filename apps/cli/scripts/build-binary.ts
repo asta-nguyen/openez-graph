@@ -79,6 +79,7 @@ const wasmFiles = [
     `tree-sitter-${language}.wasm`,
   ]),
   ["tree-sitter-c-sharp", "tree-sitter-c_sharp.wasm"],
+  ["@tree-sitter-grammars/tree-sitter-zig", "tree-sitter-zig.wasm"],
 ].map(([pkg, file]) => {
   try {
     return [file, cliRequire.resolve(`${pkg}/${file}`)] as [string, string];
