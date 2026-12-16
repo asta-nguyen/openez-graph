@@ -10,5 +10,5 @@ export {
   csharpConfig,
   javaConfig,
 } from "./configs";
-export { zigConfig } from "./configs-more";
+export { phpConfig, zigConfig } from "./configs-more";
 export { loadLanguage, parseContent } from "./loader";

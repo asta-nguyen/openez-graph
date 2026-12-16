@@ -11,6 +11,7 @@ Run `openez setup <agent>` again after upgrading so the MCP entry moves to where
 
 ### Added
 
+- PHP (`.php`): functions, classes, interfaces, traits, enums and methods become symbols (`Cart::add`), `require`/`include` of a literal path becomes an imports edge, and calls resolve uniquely through `f()`, `$this->m()`, `self::m()`/`Type::m()`, `new Type()`, and `$var->m()` where `$var = new Type()` earlier in the same function.
 - Zig (`.zig`): functions, structs, enums, unions and `test` blocks become symbols (`Point::init`), `@import("file.zig")` becomes an imports edge, and calls resolve to a single workspace symbol or not at all: bare calls, `self.method()`, `Type.method()`, and `alias.function()` when the name is unique. The grammar runs as WASM and is embedded in the standalone executable.
 - `openez setup gemini` writes the MCP server to `~/.gemini/settings.json`, the OpenEZ block to `GEMINI.md` and a SessionStart reminder hook to the same settings file.
 - `openez setup antigravity` writes the MCP server to `~/.gemini/config/mcp_config.json`, which the Antigravity CLI (`agy`) reads.

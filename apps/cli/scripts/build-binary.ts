@@ -74,7 +74,7 @@ const templates = ["template.sqlite", "registry-template.sqlite"].map((name) => 
 // Tree-sitter WASM runtime and grammars: the fallback when the native addon cannot parse a file.
 const wasmFiles = [
   ["web-tree-sitter", "web-tree-sitter.wasm"],
-  ...["python", "go", "rust", "ruby", "java", "cpp"].map((language) => [
+  ...["python", "go", "rust", "ruby", "java", "cpp", "php"].map((language) => [
     `tree-sitter-${language}`,
     `tree-sitter-${language}.wasm`,
   ]),
