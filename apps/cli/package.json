@@ -29,15 +29,16 @@
     "codex"
   ],
   "engines": {
-    "bun": ">=1.1.0"
+    "node": ">=18"
   },
   "type": "module",
   "main": "./dist/cli.cjs",
   "bin": {
-    "openez": "dist/cli.cjs"
+    "openez": "launcher/openez.cjs"
   },
   "files": [
     "dist",
+    "launcher",
     "README.md",
     "LICENSE",
     "CHANGELOG.md"

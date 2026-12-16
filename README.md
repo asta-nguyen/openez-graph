@@ -12,19 +12,43 @@ Local-first code intelligence for coding agents. OpenEZ indexes code and documen
 
 ## Quick start
 
-Requires [Bun](https://bun.sh) 1.1+ (single-binary install: `curl -fsSL https://bun.sh | bash`).
+macOS and Linux:
 
 ```bash
-npm install -g @openez-graph/cli
+curl -fsSL https://raw.githubusercontent.com/asta-nguyen/openez-graph/main/install.sh | sh
 openez setup codex .
 ```
 
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/asta-nguyen/openez-graph/main/install.ps1 | iex
+openez setup codex .
+```
+
+The script downloads one self-contained executable for your platform from the latest
+[GitHub release](https://github.com/asta-nguyen/openez-graph/releases), checks its SHA-256 and puts
+it in `~/.local/bin` (`%LOCALAPPDATA%\openez\bin` on Windows). It needs neither Bun nor Node.
+
 Replace `codex` with `claude`, `opencode`, `windsurf`, `devin`, `gemini` (Gemini CLI), `antigravity` (Antigravity CLI, `agy`), `cursor` (Grok Build CLI, `grok`, formerly Cursor), `kiro` (Kiro CLI), or `copilot` (GitHub Copilot CLI). Restart the agent after setup.
 
-Without a global install:
+Other ways to install:
 
 ```bash
-npx @openez-graph/cli setup codex .
+npm install -g @openez-graph/cli        # or without installing: npx @openez-graph/cli setup codex .
+scoop install https://github.com/asta-nguyen/openez-graph/releases/latest/download/openez.json
+```
+
+The npm package installs the same executable through a per-platform package
+(`@openez-graph/cli-darwin-arm64` and so on). On a platform without one it falls back to the bundled
+CLI, which needs [Bun](https://bun.sh) 1.1+.
+
+The macOS executables are ad-hoc signed, not notarized. Installs through curl or npm are
+not affected, but if you download an archive from the releases page with a browser, macOS blocks
+it until you clear the download flag:
+
+```bash
+xattr -d com.apple.quarantine openez
 ```
 
 The MCP runtime registers the current project, creates its first index when needed, and keeps the index synchronized as files change.

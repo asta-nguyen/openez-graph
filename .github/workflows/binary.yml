@@ -1,9 +1,15 @@
 name: binary
 
 # Builds the standalone openez executable on each platform and runs the smoke test on it.
-# The executables are kept as workflow artifacts only; nothing is published or released.
+# macOS executables are ad-hoc signed (no Apple account): Apple Silicon refuses to run unsigned
+# code, and files fetched with curl, npm or a package manager carry no quarantine flag, so
+# Gatekeeper does not block them. Each executable is also packed the way a release ships it
+# (.tar.gz, or .zip on Windows) and run again from the unpacked archive.
+# The executables are kept as workflow artifacts only; release.yml calls this workflow and does
+# the publishing.
 on:
   workflow_dispatch:
+  workflow_call:
   push:
     branches: [beta]
     paths:
@@ -16,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: binary-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -63,6 +69,13 @@ jobs:
         shell: bash
         run: bun apps/cli/scripts/build-binary.ts --target ${{ matrix.target }}
 
+      - name: Ad-hoc sign (macOS)
+        if: startsWith(matrix.target, 'darwin')
+        run: |
+          codesign --force --sign - apps/cli/bin/openez-${{ matrix.target }}
+          codesign --verify --strict --verbose=2 apps/cli/bin/openez-${{ matrix.target }}
+          codesign --display --verbose=2 apps/cli/bin/openez-${{ matrix.target }} 2>&1 | grep -i "Signature=adhoc"
+
       - name: Size
         shell: bash
         run: ls -l apps/cli/bin/
@@ -70,6 +83,32 @@ jobs:
       - name: Smoke test
         shell: bash
         run: apps/cli/scripts/smoke-binary.sh apps/cli/bin/openez-${{ matrix.target }}${{ startsWith(matrix.target, 'win32') && '.exe' || '' }}
+
+      - name: Pack release archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist-release pack
+          if [[ "${{ matrix.target }}" == win32-* ]]; then
+            cp apps/cli/bin/openez-${{ matrix.target }}.exe pack/openez.exe
+            (cd pack && 7z a -tzip ../dist-release/openez-${{ matrix.target }}.zip openez.exe >/dev/null)
+            mkdir unpacked && (cd unpacked && 7z x ../dist-release/openez-${{ matrix.target }}.zip >/dev/null)
+            ./unpacked/openez.exe --version
+          else
+            cp apps/cli/bin/openez-${{ matrix.target }} pack/openez
+            tar -czf dist-release/openez-${{ matrix.target }}.tar.gz -C pack openez
+            mkdir unpacked && tar -xzf dist-release/openez-${{ matrix.target }}.tar.gz -C unpacked
+            ./unpacked/openez --version
+          fi
+          ls -l dist-release
+
+      - name: Upload archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: archive-${{ matrix.target }}
+          path: dist-release/
+          retention-days: 7
+          if-no-files-found: error
 
       - name: Upload executable
         uses: actions/upload-artifact@v4
