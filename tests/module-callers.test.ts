@@ -101,6 +101,21 @@ describe("callers outside named functions", () => {
       ["Panel", 3],
     ]);
   });
+
+  it("shows a recursive function's self-call line, not its declaration", async () => {
+    write(
+      "walk.py",
+      "def walk_tree(node):\n" +
+        "    if node is None:\n" +
+        "        return 0\n" +
+        "    return 1 + walk_tree(node.next)\n",
+    );
+
+    const result = await card("walk_tree");
+    expect(result?.callers.map((caller) => [caller.label, caller.callLine])).toEqual([
+      ["walk_tree", 4],
+    ]);
+  });
 });
 
 describe("instance method calls", () => {

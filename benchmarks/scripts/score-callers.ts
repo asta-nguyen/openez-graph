@@ -6,7 +6,8 @@
 // file whose range contains the call (an openez function caller), or lists the
 // call's exact line (openez top-level code, CodeGraph, Graphify). A reported caller is
 // correct when it holds at least one true call site. Line precision is the
-// share of exactly reported lines that are true call sites.
+// share of exactly reported lines that are true call sites; for an openez
+// function caller that is the call-site line its card shows.
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import fs from "node:fs";
@@ -16,7 +17,9 @@ const root = path.resolve(repoRoot!);
 const truth: Record<string, { calls: Array<{ path: string; line: number; topLevel: boolean }> }> =
   JSON.parse(fs.readFileSync(truthFile!, "utf8"));
 
-type Reported = { path: string; start: number; end: number; lines?: number[] };
+// `lines` decides which call sites a caller covers; `shown` (default: `lines`) are the
+// exact lines the tool prints, scored for line precision.
+type Reported = { path: string; start: number; end: number; lines?: number[]; shown?: number[] };
 
 async function openezCallers(): Promise<(key: string) => Promise<Reported[]>> {
   const here = path.resolve(import.meta.dir, "../..");
@@ -39,7 +42,12 @@ async function openezCallers(): Promise<(key: string) => Promise<Reported[]>> {
     return (card?.callers ?? []).map((caller: any) =>
       caller.scope === "module"
         ? { path: caller.path, start: 0, end: 0, lines: caller.callLines ?? [] }
-        : { path: caller.path, start: caller.startLine, end: caller.endLine ?? caller.startLine },
+        : {
+            path: caller.path,
+            start: caller.startLine,
+            end: caller.endLine ?? caller.startLine,
+            shown: caller.callLine ? [caller.callLine] : [],
+          },
     );
   };
 }
@@ -133,7 +141,7 @@ for (const [key, entry] of Object.entries(truth)) {
   reportedTotal += reported.length;
   correctTotal += correct;
   for (const r of reported)
-    for (const line of r.lines ?? []) {
+    for (const line of r.shown ?? r.lines ?? []) {
       linesTotal++;
       if (calls.some((call) => call.path === r.path && call.line === line)) linesTrue++;
     }

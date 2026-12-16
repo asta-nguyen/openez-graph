@@ -2,7 +2,8 @@
 
 Everything here runs on public repositories pinned in [`repos.json`](repos.json), so anyone can
 repeat it. Date: December 2026. OpenEZ: this repository's `beta` branch, no embeddings
-(`EMBEDDING_PROVIDER=none`). CodeGraph: `@colbymchenry/codegraph` 1.6.7, telemetry off.
+(`EMBEDDING_PROVIDER=none`). CodeGraph: `@colbymchenry/codegraph` 1.6.7, telemetry off. Graphify:
+the `graphifyy` pip package with `graphify extract . --code-only`, which makes no LLM calls.
 
 | Repo       | Language   | Commit    |
 | ---------- | ---------- | --------- |
@@ -29,21 +30,29 @@ language service for excalidraw ([`ts-callers.ts`](scripts/ts-callers.ts)) and j
 
 - **Recall:** share of true call sites the tool reports.
 - **Caller precision:** share of reported callers that contain at least one true call.
-- **Line precision:** share of exact line numbers the tool reports that are true calls.
+- **Line precision:** share of exact line numbers the tool reports that are true calls. CodeGraph
+  and Graphify print every call line. OpenEZ prints one line per calling function (the first call
+  in it) and every line for top-level code, so it is scored on fewer lines.
 
 | Repo (symbols, call sites) | Tool               | Recall | Caller precision | Line precision |
 | -------------------------- | ------------------ | -----: | ---------------: | -------------: |
 | excalidraw (17, 1,426)     | OpenEZ before beta |  0.487 |                – |              – |
-|                            | OpenEZ             |  0.994 |            0.996 |          0.976 |
+|                            | OpenEZ             |  0.994 |            0.996 |          0.983 |
 |                            | CodeGraph          |  0.999 |            0.670 |          0.757 |
-| fastapi (12, 128)          | OpenEZ             |  1.000 |            1.000 |              – |
+|                            | Graphify           |  0.590 |            0.984 |          0.986 |
+| fastapi (12, 128)          | OpenEZ             |  1.000 |            1.000 |          1.000 |
 |                            | CodeGraph          |  1.000 |            0.741 |          0.810 |
+|                            | Graphify           |  0.961 |            0.978 |          0.970 |
 
 - Before `beta`, OpenEZ missed calls made outside any function: top-level code, test callbacks and
   class fields. That was 693 of its 724 misses on excalidraw.
 - CodeGraph's lower precision comes mostly from listing `import` lines as call sites and from
   attributing module-level calls to the whole file.
 - OpenEZ used to miss 8 recursive calls on fastapi (recall 0.938); self-calls are kept since `beta`.
+- OpenEZ's wrong lines on excalidraw are mostly a method with the same name on another object
+  (`scene.mutateElement(` next to the free function `mutateElement`) and a class method's own
+  declaration line, which look like calls to its line search.
+- Graphify misses most calls on excalidraw that go through an object or a re-export.
 
 ### Who calls a function: Rust (zed)
 
@@ -58,7 +67,7 @@ grep counts for the symbols match.
 | Symbols, call sites | Tool               | Recall | Caller precision | Line precision |
 | ------------------- | ------------------ | -----: | ---------------: | -------------: |
 | 15, 214             | OpenEZ before this |  0.650 |            1.000 |              – |
-|                     | OpenEZ             |  0.995 |            1.000 |              – |
+|                     | OpenEZ             |  0.995 |            1.000 |          1.000 |
 |                     | CodeGraph          |  0.995 |            0.984 |          0.986 |
 |                     | Graphify           |  0.762 |            1.000 |          1.000 |
 
@@ -92,7 +101,7 @@ that name.
 | Symbols, call sites | Tool               | Recall | Caller precision | Line precision |
 | ------------------- | ------------------ | -----: | ---------------: | -------------: |
 | 15, 398             | OpenEZ before this |  0.857 |            1.000 |              – |
-|                     | OpenEZ             |  0.985 |            1.000 |              – |
+|                     | OpenEZ             |  0.985 |            1.000 |          1.000 |
 |                     | CodeGraph          |  1.000 |            1.000 |          1.000 |
 |                     | Graphify           |  0.734 |            1.000 |          1.000 |
 
@@ -116,26 +125,28 @@ a `_test.go` file. The 6 calls OpenEZ still misses sit in function literals insi
 
 ### Finding the right file
 
-The same questions go to `code_query` (OpenEZ), `codegraph context`, and `codegraph explore` (the
-text of its `codegraph_explore` MCP tool). Each question lists the files that answer it, checked
+The same questions go to `code_query` (OpenEZ), `codegraph context`, `codegraph explore` (the
+text of its `codegraph_explore` MCP tool), and `graphify query`. Each question lists the files that answer it, checked
 against the source. Recall@5: an expected file is in the first five files. MRR: 1 / rank of the first
 expected file. Tokens: size of the text an agent would read.
 
-| Repo       | Suite (questions) | OpenEZ R@5 / MRR | CodeGraph context | CodeGraph explore |
-| ---------- | ----------------- | ---------------- | ----------------- | ----------------- |
-| excalidraw | concept (12)      | 0.67 / 0.46      | 0.33 / 0.13       | 0.42 / 0.26       |
-|            | identifiers (6)   | 1.00 / 1.00      | 1.00 / 0.81       | 1.00 / 1.00       |
-|            | relations (6)     | 1.00 / 1.00      | 0.50 / 0.15       | 1.00 / 0.50       |
-| fastapi    | concept (12)      | 0.75 / 0.56      | 0.58 / 0.39       | 0.50 / 0.45       |
-|            | identifiers (6)   | 1.00 / 1.00      | 1.00 / 1.00       | 1.00 / 1.00       |
-|            | relations (6)     | 1.00 / 1.00      | 1.00 / 0.27       | 1.00 / 0.50       |
+| Repo       | Suite (questions) | OpenEZ R@5 / MRR | CodeGraph context | CodeGraph explore | Graphify    |
+| ---------- | ----------------- | ---------------- | ----------------- | ----------------- | ----------- |
+| excalidraw | concept (12)      | 0.67 / 0.46      | 0.33 / 0.13       | 0.42 / 0.26       | 0.33 / 0.25 |
+|            | identifiers (6)   | 1.00 / 1.00      | 1.00 / 0.81       | 1.00 / 1.00       | 0.83 / 0.83 |
+|            | relations (6)     | 1.00 / 1.00      | 0.50 / 0.15       | 1.00 / 0.50       | 0.83 / 0.38 |
+| fastapi    | concept (12)      | 0.75 / 0.56      | 0.58 / 0.39       | 0.50 / 0.45       | 0.58 / 0.40 |
+|            | identifiers (6)   | 1.00 / 1.00      | 1.00 / 1.00       | 1.00 / 1.00       | 0.83 / 0.83 |
+|            | relations (6)     | 1.00 / 1.00      | 1.00 / 0.27       | 1.00 / 0.50       | 1.00 / 0.46 |
 
-| Repo, concept suite | OpenEZ tokens, p50 latency | CodeGraph context | CodeGraph explore |
-| ------------------- | -------------------------- | ----------------- | ----------------- |
-| excalidraw          | 3,806, 48 ms               | 1,110, 552 ms     | 6,267, 450 ms     |
-| fastapi             | 2,497, 50 ms               | 1,626, 464 ms     | 5,489, 413 ms     |
+| Repo, concept suite | OpenEZ tokens, p50 latency | CodeGraph context | CodeGraph explore | Graphify      |
+| ------------------- | -------------------------- | ----------------- | ----------------- | ------------- |
+| excalidraw          | 3,806, 48 ms               | 1,110, 552 ms     | 6,267, 450 ms     | 1,741, 922 ms |
+| fastapi             | 2,497, 50 ms               | 1,626, 464 ms     | 5,489, 413 ms     | 1,481, 1.2 s  |
 
-CodeGraph latency includes starting its CLI for each question; OpenEZ runs in process.
+CodeGraph and Graphify latency includes starting their CLI for each question; OpenEZ runs in
+process. OpenEZ returns line-numbered source, so its answers cost more tokens than CodeGraph's
+`context` or Graphify's node lists.
 
 ### Speed and size
 
@@ -149,8 +160,12 @@ next graph query.
 | ---------- | --------- | ---------: | ----------------: | --------------: | ---------: |
 | excalidraw | OpenEZ    |      3.5 s |            0.45 s |          0.31 s |      64 MB |
 |            | CodeGraph |      8.2 s |                 – |          1.79 s |      71 MB |
+|            | Graphify  |     21.5 s |                 – |           8.5 s |      16 MB |
 | fastapi    | OpenEZ    |      4.4 s |            0.64 s |          0.79 s |      86 MB |
 |            | CodeGraph |      5.7 s |                 – |          2.08 s |      36 MB |
+|            | Graphify  |     14.5 s |                 – |          10.8 s |      37 MB |
+
+Graphify rows are one run of `graphify extract . --code-only` and `graphify update .`.
 
 OpenEZ's fastapi index took 28.6 s before a quadratic Python statement splitter was fixed on `beta`.
 
@@ -203,8 +218,7 @@ bun benchmarks/scripts/score-callers.ts zed /tmp/zed.json openez
 The committed `callers/*-truth.json` files are the truth used for the tables above.
 
 The `graphify` tool (pip package `graphifyy`) needs a graph built first with
-`graphify extract . --code-only` in each repo, which uses no LLM. It is optional and not part of
-the tables above.
+`graphify extract . --code-only` in each repo, which uses no LLM.
 
 ## Before each release
 
