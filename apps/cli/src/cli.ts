@@ -5,6 +5,8 @@ import readline from "node:readline";
 import chokidar from "chokidar";
 import { Command } from "commander";
 
+import { getEmbeddedAssets } from "@openez-graph/config";
+
 import {
   createRegistryRepository,
   createWorkspaceRepository,
@@ -44,7 +46,10 @@ try {
 }
 let pkg: { version: string };
 try {
-  pkg = JSON.parse(fs.readFileSync(path.resolve(cliDir, "../package.json"), "utf-8"));
+  pkg = { version: getEmbeddedAssets()?.version ?? "" };
+  if (!pkg.version) {
+    pkg = JSON.parse(fs.readFileSync(path.resolve(cliDir, "../package.json"), "utf-8"));
+  }
 } catch {
   pkg = { version: "0.0.0-compiled" };
 }

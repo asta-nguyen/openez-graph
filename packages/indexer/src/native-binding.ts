@@ -1,5 +1,7 @@
 import path from "node:path";
 
+import { getEmbeddedFile } from "@openez-graph/config";
+
 /**
  * Shared loader for the optional Rust native extension. Resolution goes
  * through the napi-rs generated `index.js` platform picker (which selects
@@ -26,7 +28,10 @@ export function loadNativeBinding(candidates?: string[]): unknown | null {
   if (isNativeDisabled()) return null;
   if (!candidates && cachedBinding !== undefined) return cachedBinding;
 
+  const embedded = getEmbeddedFile("openez-native.node");
   const specifiers = candidates ?? [
+    // Standalone executable: the addon for this platform is embedded in the binary.
+    ...(embedded ? [embedded] : []),
     path.join(__dirname, "native", "index.js"),
     "@openez-graph/native",
   ];
