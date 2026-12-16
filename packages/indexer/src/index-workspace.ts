@@ -25,7 +25,7 @@ import { parseDocument } from "./parsers";
 import type { ExportBinding, ImportBinding } from "./parsers/types";
 import { createTypeScriptModuleResolver } from "./typescript-resolver";
 import { createGoResolver, isGoVendorPath, type GoResolver } from "./go-resolver";
-import { markRustCallShadowing } from "./languages";
+import { addRustMacroCalls, markRustCallShadowing } from "./languages";
 import { createRustResolver, type RustResolver } from "./rust-resolver";
 import { createCppResolver, type CppResolver } from "./cpp-resolver";
 import { createCSharpResolver, type CSharpResolver } from "./csharp-resolver";
@@ -101,8 +101,8 @@ export function isSyntacticSelfCall(
 }
 
 const PARSER_VERSION_OXC = "oxc-v7";
-const PARSER_VERSION_NATIVE = "native-v11";
-const PARSER_VERSION_FALLBACK = "fallback-v12";
+const PARSER_VERSION_NATIVE = "native-v12";
+const PARSER_VERSION_FALLBACK = "fallback-v13";
 /** Dart `export 'src/client.dart' show Client;` → the exported library. */
 const DART_EXPORT_DIRECTIVE = /^\s*export\s+['"]([^'"]+)['"]/gm;
 const GRAPH_PARSER_VERSIONS = `${PARSER_VERSION_OXC}|${PARSER_VERSION_NATIVE}|${PARSER_VERSION_FALLBACK}`;
@@ -612,7 +612,10 @@ async function parseInline(
           markPythonCallShadowing(task.content, symbols, callExpressions);
           attachPythonBases(task.content, symbols);
         }
-        if (isRust) markRustCallShadowing(task.content, symbols, callExpressions);
+        if (isRust) {
+          addRustMacroCalls(task.content, symbols, callExpressions);
+          markRustCallShadowing(task.content, symbols, callExpressions);
+        }
         results.set(task.id, {
           kind: "code",
           language: lang,
@@ -1481,7 +1484,10 @@ export async function buildGraphGeneration(
             markPythonCallShadowing(batchItems[i].content, definedSymbols, callExpressions);
             attachPythonBases(batchItems[i].content, definedSymbols);
           }
-          if (isRust) markRustCallShadowing(batchItems[i].content, definedSymbols, callExpressions);
+          if (isRust) {
+            addRustMacroCalls(batchItems[i].content, definedSymbols, callExpressions);
+            markRustCallShadowing(batchItems[i].content, definedSymbols, callExpressions);
+          }
           const importBindings = isPython
             ? extractPythonBindings(batchItems[i].content, definedSymbols)
             : undefined;

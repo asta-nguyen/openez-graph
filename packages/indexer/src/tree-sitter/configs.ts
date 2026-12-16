@@ -1,6 +1,11 @@
 import type { Node } from "web-tree-sitter";
 
-import { blankCSharpDirectives, markRustCallShadowing, normalizeRustCallName } from "../languages";
+import {
+  addRustMacroCalls,
+  blankCSharpDirectives,
+  markRustCallShadowing,
+  normalizeRustCallName,
+} from "../languages";
 import type { ContextFrame, LanguageConfig, ImportRule } from "./parse";
 
 // ── Python ──
@@ -406,7 +411,10 @@ export const rustConfig: LanguageConfig = {
   callIgnores: RUST_CALL_IGNORES,
   normalizeCallName: normalizeRustCallName,
   keepQualifiedCallee: true,
-  markCallShadowing: markRustCallShadowing,
+  markCallShadowing: (content, symbols, calls) => {
+    addRustMacroCalls(content, symbols, calls);
+    markRustCallShadowing(content, symbols, calls);
+  },
   contextNodeTypes: new Set(["function_item", "trait_item", "impl_item"]),
   contextNameField: "name",
 };

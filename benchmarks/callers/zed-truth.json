@@ -1,0 +1,1132 @@
+{
+  "crates/acp_thread/src/acp_thread.rs#PermissionRequest::legacy_tool_call_id": {
+    "calls": [
+      {
+        "path": "crates/acp_thread/src/acp_thread.rs",
+        "line": 7209,
+        "topLevel": false
+      },
+      {
+        "path": "crates/acp_thread/src/acp_thread.rs",
+        "line": 7320,
+        "topLevel": false
+      },
+      {
+        "path": "crates/acp_thread/src/acp_thread.rs",
+        "line": 18463,
+        "topLevel": false
+      },
+      {
+        "path": "crates/acp_thread/src/acp_thread.rs",
+        "line": 25554,
+        "topLevel": false
+      },
+      {
+        "path": "crates/acp_thread/src/acp_thread.rs",
+        "line": 25790,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent_servers/src/acp/v1.rs",
+        "line": 3314,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent_servers/src/acp/v1.rs",
+        "line": 9329,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent_ui/src/conversation_view.rs",
+        "line": 518,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent_ui/src/conversation_view.rs",
+        "line": 551,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent_ui/src/conversation_view.rs",
+        "line": 568,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent_ui/src/conversation_view.rs",
+        "line": 20042,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent_ui/src/conversation_view/thread_view.rs",
+        "line": 4852,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent_ui/src/conversation_view/thread_view.rs",
+        "line": 11137,
+        "topLevel": false
+      }
+    ]
+  },
+  "crates/dev_container/src/devcontainer_manifest.rs#compose_fragment_declares_name": {
+    "calls": [
+      {
+        "path": "crates/dev_container/src/devcontainer_manifest.rs",
+        "line": 2546,
+        "topLevel": false
+      },
+      {
+        "path": "crates/dev_container/src/devcontainer_manifest.rs",
+        "line": 5656,
+        "topLevel": false
+      },
+      {
+        "path": "crates/dev_container/src/devcontainer_manifest.rs",
+        "line": 5661,
+        "topLevel": false
+      },
+      {
+        "path": "crates/dev_container/src/devcontainer_manifest.rs",
+        "line": 5665,
+        "topLevel": false
+      },
+      {
+        "path": "crates/dev_container/src/devcontainer_manifest.rs",
+        "line": 5669,
+        "topLevel": false
+      },
+      {
+        "path": "crates/dev_container/src/devcontainer_manifest.rs",
+        "line": 5672,
+        "topLevel": false
+      },
+      {
+        "path": "crates/dev_container/src/devcontainer_manifest.rs",
+        "line": 5677,
+        "topLevel": false
+      },
+      {
+        "path": "crates/dev_container/src/devcontainer_manifest.rs",
+        "line": 5682,
+        "topLevel": false
+      }
+    ]
+  },
+  "crates/context_server/src/transport/http.rs#HttpTransport::new_with_token_provider": {
+    "calls": [
+      {
+        "path": "crates/context_server/src/transport/http.rs",
+        "line": 74,
+        "topLevel": false
+      },
+      {
+        "path": "crates/context_server/src/transport/http.rs",
+        "line": 561,
+        "topLevel": false
+      },
+      {
+        "path": "crates/context_server/src/transport/http.rs",
+        "line": 624,
+        "topLevel": false
+      },
+      {
+        "path": "crates/context_server/src/transport/http.rs",
+        "line": 672,
+        "topLevel": false
+      },
+      {
+        "path": "crates/context_server/src/transport/http.rs",
+        "line": 717,
+        "topLevel": false
+      },
+      {
+        "path": "crates/context_server/src/transport/http.rs",
+        "line": 754,
+        "topLevel": false
+      },
+      {
+        "path": "crates/context_server/src/transport/http.rs",
+        "line": 840,
+        "topLevel": false
+      },
+      {
+        "path": "crates/project/src/context_server_store.rs",
+        "line": 1032,
+        "topLevel": false
+      },
+      {
+        "path": "crates/project/src/context_server_store.rs",
+        "line": 1574,
+        "topLevel": false
+      }
+    ]
+  },
+  "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs#Editor::hide_mouse_cursor": {
+    "calls": [
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 3397,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 3815,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 3931,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 3990,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 4876,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 4886,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 4896,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 4906,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 5286,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 8544,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 8640,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 8658,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 8667,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 8673,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 8778,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 8883,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 8957,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 8976,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 9125,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 9187,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 9204,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 9624,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 9911,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 9997,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 10104,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 10196,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 10254,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 10470,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 10476,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 10494,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 10691,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 10716,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 10746,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 10781,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 10795,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 10802,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 10816,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 10832,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 10875,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 10912,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 10940,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 10955,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 10974,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11014,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11043,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11060,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11098,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11138,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11166,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11225,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11242,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11259,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11276,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11293,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11318,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11339,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11353,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11367,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11381,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11395,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11419,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11439,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11461,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11483,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11509,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11526,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11543,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11562,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11585,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11606,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11627,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11648,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11669,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11719,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11744,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11769,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11790,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11811,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11832,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11853,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11867,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11878,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11935,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11945,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 11953,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 12024,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 12313,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 12367,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 12386,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 12585,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 12885,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 12948,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 13091,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 13338,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 13395,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 13416,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 13560,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 13570,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 13655,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 13716,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 14719,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 14741,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 14869,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 16102,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 16122,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+        "line": 17043,
+        "topLevel": false
+      }
+    ]
+  },
+  "crates/workspace/src/workspace.rs#Workspace::join_pane_into_next": {
+    "calls": [
+      {
+        "path": "crates/workspace/src/workspace.rs",
+        "line": 6501,
+        "topLevel": false
+      },
+      {
+        "path": "crates/workspace/src/workspace.rs",
+        "line": 17026,
+        "topLevel": false
+      },
+      {
+        "path": "crates/workspace/src/workspace.rs",
+        "line": 17039,
+        "topLevel": false
+      },
+      {
+        "path": "crates/workspace/src/workspace.rs",
+        "line": 17053,
+        "topLevel": false
+      },
+      {
+        "path": "crates/workspace/src/workspace.rs",
+        "line": 17068,
+        "topLevel": false
+      },
+      {
+        "path": "crates/workspace/src/workspace.rs",
+        "line": 17084,
+        "topLevel": false
+      }
+    ]
+  },
+  "crates/editor/src/code_lens.rs#code_lens_assertion_text": {
+    "calls": [
+      {
+        "path": "crates/editor/src/code_lens.rs",
+        "line": 828,
+        "topLevel": false
+      },
+      {
+        "path": "crates/editor/src/code_lens.rs",
+        "line": 895,
+        "topLevel": false
+      },
+      {
+        "path": "crates/editor/src/code_lens.rs",
+        "line": 915,
+        "topLevel": false
+      },
+      {
+        "path": "crates/editor/src/code_lens.rs",
+        "line": 968,
+        "topLevel": false
+      },
+      {
+        "path": "crates/editor/src/code_lens.rs",
+        "line": 998,
+        "topLevel": false
+      },
+      {
+        "path": "crates/editor/src/code_lens.rs",
+        "line": 1053,
+        "topLevel": false
+      },
+      {
+        "path": "crates/editor/src/code_lens.rs",
+        "line": 1087,
+        "topLevel": false
+      },
+      {
+        "path": "crates/editor/src/code_lens.rs",
+        "line": 1166,
+        "topLevel": false
+      },
+      {
+        "path": "crates/editor/src/code_lens.rs",
+        "line": 1201,
+        "topLevel": false
+      },
+      {
+        "path": "crates/editor/src/code_lens.rs",
+        "line": 1286,
+        "topLevel": false
+      },
+      {
+        "path": "crates/editor/src/code_lens.rs",
+        "line": 1300,
+        "topLevel": false
+      },
+      {
+        "path": "crates/editor/src/code_lens.rs",
+        "line": 1363,
+        "topLevel": false
+      },
+      {
+        "path": "crates/editor/src/code_lens.rs",
+        "line": 1461,
+        "topLevel": false
+      },
+      {
+        "path": "crates/editor/src/code_lens.rs",
+        "line": 1518,
+        "topLevel": false
+      },
+      {
+        "path": "crates/editor/src/code_lens.rs",
+        "line": 1989,
+        "topLevel": false
+      },
+      {
+        "path": "crates/editor/src/code_lens.rs",
+        "line": 2025,
+        "topLevel": false
+      },
+      {
+        "path": "crates/editor/src/code_lens.rs",
+        "line": 2047,
+        "topLevel": false
+      }
+    ]
+  },
+  "crates/acp_thread/src/acp_thread.rs#ToolCall::from_patch": {
+    "calls": [
+      {
+        "path": "crates/acp_thread/src/acp_thread.rs",
+        "line": 1452,
+        "topLevel": false
+      },
+      {
+        "path": "crates/acp_thread/src/acp_thread.rs",
+        "line": 6705,
+        "topLevel": false
+      },
+      {
+        "path": "crates/acp_thread/src/acp_thread.rs",
+        "line": 6780,
+        "topLevel": false
+      },
+      {
+        "path": "crates/acp_thread/src/acp_thread.rs",
+        "line": 6815,
+        "topLevel": false
+      },
+      {
+        "path": "crates/acp_thread/src/acp_thread.rs",
+        "line": 17870,
+        "topLevel": false
+      }
+    ]
+  },
+  "crates/remote/src/transport/ssh.rs#SshSocket::ssh_command_options": {
+    "calls": [
+      {
+        "path": "crates/remote/src/transport/ssh.rs",
+        "line": 487,
+        "topLevel": false
+      },
+      {
+        "path": "crates/remote/src/transport/ssh.rs",
+        "line": 502,
+        "topLevel": false
+      },
+      {
+        "path": "crates/remote/src/transport/ssh.rs",
+        "line": 540,
+        "topLevel": false
+      },
+      {
+        "path": "crates/remote/src/transport/ssh.rs",
+        "line": 571,
+        "topLevel": false
+      },
+      {
+        "path": "crates/remote/src/transport/ssh.rs",
+        "line": 585,
+        "topLevel": false
+      }
+    ]
+  },
+  "crates/agent_skills/agent_skills.rs#validate_description": {
+    "calls": [
+      {
+        "path": "crates/agent_skills/agent_skills.rs",
+        "line": 387,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent_skills/agent_skills.rs",
+        "line": 790,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent_skills/agent_skills.rs",
+        "line": 2364,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent_skills/agent_skills.rs",
+        "line": 2369,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent_skills/agent_skills.rs",
+        "line": 2370,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent_skills/agent_skills.rs",
+        "line": 2371,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent_skills/agent_skills.rs",
+        "line": 2376,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent_skills/agent_skills.rs",
+        "line": 2383,
+        "topLevel": false
+      },
+      {
+        "path": "crates/agent_skills/agent_skills.rs",
+        "line": 2386,
+        "topLevel": false
+      },
+      {
+        "path": "crates/settings_ui/src/pages/skill_creator.rs",
+        "line": 377,
+        "topLevel": false
+      },
+      {
+        "path": "crates/settings_ui/src/pages/skill_creator.rs",
+        "line": 393,
+        "topLevel": false
+      }
+    ]
+  },
+  "crates/git_ui_core/src/worktree_picker.rs#worktree_index": {
+    "calls": [
+      {
+        "path": "crates/git_ui_core/src/worktree_picker.rs",
+        "line": 3010,
+        "topLevel": false
+      },
+      {
+        "path": "crates/git_ui_core/src/worktree_picker.rs",
+        "line": 3031,
+        "topLevel": false
+      },
+      {
+        "path": "crates/git_ui_core/src/worktree_picker.rs",
+        "line": 3282,
+        "topLevel": false
+      },
+      {
+        "path": "crates/git_ui_core/src/worktree_picker.rs",
+        "line": 3325,
+        "topLevel": false
+      },
+      {
+        "path": "crates/git_ui_core/src/worktree_picker.rs",
+        "line": 3363,
+        "topLevel": false
+      },
+      {
+        "path": "crates/git_ui_core/src/worktree_picker.rs",
+        "line": 3390,
+        "topLevel": false
+      }
+    ]
+  },
+  "crates/language/src/language_settings.rs#LanguageSettings::resolve_language_servers": {
+    "calls": [
+      {
+        "path": "crates/language/src/language_settings.rs",
+        "line": 387,
+        "topLevel": false
+      },
+      {
+        "path": "crates/language/src/language_settings.rs",
+        "line": 1621,
+        "topLevel": false
+      },
+      {
+        "path": "crates/language/src/language_settings.rs",
+        "line": 1630,
+        "topLevel": false
+      },
+      {
+        "path": "crates/language/src/language_settings.rs",
+        "line": 1649,
+        "topLevel": false
+      },
+      {
+        "path": "crates/language/src/language_settings.rs",
+        "line": 1663,
+        "topLevel": false
+      }
+    ]
+  },
+  "crates/lsp/src/lsp.rs#LanguageServer::default_initialize_params": {
+    "calls": [
+      {
+        "path": "crates/copilot/src/copilot.rs",
+        "line": 684,
+        "topLevel": false
+      },
+      {
+        "path": "crates/lsp/src/lsp.rs",
+        "line": 2222,
+        "topLevel": false
+      },
+      {
+        "path": "crates/lsp/src/lsp.rs",
+        "line": 2417,
+        "topLevel": false
+      },
+      {
+        "path": "crates/lsp/src/lsp.rs",
+        "line": 2631,
+        "topLevel": false
+      },
+      {
+        "path": "crates/prettier/src/prettier.rs",
+        "line": 346,
+        "topLevel": false
+      },
+      {
+        "path": "crates/project/src/lsp_store.rs",
+        "line": 664,
+        "topLevel": false
+      }
+    ]
+  },
+  "crates/util/src/paths.rs#strip_path_suffix": {
+    "calls": [
+      {
+        "path": "crates/util/src/paths.rs",
+        "line": 3416,
+        "topLevel": false
+      },
+      {
+        "path": "crates/util/src/paths.rs",
+        "line": 3420,
+        "topLevel": false
+      },
+      {
+        "path": "crates/util/src/paths.rs",
+        "line": 3424,
+        "topLevel": false
+      },
+      {
+        "path": "crates/util/src/paths.rs",
+        "line": 3428,
+        "topLevel": false
+      },
+      {
+        "path": "crates/util/src/paths.rs",
+        "line": 3432,
+        "topLevel": false
+      },
+      {
+        "path": "crates/util/src/paths.rs",
+        "line": 3436,
+        "topLevel": false
+      },
+      {
+        "path": "crates/util/src/paths.rs",
+        "line": 3440,
+        "topLevel": false
+      }
+    ]
+  },
+  "crates/settings_ui/src/settings_ui.rs#SettingsWindow::open_navbar_entry_page": {
+    "calls": [
+      {
+        "path": "crates/settings_ui/src/settings_ui.rs",
+        "line": 2752,
+        "topLevel": false
+      },
+      {
+        "path": "crates/settings_ui/src/settings_ui.rs",
+        "line": 2787,
+        "topLevel": false
+      },
+      {
+        "path": "crates/settings_ui/src/settings_ui.rs",
+        "line": 2869,
+        "topLevel": false
+      },
+      {
+        "path": "crates/settings_ui/src/settings_ui.rs",
+        "line": 3375,
+        "topLevel": false
+      },
+      {
+        "path": "crates/settings_ui/src/settings_ui.rs",
+        "line": 4532,
+        "topLevel": false
+      }
+    ]
+  },
+  "crates/language_models/src/provider/bedrock.rs#finish_listing": {
+    "calls": [
+      {
+        "path": "crates/language_models/src/provider/bedrock.rs",
+        "line": 4431,
+        "topLevel": false
+      },
+      {
+        "path": "crates/language_models/src/provider/bedrock.rs",
+        "line": 4436,
+        "topLevel": false
+      },
+      {
+        "path": "crates/language_models/src/provider/bedrock.rs",
+        "line": 4452,
+        "topLevel": false
+      },
+      {
+        "path": "crates/language_models/src/provider/bedrock.rs",
+        "line": 4486,
+        "topLevel": false
+      },
+      {
+        "path": "crates/language_models/src/provider/bedrock.rs",
+        "line": 4503,
+        "topLevel": false
+      }
+    ]
+  }
+}

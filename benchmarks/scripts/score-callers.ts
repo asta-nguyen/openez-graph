@@ -74,7 +74,7 @@ function codegraphCallers(): (key: string) => Promise<Reported[]> {
 function graphifyCallers(): (key: string) => Promise<Reported[]> {
   return async (key) => {
     const [file, qualified] = key.split("#");
-    const name = qualified!.split(".").at(-1)!;
+    const name = qualified!.split(/\.|::/).at(-1)!;
     let out = "";
     try {
       out = execFileSync(

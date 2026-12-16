@@ -1,0 +1,77 @@
+[
+  {
+    "file": "crates/acp_thread/src/acp_thread.rs",
+    "name": "PermissionRequest::legacy_tool_call_id",
+    "line": 1262
+  },
+  {
+    "file": "crates/dev_container/src/devcontainer_manifest.rs",
+    "name": "compose_fragment_declares_name",
+    "line": 2980
+  },
+  {
+    "file": "crates/context_server/src/transport/http.rs",
+    "name": "HttpTransport::new_with_token_provider",
+    "line": 77
+  },
+  {
+    "file": "crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs",
+    "name": "Editor::hide_mouse_cursor",
+    "line": 2022
+  },
+  {
+    "file": "crates/workspace/src/workspace.rs",
+    "name": "Workspace::join_pane_into_next",
+    "line": 6687
+  },
+  {
+    "file": "crates/editor/src/code_lens.rs",
+    "name": "code_lens_assertion_text",
+    "line": 2140
+  },
+  {
+    "file": "crates/acp_thread/src/acp_thread.rs",
+    "name": "ToolCall::from_patch",
+    "line": 1466
+  },
+  {
+    "file": "crates/remote/src/transport/ssh.rs",
+    "name": "SshSocket::ssh_command_options",
+    "line": 1659
+  },
+  {
+    "file": "crates/agent_skills/agent_skills.rs",
+    "name": "validate_description",
+    "line": 607
+  },
+  {
+    "file": "crates/git_ui_core/src/worktree_picker.rs",
+    "name": "worktree_index",
+    "line": 2944
+  },
+  {
+    "file": "crates/language/src/language_settings.rs",
+    "name": "LanguageSettings::resolve_language_servers",
+    "line": 390
+  },
+  {
+    "file": "crates/lsp/src/lsp.rs",
+    "name": "LanguageServer::default_initialize_params",
+    "line": 876
+  },
+  {
+    "file": "crates/util/src/paths.rs",
+    "name": "strip_path_suffix",
+    "line": 188
+  },
+  {
+    "file": "crates/settings_ui/src/settings_ui.rs",
+    "name": "SettingsWindow::open_navbar_entry_page",
+    "line": 2707
+  },
+  {
+    "file": "crates/language_models/src/provider/bedrock.rs",
+    "name": "finish_listing",
+    "line": 4261
+  }
+]
