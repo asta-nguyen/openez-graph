@@ -77,7 +77,11 @@ oz setup claude . >"$work/setup.log" 2>&1 || {
 grep -q "serve" "$home/.claude.json" || fail "no MCP server in .claude.json"
 
 hook=$(ls "$home"/.openez/hooks/claude-prompt-reminder.mjs)
-hook_out=$(printf '{"session_id":"s","cwd":"%s","hook_event_name":"UserPromptSubmit","prompt":"where is the scale helper defined in this project?"}' "$project" |
+# The agent sends the working directory as a native path; Git Bash on Windows would send
+# /tmp/..., which a Windows program cannot resolve.
+hook_cwd=$project
+if command -v cygpath >/dev/null 2>&1; then hook_cwd=$(cygpath -m "$project"); fi
+hook_out=$(printf '{"session_id":"s","cwd":"%s","hook_event_name":"UserPromptSubmit","prompt":"where is the scale helper defined in this project?"}' "$hook_cwd" |
   oz "$hook")
 echo "$hook_out" | grep -q "OpenEZ" || fail "hook printed: $hook_out"
 
