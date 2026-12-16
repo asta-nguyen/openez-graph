@@ -29,6 +29,7 @@ describe("createWatchIgnore", () => {
     expect(ignore(path.join(root, ".openez"))).toBe(true);
     expect(ignore(path.join(root, ".openez", "index.sqlite"))).toBe(true);
     expect(ignore(path.join(root, "packages", "x", "dist", "out.js"))).toBe(true);
+    expect(ignore(path.join(root, "crate", "target", "debug", "app"))).toBe(true);
     expect(ignore(path.join(root, "src", "a.ts"))).toBe(false);
     expect(ignore(path.join(root, "src", "distance.ts"))).toBe(false);
 

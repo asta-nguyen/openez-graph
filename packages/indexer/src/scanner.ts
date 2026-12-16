@@ -35,25 +35,20 @@ const ALLOWED_EXTENSIONS = new Set([
   ...scriptExtensions.keys(),
 ]);
 
+const EXCLUDED_DIRS = new Set([
+  "node_modules",
+  ".git",
+  ".next",
+  "dist",
+  "build",
+  "coverage",
+  ".turbo",
+  ".openez",
+  "target",
+]);
+
 const DEFAULT_EXCLUDE_PATTERNS = [
-  "**/node_modules",
-  "**/node_modules/**",
-  "**/.git",
-  "**/.git/**",
-  "**/.next",
-  "**/.next/**",
-  "**/dist",
-  "**/dist/**",
-  "**/build",
-  "**/build/**",
-  "**/coverage",
-  "**/coverage/**",
-  "**/.turbo",
-  "**/.turbo/**",
-  "**/.openez",
-  "**/.openez/**",
-  "**/target",
-  "**/target/**",
+  ...[...EXCLUDED_DIRS].flatMap((dir) => [`**/${dir}`, `**/${dir}/**`]),
   "**/pnpm-lock.yaml",
   "**/package-lock.json",
   "**/yarn.lock",
@@ -152,17 +147,6 @@ function translatedDocsSection(found: TranslatedDocs): string {
   ].join("\n");
 }
 
-const WATCH_IGNORED_DIRS = new Set([
-  "node_modules",
-  ".git",
-  ".next",
-  "dist",
-  "build",
-  "coverage",
-  ".turbo",
-  ".openez",
-]);
-
 /**
  * `ignored` predicate for watching `rootPath` with chokidar 4, which no longer expands globs.
  * Ignores those directories themselves and everything under them, judged relative to the root
@@ -173,7 +157,7 @@ export function createWatchIgnore(rootPath: string): (filePath: string) => boole
     path
       .relative(rootPath, filePath)
       .split(/[\\/]/)
-      .some((segment) => WATCH_IGNORED_DIRS.has(segment));
+      .some((segment) => EXCLUDED_DIRS.has(segment));
 }
 
 /** Creates `<root>/.openezignore` with common patterns; returns false when one already exists. */

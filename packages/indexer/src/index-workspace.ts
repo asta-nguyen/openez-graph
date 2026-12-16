@@ -707,6 +707,21 @@ export async function indexWorkspace(input: {
   let indexingOwnerToken: string | undefined;
   let indexingHeartbeat: ReturnType<typeof setInterval> | undefined;
   let indexingLeaseLost = false;
+  let invalidation: "parser" | "artifacts" | undefined;
+
+  // A reader can build from the reset or partially written index, even on a failed run.
+  const invalidatePartialGraph = async () => {
+    if (invalidation !== "artifacts" || !registry || !claimedWorkspaceId) return;
+    const current = await registry.getWorkspace(claimedWorkspaceId);
+    if (!current || current.indexBuildOwner !== indexingOwnerToken) return;
+    if (
+      current.graphStatus === "running" ||
+      (current.graphStatus === "completed" && current.graphGeneration === current.indexGeneration)
+    ) {
+      await registry.invalidateWorkspaceGraph(claimedWorkspaceId);
+    }
+  };
+
   try {
     const activeRegistry = createRegistryRepository();
     registry = activeRegistry;
@@ -775,13 +790,10 @@ export async function indexWorkspace(input: {
     const chunkingFingerprint = hashContent(JSON.stringify(settings.chunking));
     const forceRechunk =
       runMode === "incremental" && repo.getMeta("chunking_fingerprint") !== chunkingFingerprint;
-    let graphInvalidated = false;
-    let invalidatedGeneration = 0;
 
-    const invalidateGraph = async () => {
-      if (graphInvalidated) return;
-      invalidatedGeneration = await activeRegistry.invalidateWorkspaceGraph(workspace.id);
-      graphInvalidated = true;
+    const invalidateGraph = async (reason: "parser" | "artifacts") => {
+      if (!invalidation) await activeRegistry.invalidateWorkspaceGraph(workspace.id);
+      if (invalidation !== "artifacts") invalidation = reason;
     };
 
     const reportProgress = async (message: string, progress: number) => {
@@ -791,13 +803,13 @@ export async function indexWorkspace(input: {
     if (runMode === "full") {
       await assertIndexingLease();
       repo.resetIndexArtifacts();
-      await invalidateGraph();
+      await invalidateGraph("artifacts");
     }
 
     // A parser upgrade changes what the graph holds (new edge kinds, better
     // call extraction) even when no file changed: rebuild it once.
     if (repo.getMeta("graph_parser_versions") !== GRAPH_PARSER_VERSIONS) {
-      await invalidateGraph();
+      await invalidateGraph("parser");
       repo.setMeta("graph_parser_versions", GRAPH_PARSER_VERSIONS);
     }
 
@@ -835,7 +847,7 @@ export async function indexWorkspace(input: {
           repo.deleteStaleFtsRows();
           repo.restoreFtsTriggersOnly({ withinTransaction: true });
         });
-        await invalidateGraph();
+        await invalidateGraph("artifacts");
       }
     }
 
@@ -968,7 +980,7 @@ export async function indexWorkspace(input: {
       await assertIndexingLease();
       const _T4 = Date.now();
       if (parseTasks.length > 0) {
-        await invalidateGraph();
+        await invalidateGraph("artifacts");
         // ── Phase 4: Write all results to DB (main thread, transactioned) ──
         bulkWriteMode = true;
         repo.setOptimizedWriteMode(true);
@@ -1167,18 +1179,7 @@ export async function indexWorkspace(input: {
         embeddingsWritten: 0,
       });
 
-      // A graph build that ran while this run was writing saw a partial index. Now
-      // that every write is committed, move the generation past it so it rebuilds.
-      if (graphInvalidated) {
-        const current = await activeRegistry.getWorkspace(workspace.id);
-        if (
-          current?.graphStatus === "running" ||
-          (current?.graphStatus === "completed" &&
-            current.graphGeneration === invalidatedGeneration)
-        ) {
-          await activeRegistry.invalidateWorkspaceGraph(workspace.id);
-        }
-      }
+      await invalidatePartialGraph();
 
       const docCount = await repo.getDocumentCount();
       const chunkCountResult = await repo.getChunkCount();
@@ -1224,9 +1225,6 @@ export async function indexWorkspace(input: {
         errorMessage,
       });
 
-      if (indexingOwnerToken) {
-        await activeRegistry.failIndexing(workspace.id, indexingOwnerToken, errorMessage);
-      }
       throw error;
     }
 
@@ -1241,6 +1239,20 @@ export async function indexWorkspace(input: {
       embeddingsWritten: 0,
       embeddingFailures: 0,
     };
+  } catch (error) {
+    if (registry && claimedWorkspaceId && indexingOwnerToken) {
+      try {
+        await invalidatePartialGraph();
+        await registry.failIndexing(
+          claimedWorkspaceId,
+          indexingOwnerToken,
+          error instanceof Error ? error.message : String(error),
+        );
+      } catch {
+        // Preserve the original error; the finally block retries lease release.
+      }
+    }
+    throw error;
   } finally {
     if (indexingHeartbeat) clearInterval(indexingHeartbeat);
     if (registry && indexingClaimed && claimedWorkspaceId) {

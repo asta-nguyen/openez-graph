@@ -144,6 +144,53 @@ describe("graph lifecycle persistence", () => {
     expect(labels.some((label) => label.includes("importantSymbol"))).toBe(true);
   });
 
+  it("discards a mid-reindex graph even if finalization fails after writes commit", async () => {
+    fs.writeFileSync(
+      path.join(workspaceRoot, "symbol.ts"),
+      "export function importantSymbol() {}\n",
+    );
+    const registry = createRegistryRepository();
+    const { id } = await registry.ensureWorkspace({ rootPath: workspaceRoot });
+    await expect(
+      indexWorkspace({
+        workspaceId: id,
+        mode: "full",
+        onProgress: async ({ progress }) => {
+          if (progress === 5) await ensureGraphReady(id);
+          if (progress === 98) throw new Error("finalization failed");
+        },
+      }),
+    ).rejects.toThrow("finalization failed");
+
+    expect((await registry.getWorkspace(id))?.indexingStatus).toBe("failed");
+    await ensureGraphReady(id);
+    const repo = createWorkspaceRepository(workspaceRoot);
+    expect(
+      await repo.queryRaw("SELECT label FROM graph_nodes WHERE label = 'importantSymbol'"),
+    ).toHaveLength(1);
+  });
+
+  it("keeps a graph built during a parser-only refresh", async () => {
+    fs.writeFileSync(path.join(workspaceRoot, "symbol.ts"), "export function symbol() {}\n");
+    const registry = createRegistryRepository();
+    const { id } = await registry.ensureWorkspace({ rootPath: workspaceRoot });
+    await indexWorkspaceWithGraph({ workspaceId: id });
+    const before = (await registry.getWorkspace(id))!;
+    createWorkspaceRepository(workspaceRoot).setMeta("graph_parser_versions", "outdated");
+
+    await indexWorkspace({
+      workspaceId: id,
+      onProgress: async ({ progress }) => {
+        if (progress === 5) await ensureGraphReady(id);
+      },
+    });
+
+    const after = (await registry.getWorkspace(id))!;
+    expect(after.indexGeneration).toBe(before.indexGeneration + 1);
+    expect(after.graphStatus).toBe("completed");
+    expect(after.graphGeneration).toBe(after.indexGeneration);
+  });
+
   it("stops a graph build still running when the reindex commits from publishing", async () => {
     fs.writeFileSync(path.join(workspaceRoot, "symbol.ts"), "export function symbol() {}\n");
     const registry = createRegistryRepository();

@@ -787,8 +787,15 @@ describe("indexWorkspace", () => {
       await repo.getChunksByDocument((await repo.getDocumentByPath("gone.ts"))!.id)
     ).map((chunk) => chunk.id);
 
+    const triggers = () =>
+      repo.queryRaw(
+        "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_fts_*' ORDER BY name",
+      );
+    const before = await triggers();
+    expect(before).toHaveLength(3);
     fs.unlinkSync(path.join(workspaceRoot, "gone.ts"));
     await indexWorkspace({ workspaceId: workspace.id, mode: "incremental" });
+    expect(await triggers()).toEqual(before);
 
     const count = async (sql: string, params: unknown[] = []) =>
       Number((await repo.queryRaw(sql, params))[0]!.c);
@@ -808,7 +815,7 @@ describe("indexWorkspace", () => {
       (await repo.fullTextSearch("keepFn7", 5)).some((hit) => hit.content.includes("keepFn7")),
     ).toBe(true);
 
-    // Triggers are back: a later change keeps FTS in step.
+    // A later bulk write must still keep FTS in step.
     fs.writeFileSync(path.join(workspaceRoot, "added.ts"), "export function addedLater() {}\n");
     await indexWorkspace({ workspaceId: workspace.id, mode: "incremental" });
     await waitForFts(workspace.id);
