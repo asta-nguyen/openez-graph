@@ -1,6 +1,6 @@
-# Public benchmark: OpenEZ vs CodeGraph
+# Public benchmark: OpenEZ vs CodeGraph and Graphify
 
-Everything here runs on two public repositories pinned in [`repos.json`](repos.json), so anyone can
+Everything here runs on public repositories pinned in [`repos.json`](repos.json), so anyone can
 repeat it. Date: December 2026. OpenEZ: this repository's `beta` branch, no embeddings
 (`EMBEDDING_PROVIDER=none`). CodeGraph: `@colbymchenry/codegraph` 1.6.7, telemetry off.
 
@@ -8,6 +8,7 @@ repeat it. Date: December 2026. OpenEZ: this repository's `beta` branch, no embe
 | ---------- | ---------- | --------- |
 | excalidraw | TypeScript | `0d01218` |
 | fastapi    | Python     | `fa94265` |
+| zed        | Rust       | `329ef48` |
 
 There are two suites:
 
@@ -41,8 +42,44 @@ language service for excalidraw ([`ts-callers.ts`](scripts/ts-callers.ts)) and j
   class fields. That was 693 of its 724 misses on excalidraw.
 - CodeGraph's lower precision comes mostly from listing `import` lines as call sites and from
   attributing module-level calls to the whole file.
-- All 8 OpenEZ misses on fastapi are recursive calls (a function calling itself). OpenEZ's parsers
-  drop self-calls on purpose; this is a known gap.
+- OpenEZ used to miss 8 recursive calls on fastapi (recall 0.938); self-calls are kept since `beta`.
+
+### Who calls a function: Rust (zed)
+
+[zed](https://github.com/zed-industries/zed) at `329ef48` is the whole workspace: 240 crates, 1,772
+`.rs` files, about 1.7 million lines. Rust has no reference search as cheap as the TypeScript
+language service, so the truth is syntactic ([`syntax-callers.ts`](scripts/syntax-callers.ts)):
+15 function names, each defined exactly once in the repository (snake_case, 10 characters or more,
+not a test), with every `call_expression` whose last segment is the name, plus `name(` inside a
+macro's arguments. Names that are defined once leave no doubt about which definition a call means;
+grep counts for the symbols match.
+
+| Symbols, call sites | Tool               | Recall | Caller precision | Line precision |
+| ------------------- | ------------------ | -----: | ---------------: | -------------: |
+| 15, 214             | OpenEZ before this |  0.650 |            1.000 |              – |
+|                     | OpenEZ             |  0.995 |            1.000 |              – |
+|                     | CodeGraph          |  0.995 |            0.984 |          0.986 |
+|                     | Graphify           |  0.762 |            1.000 |          1.000 |
+
+| Tool      | Full index | One-file update | Index size |
+| --------- | ---------: | --------------: | ---------: |
+| OpenEZ    |       29 s |           1.7 s |     627 MB |
+| CodeGraph |       90 s |           8.2 s |     546 MB |
+| Graphify  |      105 s |            66 s |     343 MB |
+
+One run each (zed is large); update is the median of three for OpenEZ and CodeGraph, one run for
+Graphify (`graphify update .`). OpenEZ's misses before this were calls inside macros
+(`assert_eq!(f(x), …)`), method calls on a local or a field (`editor.f()`), calls on a call result
+(`a().f()`), and calls into another workspace crate. The one remaining miss is a method on a call
+result in another crate, which OpenEZ does not place by name because builder types from
+dependencies (`div().on_action(…)`) would collide.
+
+These symbols favour resolving by name, because each name exists once. To check that OpenEZ's
+name-based Rust fallback does not invent callers elsewhere, 40 random edges it added across the
+whole graph were read by hand: all pointed at the right method. The fallback only fires for
+multi-word names that are not std-style (`as_*`, `unwrap_*`, …), in a crate the caller depends on
+by path, never for a receiver whose declared type is another type, and never for a method the
+workspace also calls on a dependency's type.
 
 ### Finding the right file
 
@@ -120,6 +157,13 @@ bun benchmarks/scripts/run-retrieval.ts excalidraw benchmarks/questions/excalidr
 
 # Speed and size
 benchmarks/scripts/run-perf.sh excalidraw packages/element/src/mutateElement.ts
+```
+
+For zed, clone `https://github.com/zed-industries/zed.git` at `329ef48`, then:
+
+```sh
+bun benchmarks/scripts/syntax-callers.ts rust zed benchmarks/callers/zed-symbols.json /tmp/zed.json 15
+bun benchmarks/scripts/score-callers.ts zed /tmp/zed.json openez
 ```
 
 The committed `callers/*-truth.json` files are the truth used for the tables above.

@@ -9,7 +9,12 @@ import {
   type RustResolver,
   type RustResolverFileInput,
 } from "../packages/indexer/src/rust-resolver";
-import { markRustCallShadowing, parseRust } from "../packages/indexer/src/languages";
+import {
+  addRustMacroCalls,
+  markRustCallShadowing,
+  normalizeRustCallName,
+  parseRust,
+} from "../packages/indexer/src/languages";
 import { rmTempDir } from "./helpers/temp-cleanup";
 
 /**
@@ -201,7 +206,7 @@ fn bin_helper() {}
     expect(r.resolveCall("src/main.rs", "main", "crate::root_fn")).toBeNull();
   });
 
-  test("sibling crates are external — names never cross crate boundaries", () => {
+  test("sibling workspace crates resolve by their library name", () => {
     const root = makeWorkspace({
       "a/Cargo.toml": '[package]\nname = "a"\n',
       "a/src/lib.rs": "pub mod m;\n",
@@ -216,8 +221,14 @@ fn bin_helper() {}
       filePath: "b/src/m.rs",
       name: "shared",
     });
-    // `a::m::shared` — `a` is not b's package name, child, item or binding.
-    expect(r.resolveCall("b/src/lib.rs", "go", "a::m::shared")).toBeNull();
+    // `a::m::shared` — `a` is another workspace crate, so the path walks
+    // from a's library root.
+    expect(r.resolveCall("b/src/lib.rs", "go", "a::m::shared")).toEqual({
+      filePath: "a/src/m.rs",
+      name: "shared",
+    });
+    // An unknown crate stays external.
+    expect(r.resolveCall("b/src/lib.rs", "go", "serde::m::shared")).toBeNull();
   });
 
   test("dashes in [package] name become underscores for own-library paths", () => {
@@ -881,5 +892,161 @@ impl Worker {
       filePath: "src/lib.rs",
       name: "Worker::run",
     });
+  });
+});
+
+describe("rust-resolver fallbacks for calls the module rules cannot place", () => {
+  test("[lib] path and [lib] name set the crate root and its name", () => {
+    const root = makeWorkspace({
+      "core/Cargo.toml":
+        '[package]\nname = "core-pkg"\n\n[lib]\nname = "core_lib"\npath = "core.rs"\n',
+      "core/core.rs": "pub mod util;\n",
+      "core/util.rs": "pub fn helper_fn() {}\n",
+      "app/Cargo.toml": '[package]\nname = "app"\n',
+      "app/src/lib.rs": "pub fn go() {\n    core_lib::util::helper_fn();\n}\n",
+    });
+    const r = resolverFor(root);
+    expect(r.resolveCall("app/src/lib.rs", "go", "core_lib::util::helper_fn")).toEqual({
+      filePath: "core/util.rs",
+      name: "helper_fn",
+    });
+  });
+
+  test("receiver calls resolve only through a method defined once", () => {
+    const root = makeWorkspace({
+      "Cargo.toml": '[package]\nname = "app"\n',
+      "src/lib.rs": `pub struct Editor;
+pub struct Pane;
+impl Editor {
+    pub fn hide_mouse_cursor(&self) {}
+    pub fn update(&self) {}
+}
+impl Pane {
+    pub fn update(&self) {}
+}
+pub fn go(editor: &Editor) {
+    editor.hide_mouse_cursor();
+}
+`,
+    });
+    const r = resolverFor(root);
+    // A local receiver of unknown type: the one `hide_mouse_cursor`.
+    expect(r.resolveCall("src/lib.rs", "go", "editor.hide_mouse_cursor", true)).toEqual({
+      filePath: "src/lib.rs",
+      name: "Editor::hide_mouse_cursor",
+    });
+    expect(r.resolveCall("src/lib.rs", "go", "_.hide_mouse_cursor")).toEqual({
+      filePath: "src/lib.rs",
+      name: "Editor::hide_mouse_cursor",
+    });
+    expect(r.resolveCall("src/lib.rs", "go", "self.pane.hide_mouse_cursor")).toEqual({
+      filePath: "src/lib.rs",
+      name: "Editor::hide_mouse_cursor",
+    });
+    // `editor: &Editor` names the type, so even a common name resolves.
+    expect(r.resolveCall("src/lib.rs", "go", "editor.update", true)).toEqual({
+      filePath: "src/lib.rs",
+      name: "Editor::update",
+    });
+    // Without a declared type, two types define `update`: no edge.
+    expect(r.resolveCall("src/lib.rs", "go", "pane.update", true)).toBeNull();
+    expect(r.resolveCall("src/lib.rs", "go", "_.update")).toBeNull();
+    // Too short or common names never resolve by name alone.
+    expect(r.resolveCall("src/lib.rs", "go", "x.len")).toBeNull();
+  });
+
+  test("name-only receiver calls need a crate dependency; call results stay in-crate", () => {
+    const root = makeWorkspace({
+      "ui/Cargo.toml": '[package]\nname = "ui"\n',
+      "ui/src/lib.rs":
+        "pub struct Modal;\nimpl Modal {\n    pub fn on_custom_action(&self) {}\n}\npub fn inner() {\n    modal().on_custom_action();\n}\n",
+      "app/Cargo.toml": '[package]\nname = "app"\n\n[dependencies]\nui.workspace = true\n',
+      "app/src/lib.rs": "pub fn go() {}\n",
+      "Cargo.toml":
+        '[workspace]\nmembers = ["ui", "app", "other"]\n\n[workspace.dependencies]\nui = { path = "ui" }\n',
+      // `other` names a git crate called `ui`, not the local one.
+      "other/Cargo.toml":
+        '[package]\nname = "other"\n\n[dependencies]\nui = { git = "https://example.com/ui" }\n',
+      "other/src/lib.rs": "pub fn go() {}\n",
+    });
+    const r = resolverFor(root);
+    const target = { filePath: "ui/src/lib.rs", name: "Modal::on_custom_action" };
+    expect(r.resolveCall("app/src/lib.rs", "go", "modal.on_custom_action", true)).toEqual(target);
+    expect(r.resolveCall("ui/src/lib.rs", "inner", "_.on_custom_action")).toEqual(target);
+    // A call result in another crate may be any builder type.
+    expect(r.resolveCall("app/src/lib.rs", "go", "_.on_custom_action")).toBeNull();
+    // `other` depends on a different `ui`.
+    expect(r.resolveCall("other/src/lib.rs", "go", "modal.on_custom_action", true)).toBeNull();
+  });
+
+  test("Type::method resolves through a workspace-unique label", () => {
+    const root = makeWorkspace({
+      "Cargo.toml": '[package]\nname = "app"\n',
+      "src/lib.rs": "pub mod model;\npub mod user;\n",
+      "src/model.rs": "pub struct ToolCall;\nimpl ToolCall {\n    pub fn from_patch() {}\n}\n",
+      "src/user.rs": "use crate::prelude::*;\npub fn go() {\n    ToolCall::from_patch();\n}\n",
+    });
+    const r = resolverFor(root);
+    expect(r.resolveCall("src/user.rs", "go", "ToolCall::from_patch")).toEqual({
+      filePath: "src/model.rs",
+      name: "ToolCall::from_patch",
+    });
+  });
+
+  test("a glob import finds a crate-unique free function", () => {
+    const root = makeWorkspace({
+      "Cargo.toml": '[package]\nname = "app"\n',
+      "src/lib.rs": "pub mod a;\npub mod b;\n",
+      "src/a.rs": "pub fn compose_name() {}\npub fn dup_name() {}\n",
+      "src/b.rs": "use super::*;\npub fn dup_name() {}\npub fn go() {\n    compose_name();\n}\n",
+    });
+    const r = resolverFor(root);
+    expect(r.resolveCall("src/b.rs", "go", "compose_name")).toEqual({
+      filePath: "src/a.rs",
+      name: "compose_name",
+    });
+    // A name the file defines itself stays local.
+    expect(r.resolveCall("src/b.rs", "go", "dup_name")).toEqual({
+      filePath: "src/b.rs",
+      name: "dup_name",
+    });
+  });
+});
+
+describe("rust call extraction inside macros and chains", () => {
+  test("calls inside macro arguments become call expressions", () => {
+    const content = `fn check_all() {
+    assert_eq!(compute_total(1), 2);
+    assert!(self_check().is_ready());
+    let v = vec![make_item(1), make_item(2)];
+    println!("{}", format_value(v.len()));
+    // not_a_call(1) in a comment
+    let s = "skip_me(1)";
+}
+
+macro_rules! define {
+    ($x:expr) => { inner_call($x) };
+}
+`;
+    const parsed = parseRust(content);
+    const calls: Array<{ callerName: string; calleeName: string }> = [];
+    addRustMacroCalls(content, parsed.definedSymbols, calls);
+    const names = calls.map((c) => `${c.callerName}->${c.calleeName}`).sort();
+    expect(names).toEqual([
+      "check_all->_.is_ready",
+      "check_all->compute_total",
+      "check_all->format_value",
+      "check_all->make_item",
+      "check_all->self_check",
+      "check_all->v.len",
+    ]);
+  });
+
+  test("a method on a call result normalizes to `_.method`", () => {
+    expect(normalizeRustCallName("foo().bar")).toBe("_.bar");
+    expect(normalizeRustCallName("items[0].bar")).toBe("_.bar");
+    expect(normalizeRustCallName("x?.bar_baz")).toBe("_.bar_baz");
+    expect(normalizeRustCallName("crate::a::b")).toBe("crate::a::b");
+    expect(normalizeRustCallName("(|x| x)")).toBe("");
   });
 });

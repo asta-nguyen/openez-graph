@@ -273,7 +273,23 @@ fn normalize_rust_call(value: &str) -> String {
       .split("::")
       .flat_map(|p| p.split('.'))
       .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
-  if valid { result } else { String::new() }
+  if valid {
+    return result;
+  }
+  // A method called on an expression that is not a plain path
+  // (`foo().bar`, `x?.bar`) becomes `_.bar`: only the method name can place it.
+  match result.rfind('.') {
+    Some(dot) if dot > 0 => {
+      let method = &result[dot + 1..];
+      let starts_ok = method.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+      if starts_ok && method.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        format!("_.{method}")
+      } else {
+        String::new()
+      }
+    }
+    _ => String::new(),
+  }
 }
 
 // ── Config builders ──

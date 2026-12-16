@@ -66,6 +66,14 @@ interface RustCrate {
   dir: string;
   /** `[package] name` with dashes converted to underscores. */
   packageName: string;
+  /** `[lib] path` relative to the crate directory, when set. */
+  libPath?: string;
+  /** `[package] name`, dashes as underscores (dependency keys use it). */
+  cargoPackage?: string;
+  /** Dependencies that point at a local crate (a `path`, directly or via the workspace table). */
+  dependencies?: Set<string>;
+  dependencyTable?: Map<string, CargoDependencySource>;
+  workspaceDependencies?: Map<string, CargoDependencySource>;
   libRoot?: RustModule;
   roots: RustModule[];
 }
@@ -80,14 +88,80 @@ interface RustModule {
   bindings: Map<string, Set<string>>;
 }
 
+function cargoSection(toml: string, header: string): string | null {
+  const match = new RegExp(`^[ \\t]*\\[${header}\\][ \\t]*$`, "m").exec(toml);
+  if (!match) return null;
+  const rest = toml.slice(match.index + match[0].length);
+  const sectionEnd = rest.search(/^[ \t]*\[/m);
+  return sectionEnd === -1 ? rest : rest.slice(0, sectionEnd);
+}
+
+function cargoValue(section: string | null, key: string): string | null {
+  if (!section) return null;
+  return new RegExp(`^\\s*${key}\\s*=\\s*"([^"]+)"`, "m").exec(section)?.[1] ?? null;
+}
+
 function readCargoPackageName(toml: string): string | null {
-  const packageMatch = /^\s*\[package\]\s*$/m.exec(toml);
-  if (!packageMatch) return null;
-  const rest = toml.slice(packageMatch.index + packageMatch[0].length);
-  const sectionEnd = rest.search(/^\s*\[/m);
-  const section = sectionEnd === -1 ? rest : rest.slice(0, sectionEnd);
-  const nameMatch = /^\s*name\s*=\s*"([^"]+)"/m.exec(section);
-  return nameMatch ? nameMatch[1].replace(/-/g, "_") : null;
+  // `[lib] name` renames the crate as other crates `use` it.
+  const name =
+    cargoValue(cargoSection(toml, "lib"), "name") ??
+    cargoValue(cargoSection(toml, "package"), "name");
+  return name ? name.replace(/-/g, "_") : null;
+}
+
+type CargoDependencySource = "path" | "workspace" | "external";
+
+/**
+ * Dependencies from every `[dependencies]`-style table (`[dev-dependencies]`,
+ * `[target.'…'.dependencies]`), keyed with dashes as underscores, and where
+ * each comes from: a local `path`, the workspace table (`x.workspace = true`),
+ * or a registry/git source. With `table`, reads that one table instead
+ * (`workspace.dependencies`).
+ */
+function readCargoDependencies(toml: string, table?: string): Map<string, CargoDependencySource> {
+  const deps = new Map<string, CargoDependencySource>();
+  const isDepsTable = (name: string) =>
+    table ? name === table : /(?:^|\.)(?:dev-|build-)?dependencies$/.test(name);
+  let inDeps = false;
+  let dottedName: string | null = null;
+  for (const line of toml.split("\n")) {
+    const header = /^[ \t]*\[([^\]]+)\][ \t]*$/.exec(line);
+    if (header) {
+      const name = header[1]!.trim();
+      inDeps = isDepsTable(name);
+      dottedName = null;
+      // `[dependencies.foo]` names the dependency in the header.
+      const dot = name.lastIndexOf(".");
+      if (!inDeps && dot > 0 && isDepsTable(name.slice(0, dot))) {
+        dottedName = name.slice(dot + 1).replace(/-/g, "_");
+        deps.set(dottedName, "external");
+      }
+      continue;
+    }
+    if (dottedName) {
+      if (/^[ \t]*path[ \t]*=/.test(line)) deps.set(dottedName, "path");
+      else if (/^[ \t]*workspace[ \t]*=[ \t]*true/.test(line)) deps.set(dottedName, "workspace");
+      continue;
+    }
+    if (!inDeps) continue;
+    const key = /^[ \t]*([\w-]+)[ \t]*(\.[\w.]+)?[ \t]*=(.*)$/.exec(line);
+    if (!key) continue;
+    const rest = `${key[2] ?? ""}=${key[3]}`;
+    const source: CargoDependencySource =
+      /\bpath\s*=/.test(rest) || key[2] === ".path"
+        ? "path"
+        : /\bworkspace\s*=\s*true/.test(rest) || key[2] === ".workspace"
+          ? "workspace"
+          : "external";
+    deps.set(key[1]!.replace(/-/g, "_"), source);
+  }
+  return deps;
+}
+
+/** `[lib] path = "src/foo.rs"`, relative to the crate directory. */
+function readCargoLibPath(toml: string): string | null {
+  const libPath = cargoValue(cargoSection(toml, "lib"), "path");
+  return libPath ? path.posix.normalize(libPath.replace(/^\.\//, "")) : null;
 }
 
 function dirnameRel(file: string): string {
@@ -244,6 +318,156 @@ function expandUseTree(raw: string): UseBinding[] {
 }
 
 /** Collect a file's use bindings: local name → set of distinct paths. */
+/**
+ * Method names too common to place by name alone: std traits and
+ * collection/IO methods many types define. A receiver call with one of these
+ * only resolves through the caller's own type.
+ */
+const RUST_COMMON_METHODS = new Set([
+  "new",
+  "default",
+  "clone",
+  "into",
+  "from",
+  "build",
+  "update",
+  "read",
+  "write",
+  "push",
+  "insert",
+  "remove",
+  "contains",
+  "iter",
+  "next",
+  "len",
+  "is_empty",
+  "unwrap",
+  "expect",
+  "parse",
+  "spawn",
+  "send",
+  "recv",
+  "close",
+  "flush",
+  "lock",
+  "load",
+  "store",
+  "get_mut",
+  "as_ref",
+  "as_mut",
+  "to_string",
+  "to_owned",
+  "into_iter",
+  "map_err",
+  "and_then",
+  "with_capacity",
+  "extend",
+  "drain",
+  "retain",
+  "clear",
+  "take",
+  "replace",
+  "entry",
+  "finish",
+  "run",
+  "init",
+  "start",
+  "stop",
+  "reset",
+  "apply",
+  "call",
+  "handle",
+  "render",
+  "notify",
+  "emit",
+  "show",
+  "hide",
+  "focus",
+  "open",
+  "save",
+  "poll",
+  "drop",
+  "hash",
+  "cmp",
+  "partial_cmp",
+  "eq",
+  "fmt",
+  "deref",
+  "deref_mut",
+  "index",
+  "name",
+  "path",
+  "kind",
+  "value",
+  "text",
+  "title",
+  "label",
+  "size",
+  "width",
+  "height",
+  "color",
+  "id",
+  "key",
+  "data",
+  "state",
+  "context",
+  "cx",
+]);
+
+/** Prefixes std and common crates use for conversions and combinators. */
+const RUST_STD_METHOD_PREFIX =
+  /^(?:as|to|into|is|try|unwrap|map|ok|and|or|checked|saturating|wrapping|overflowing|filter|flat|sort|split|starts|ends|strip|push|extend|retain|get|max|min|last|first|chunks|windows|char|trim|iter|par|step|find|take|skip|then)_/;
+
+/** Multi-word std, futures and anyhow methods the prefixes above miss. */
+const RUST_STD_METHODS = new Set([
+  "read_to_string",
+  "read_to_end",
+  "read_line",
+  "read_dir",
+  "read_exact",
+  "write_all",
+  "write_fmt",
+  "write_str",
+  "from_str",
+  "from_utf8",
+  "from_utf8_lossy",
+  "from_iter",
+  "file_name",
+  "file_stem",
+  "with_context",
+  "with_extension",
+  "with_file_name",
+  "binary_search",
+  "binary_search_by",
+  "dedup_by_key",
+  "for_each",
+  "send_blocking",
+  "block_on",
+  "spawn_local",
+  "poll_next",
+  "now_or_never",
+  "boxed_local",
+  "join_all",
+  "copy_from_slice",
+  "clone_from",
+  "len_utf8",
+  "len_utf16",
+  "with_capacity",
+]);
+
+/**
+ * A receiver call (`x.m()`) with a receiver of unknown type resolves by name
+ * only when the name is long and specific: snake_case with two or more words,
+ * not a std-style conversion or combinator (`as_bytes`, `unwrap_or`, ...).
+ * One-word names (`trim`, `detach`, `flatten`) often belong to std or a
+ * dependency even when the workspace defines one of its own.
+ */
+function isDistinctiveMethodName(method: string): boolean {
+  if (method.length < 8 || !method.includes("_")) return false;
+  if (RUST_COMMON_METHODS.has(method) || RUST_STD_METHODS.has(method)) return false;
+  return !RUST_STD_METHOD_PREFIX.test(method);
+}
+
 function collectBindings(importPaths: string[]): Map<string, Set<string>> {
   const out = new Map<string, Set<string>>();
   for (const raw of importPaths) {
@@ -338,9 +562,42 @@ export function createRustResolver(
     if (path.posix.basename(file) !== "Cargo.toml") continue;
     const dir = dirnameRel(file);
     const toml = readContent(file);
-    crates.push({ dir, packageName: toml ? (readCargoPackageName(toml) ?? "") : "", roots: [] });
+    crates.push({
+      dir,
+      packageName: toml ? (readCargoPackageName(toml) ?? "") : "",
+      libPath: (toml && readCargoLibPath(toml)) || undefined,
+      cargoPackage: toml
+        ? cargoValue(cargoSection(toml, "package"), "name")?.replace(/-/g, "_")
+        : undefined,
+      dependencyTable: toml ? readCargoDependencies(toml) : undefined,
+      workspaceDependencies: toml
+        ? readCargoDependencies(toml, "workspace.dependencies")
+        : undefined,
+      roots: [],
+    });
   }
   crates.sort((a, b) => b.dir.length - a.dir.length); // longest dir first
+
+  // Local dependencies: a `path` entry, or `x.workspace = true` where the
+  // workspace table gives `x` a path. A git or registry crate that shares a
+  // workspace crate's name (a vendored stub, a test fixture) stays external.
+  const workspacePathDeps = new Set<string>();
+  for (const crate of crates) {
+    for (const [name, source] of crate.workspaceDependencies ?? []) {
+      if (source === "path") workspacePathDeps.add(name);
+    }
+  }
+  for (const crate of crates) {
+    if (!crate.dependencyTable) continue;
+    crate.dependencies = new Set(
+      [...crate.dependencyTable]
+        .filter(
+          ([name, source]) =>
+            source === "path" || (source === "workspace" && workspacePathDeps.has(name)),
+        )
+        .map(([name]) => name),
+    );
+  }
 
   const crateForFile = new Map<string, RustCrate>();
   for (const file of rustFiles) {
@@ -380,10 +637,212 @@ export function createRustResolver(
     const rel = file.filePath.startsWith(`${crate.dir}/`)
       ? file.filePath.slice(crate.dir.length + 1)
       : file.filePath;
-    if (!DEFAULT_ROOT_PATTERNS.some((re) => re.test(rel))) continue;
+    const isLib = crate.libPath ? rel === crate.libPath : rel === "src/lib.rs";
+    if (!isLib && !DEFAULT_ROOT_PATTERNS.some((re) => re.test(rel))) continue;
     const mod = attachModule(crate, file.filePath, null);
-    if (rel === "src/lib.rs") crate.libRoot = mod;
+    if (isLib) crate.libRoot = mod;
     crate.roots.push(mod);
+  }
+
+  // Workspace crates by library name; a name two crates share stays out.
+  const cratesByName = new Map<string, RustCrate>();
+  const sharedCrateNames = new Set<string>();
+  for (const crate of crates) {
+    if (!crate.packageName || !crate.libRoot) continue;
+    if (cratesByName.has(crate.packageName)) sharedCrateNames.add(crate.packageName);
+    cratesByName.set(crate.packageName, crate);
+  }
+  for (const name of sharedCrateNames) cratesByName.delete(name);
+
+  // Fallback indexes for calls the module rules cannot place: method names
+  // (`T::m` → `m`), `T::m` labels, and free functions per crate.
+  const methodsByName = new Map<string, RustResolvedTarget[]>();
+  const labelTargets = new Map<string, RustResolvedTarget[]>();
+  const freeFunctionsByCrate = new Map<RustCrate, Map<string, RustResolvedTarget[]>>();
+  const globImportFiles = new Set<string>();
+  for (const file of rustFiles) {
+    if (file.importPaths.some((raw) => /\*\s*\}?\s*;?\s*$/.test(raw) || raw.includes("*"))) {
+      globImportFiles.add(file.filePath);
+    }
+    for (const sym of file.symbols) {
+      const target = { filePath: file.filePath, name: sym.name };
+      const separator = sym.name.lastIndexOf("::");
+      if (separator > 0) {
+        // Any member (function or not) counts, so a name that a trait or
+        // another type also declares stays ambiguous.
+        const member = sym.name.slice(separator + 2);
+        const list = methodsByName.get(member) ?? [];
+        list.push(target);
+        methodsByName.set(member, list);
+        const labels = labelTargets.get(sym.name) ?? [];
+        labels.push(target);
+        labelTargets.set(sym.name, labels);
+      } else if (sym.symbolType === "function") {
+        const crate = crateForFile.get(file.filePath);
+        if (!crate) continue;
+        const byName = freeFunctionsByCrate.get(crate) ?? new Map<string, RustResolvedTarget[]>();
+        const list = byName.get(sym.name) ?? [];
+        list.push(target);
+        byName.set(sym.name, list);
+        freeFunctionsByCrate.set(crate, byName);
+      }
+    }
+  }
+  const isFunction = (target: RustResolvedTarget) =>
+    (itemIndex.get(target.filePath)?.get(target.name)?.functions ?? 0) === 1;
+  const uniqueFunction = (targets: RustResolvedTarget[] | undefined) =>
+    targets?.length === 1 && isFunction(targets[0]!) ? targets[0]! : null;
+
+  // Types the workspace declares (struct, enum, trait, type alias).
+  const declaredTypeNames = new Set<string>();
+  const symbolsByFile = new Map<string, RustResolverFileInput["symbols"]>();
+  for (const file of rustFiles) {
+    symbolsByFile.set(file.filePath, file.symbols);
+    for (const sym of file.symbols) {
+      if (
+        /^(?:class|struct|enum|trait|type|interface)$/.test(sym.symbolType) &&
+        !sym.name.includes("::")
+      ) {
+        declaredTypeNames.add(sym.name);
+      }
+    }
+  }
+
+  const callerBodies = new Map<string, string | null>();
+  const linesCache = new Map<string, string[] | null>();
+  const readLines = (rel: string): string[] | null => {
+    let lines = linesCache.get(rel);
+    if (lines === undefined) {
+      lines = readContent(rel)?.split("\n") ?? null;
+      linesCache.set(rel, lines);
+    }
+    return lines;
+  };
+
+  /** The target's crate is the caller's own crate or one it depends on. */
+  function crateReachable(callerFile: string, targetFile: string): boolean {
+    const from = crateForFile.get(callerFile);
+    const to = crateForFile.get(targetFile);
+    if (!from || !to || from === to) return true;
+    if (!from.dependencies) return false;
+    return (
+      (!!to.cargoPackage && from.dependencies.has(to.cargoPackage)) ||
+      (!!to.packageName && from.dependencies.has(to.packageName))
+    );
+  }
+
+  /**
+   * The declared type of `receiver` inside the caller, from a parameter
+   * (`cx: &mut TestAppContext`) or a `let` (`let x: T` / `let x = T::new(…)` /
+   * `let x = T { … }`). Returns the type's last path segment, or null when
+   * the source does not say.
+   */
+  function receiverTypeHint(filePath: string, callerName: string, receiver: string): string | null {
+    const bodyKey = `${filePath}\u0000${callerName}`;
+    let body = callerBodies.get(bodyKey);
+    if (body === undefined) {
+      const sym = symbolsByFile.get(filePath)?.find((s) => s.name === callerName);
+      const lines = sym?.startLine && sym.endLine ? readLines(filePath) : null;
+      body = lines ? lines.slice(sym!.startLine! - 1, sym!.endLine).join("\n") : null;
+      callerBodies.set(bodyKey, body);
+    }
+    if (body === null) return null;
+    const name = receiver.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // A type path with optional generics: `&mut Entity<Workspace>`.
+    const typeText = String.raw`(?:&\s*(?:'\w+\s+)?(?:mut\s+)?)?((?:\w+::)*[A-Z]\w*(?:<[^;{}()=]*>)?)`;
+    const patterns = [
+      // A parameter or annotated binding: `name: Type` then `,` `)` `=` `;` `|`.
+      // (A struct field initializer `name: Type { … }` or `name: Type::new()`
+      // does not match.)
+      new RegExp(String.raw`\b${name}\s*:\s*${typeText}\s*[,)=;|]`),
+      new RegExp(String.raw`\blet\s+(?:mut\s+)?${name}\s*=\s*${typeText}\s*(?:::|\{)`),
+    ];
+    for (const re of patterns) {
+      const m = re.exec(body);
+      if (m) return m[1]!;
+    }
+    return null;
+  }
+
+  /**
+   * `x.m()` with a receiver of unknown type: the one workspace method named
+   * `m`, when its crate is reachable from the caller and the receiver's
+   * declared type (when the source shows one) is the method's type.
+   */
+  /**
+   * Methods the workspace calls on a dependency's type: `name.m(` where the
+   * same file declares `name: Type` and `Type` is not a workspace type
+   * (`executor: BackgroundExecutor` … `executor.run_until_parked()`). A
+   * workspace method sharing such a name is not placed by name alone.
+   * Built once, on the first name-only lookup.
+   */
+  let externalMethodNames: Set<string> | null = null;
+  function methodsSeenOnDependencyTypes(): Set<string> {
+    if (externalMethodNames) return externalMethodNames;
+    externalMethodNames = new Set();
+    const typed = /\b([a-z_]\w*)\s*:\s*&?\s*(?:'\w+\s+)?(?:mut\s+)?((?:\w+::)*[A-Z]\w*)\s*[,)=;|]/g;
+    const call = /\b([a-z_]\w*)\s*\.\s*([a-z_]\w*)\s*(?:::<[^()]*>)?\(/g;
+    for (const file of rustFiles) {
+      const lines = readLines(file.filePath);
+      if (!lines) continue;
+      // Scope each binding to the function that declares it.
+      for (const sym of file.symbols) {
+        if (sym.symbolType !== "function" || !sym.startLine || !sym.endLine) continue;
+        const body = lines.slice(sym.startLine - 1, sym.endLine).join("\n");
+        const external = new Map<string, boolean>();
+        for (const m of body.matchAll(typed)) {
+          // `Type`, `crate_x::Type` or `Enum::Variant`: external only when no
+          // segment is a workspace type, and only if every binding of the
+          // name in this function is external.
+          const isExternal = !m[2]!.split("::").some((seg) => declaredTypeNames.has(seg));
+          external.set(m[1]!, (external.get(m[1]!) ?? true) && isExternal);
+        }
+        if (![...external.values()].some(Boolean)) continue;
+        for (const m of body.matchAll(call)) {
+          if (external.get(m[1]!) && isDistinctiveMethodName(m[2]!)) {
+            externalMethodNames.add(m[2]!);
+          }
+        }
+      }
+    }
+    return externalMethodNames;
+  }
+
+  function resolveByMethodName(
+    filePath: string,
+    callerName: string,
+    receiver: string,
+    method: string,
+  ): RustResolvedTarget | null {
+    const namedReceiver = /^\w+$/.test(receiver) && receiver !== "_" && receiver !== "self";
+    const hint = namedReceiver ? receiverTypeHint(filePath, callerName, receiver) : null;
+    // `Entity<Workspace>` → ["Entity", "Workspace"]: the type and its
+    // generic arguments, since wrappers forward to what they hold.
+    const hintTypes = hint ? (hint.match(/[A-Z]\w*/g) ?? []).filter((t) => t !== "Self") : [];
+    for (const typeName of hintTypes) {
+      // The source names the receiver's type: `Type::m`, whatever the name.
+      const typed = uniqueFunction(labelTargets.get(`${typeName}::${method}`));
+      if (typed && crateReachable(filePath, typed.filePath)) return typed;
+    }
+    // The source names a type that has no `m` of its own: the method comes
+    // from a dependency, a trait or `Deref`, which the name cannot place.
+    if (hintTypes.length > 0) return null;
+    if (!isDistinctiveMethodName(method) || methodsSeenOnDependencyTypes().has(method)) return null;
+    const hit = uniqueFunction(methodsByName.get(method));
+    if (!hit || !crateReachable(filePath, hit.filePath)) return null;
+    // `impl LocalTrait for Entity<T>`: a method on a dependency's type, whose
+    // own inherent methods (`read_with`) the name would shadow. Only a long,
+    // specific name (three words or more) is trusted there.
+    const owner = hit.name.slice(0, hit.name.lastIndexOf("::")).replace(/<.*$/, "");
+    if (!declaredTypeNames.has(owner.split("::").pop()!) && method.split("_").length < 3) {
+      return null;
+    }
+    // A call result (`div().on_action(…)`) is often a dependency's builder
+    // type: only trust the name inside the method's own crate.
+    if (receiver === "_" && crateForFile.get(filePath) !== crateForFile.get(hit.filePath)) {
+      return null;
+    }
+    return hit;
   }
 
   const queue: RustModule[] = crates.flatMap((c) => c.roots);
@@ -395,7 +854,8 @@ export function createRustResolver(
     visitedPairs.add(visitKey);
     const content = readContent(mod.file);
     if (content === null) continue;
-    const ownedDir = moduleOwnedDir(mod.file);
+    // A crate root (`lib.rs`, `[lib] path`, a bin) owns its own directory.
+    const ownedDir = mod.parent === null ? dirnameRel(mod.file) : moduleOwnedDir(mod.file);
     for (const name of topLevelModDecls(content)) {
       const a = ownedDir === "" ? `${name}.rs` : `${ownedDir}/${name}.rs`;
       const b = ownedDir === "" ? `${name}/mod.rs` : `${ownedDir}/${name}/mod.rs`;
@@ -469,6 +929,14 @@ export function createRustResolver(
       if (!pos && crate?.libRoot && seg0 === crate.packageName && crate.packageName) {
         pos = { kind: "module", module: crate.libRoot };
         i = 1;
+      }
+      if (!pos) {
+        // Another workspace crate by its library name.
+        const other = cratesByName.get(seg0);
+        if (other?.libRoot) {
+          pos = { kind: "module", module: other.libRoot };
+          i = 1;
+        }
       }
       if (!pos) {
         // Item of the scope file — enables `Type::function` on an unbound
@@ -554,19 +1022,28 @@ export function createRustResolver(
     calleeName: string,
     shadowedLocal?: boolean,
   ): RustResolvedTarget | null {
-    if (shadowedLocal) return null;
     let target: RustResolvedTarget | null = null;
 
     if (calleeName.includes(".")) {
-      // Only `self.method()` is supported; any other receiver drops.
+      // `self.method()` resolves through the caller's type. Any other
+      // receiver (a local, a field, a call result `_`) is a value of unknown
+      // type: only a method name defined once in the workspace answers, so a
+      // local receiver (`shadowedLocal`) does not stop it.
       const segs = calleeName.split(".");
-      if (segs.length === 2 && segs[0] === "self" && segs[1]) {
+      const method = segs[segs.length - 1];
+      if (!shadowedLocal && segs.length === 2 && segs[0] === "self" && method) {
         const typeName = callerName.includes("::")
           ? callerName.slice(0, callerName.lastIndexOf("::"))
           : null;
-        target = resolveTypeMethod(filePath, typeName, segs[1]);
+        target = resolveTypeMethod(filePath, typeName, method);
       }
-    } else if (calleeName.includes("::")) {
+      if (!target && method && segs[0] !== "Self") {
+        target = resolveByMethodName(filePath, callerName, segs.slice(0, -1).join("."), method);
+      }
+      return target;
+    }
+    if (shadowedLocal) return null;
+    if (calleeName.includes("::")) {
       const segs = calleeName.split("::");
       const last = segs[segs.length - 1];
       if (segs[0] === "Self") {
@@ -581,6 +1058,10 @@ export function createRustResolver(
           if (items && items.functions === 1) {
             target = { filePath: pos.file, name: pos.name };
           }
+        } else if (!pos && segs.length === 2 && /^[A-Z]/.test(segs[0]!)) {
+          // `Type::f()` where `Type` comes from a glob import or another
+          // crate's re-export: the one `Type::f` in the workspace.
+          target = uniqueFunction(labelTargets.get(calleeName));
         }
         // A path ending at a module is not callable.
       }
@@ -601,6 +1082,19 @@ export function createRustResolver(
         }
       }
       // items.functions > 1 → ambiguous → drop.
+      if (!target && !items && globImportFiles.has(filePath)) {
+        // A name brought in by `use something::*`: the one free function of
+        // that name in the same crate.
+        const crate = crateForFile.get(filePath);
+        const candidates = crate ? freeFunctionsByCrate.get(crate)?.get(calleeName) : undefined;
+        if (
+          calleeName.length >= 4 &&
+          candidates?.length === 1 &&
+          candidates[0]!.filePath !== filePath
+        ) {
+          target = isFunction(candidates[0]!) ? candidates[0]! : null;
+        }
+      }
     }
 
     // Self-edges are kept only for syntactic self calls (see index-workspace.ts).

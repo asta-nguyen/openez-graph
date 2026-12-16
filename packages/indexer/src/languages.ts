@@ -686,7 +686,20 @@ function stripRustTurbofish(value: string): string {
 export function normalizeRustCallName(value: string): string {
   const stripped = value.replace(/\s+/g, "");
   const path = stripRustTurbofish(stripped);
-  return RUST_CALL_PATH_REGEX.test(path) ? path : "";
+  if (RUST_CALL_PATH_REGEX.test(path)) return path;
+  return rustChainedMethod(path);
+}
+
+/**
+ * A method called on an expression that is not a plain path
+ * (`foo().bar`, `x?.bar`, `items[0].bar`) becomes `_.bar`: the receiver's
+ * type is unknown, so only the method name can place it.
+ */
+function rustChainedMethod(path: string): string {
+  const dot = path.lastIndexOf(".");
+  if (dot <= 0) return "";
+  const method = path.slice(dot + 1);
+  return /^[A-Za-z_]\w*$/.test(method) ? `_.${method}` : "";
 }
 
 /** Last `::`/`.`-separated segment of a normalized Rust call path. */
@@ -946,6 +959,181 @@ export function markRustCallShadowing(
     const root = call.calleeName.split(/[.:]/)[0];
     if (root && bound.has(root)) call.shadowedLocal = true;
   }
+}
+
+const RUST_MACRO_CALL_KEYWORDS = new Set([
+  "if",
+  "while",
+  "for",
+  "match",
+  "loop",
+  "return",
+  "fn",
+  "move",
+  "in",
+  "as",
+  "Some",
+  "Ok",
+  "Err",
+  "Box",
+  "Vec",
+  "None",
+  "self",
+  "Self",
+  "crate",
+  "super",
+]);
+const RUST_CLOSERS: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
+
+/**
+ * tree-sitter keeps a macro's arguments as flat tokens, so calls written
+ * inside `assert_eq!(…)`, `vec![…]` or `format!(…)` never become call
+ * expressions. Scan each outermost macro invocation's argument text for
+ * `path(` and add those calls for the enclosing function. Not used by the
+ * regex parser, which already sees calls inside macros.
+ */
+export function addRustMacroCalls(
+  content: string,
+  symbols: ReadonlyArray<{ name: string; symbolType: string; startLine: number; endLine: number }>,
+  calls: Array<{ callerName: string; calleeName: string; shadowedLocal?: boolean }>,
+): void {
+  const functions = symbols.filter(
+    (s) => (s.symbolType === "function" || s.symbolType === "method") && s.endLine >= s.startLine,
+  );
+  if (functions.length === 0 || !content.includes("!")) return;
+  const code = blankRustNonCode(content);
+  const lineStarts = [0];
+  for (let i = 0; i < code.length; i++) if (code[i] === "\n") lineStarts.push(i + 1);
+  const lineAt = (offset: number) => {
+    let lo = 0;
+    let hi = lineStarts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (lineStarts[mid]! <= offset) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + 1;
+  };
+  const callerAt = (line: number) => {
+    let best: (typeof functions)[number] | null = null;
+    for (const fn of functions) {
+      if (line < fn.startLine || line > fn.endLine) continue;
+      if (!best || fn.endLine - fn.startLine < best.endLine - best.startLine) best = fn;
+    }
+    return best?.name ?? "";
+  };
+
+  const macroStart = /\b(\w+)\s*!\s*([(\[{])/g;
+  const callInArgs = /(\.\s*)?(\b[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)\s*(?:::\s*<[^()]*>\s*)?\(/g;
+  const seen = new Set<string>();
+  for (const call of calls) seen.add(`${call.callerName}\u0000${call.calleeName}`);
+
+  let match: RegExpExecArray | null;
+  while ((match = macroStart.exec(code))) {
+    const open = match.index + match[0].length - 1;
+    const opener = code[open]!;
+    const closer = RUST_CLOSERS[opener]!;
+    let depth = 0;
+    let end = open;
+    for (; end < code.length; end++) {
+      const ch = code[end];
+      if (ch === opener) depth++;
+      else if (ch === closer && --depth === 0) break;
+    }
+    macroStart.lastIndex = end + 1;
+    // `macro_rules! name { … }` defines a macro; its body is a pattern.
+    if (match[1] === "macro_rules") continue;
+    const line = lineAt(match.index);
+    const callerName = callerAt(line);
+    if (!callerName) continue;
+    const args = code.slice(open + 1, end);
+    callInArgs.lastIndex = 0;
+    let inner: RegExpExecArray | null;
+    while ((inner = callInArgs.exec(args))) {
+      const path = inner[2]!;
+      const after = args.slice(inner.index + inner[0].length - 1);
+      if (RUST_MACRO_CALL_KEYWORDS.has(path) || /^\w+!/.test(after)) continue;
+      // `fn name(` inside a macro body defines, it does not call.
+      if (/\bfn\s*$/.test(args.slice(0, inner.index))) continue;
+      // `.method(` after an expression: the receiver's type is unknown.
+      let calleeName = path;
+      if (inner[1]) {
+        const before = args.slice(0, inner.index).trimEnd();
+        calleeName = /\w$/.test(before) ? `${receiverPath(before)}.${path}` : `_.${path}`;
+      }
+      const key = `${callerName}\u0000${calleeName}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      calls.push({ callerName, calleeName });
+    }
+  }
+}
+
+/**
+ * Replace Rust comments, strings and char literals with spaces, keeping
+ * newlines and every offset. A single pass, so `"//"` inside a string and
+ * lifetimes (`'a`) do not confuse it.
+ */
+export function blankRustNonCode(content: string): string {
+  const out = content.split("");
+  const blank = (from: number, to: number) => {
+    for (let k = from; k < to && k < out.length; k++) if (out[k] !== "\n") out[k] = " ";
+  };
+  let i = 0;
+  const n = content.length;
+  while (i < n) {
+    const ch = content[i]!;
+    const next = content[i + 1];
+    if (ch === "/" && next === "/") {
+      const end = content.indexOf("\n", i);
+      const stop = end === -1 ? n : end;
+      blank(i, stop);
+      i = stop;
+    } else if (ch === "/" && next === "*") {
+      let depth = 1;
+      let j = i + 2;
+      while (j < n && depth > 0) {
+        if (content[j] === "/" && content[j + 1] === "*") (depth++, (j += 2));
+        else if (content[j] === "*" && content[j + 1] === "/") (depth--, (j += 2));
+        else j++;
+      }
+      blank(i, j);
+      i = j;
+    } else if ((ch === "r" || (ch === "b" && next === "r")) && !/\w/.test(content[i - 1] ?? "")) {
+      const start = ch === "b" ? i + 1 : i;
+      const m = /^r(#*)"/.exec(content.slice(start, start + 260));
+      if (!m) {
+        i++;
+        continue;
+      }
+      const close = `"${m[1]}`;
+      const end = content.indexOf(close, start + m[0].length);
+      const stop = end === -1 ? n : end + close.length;
+      blank(i, stop);
+      i = stop;
+    } else if (ch === '"') {
+      let j = i + 1;
+      while (j < n && content[j] !== '"') j += content[j] === "\\" ? 2 : 1;
+      blank(i, j + 1);
+      i = j + 1;
+    } else if (ch === "'") {
+      // A char literal is `'x'` or `'\…'`; anything else is a lifetime.
+      const m = /^'(?:\\(?:u\{[0-9a-fA-F]+\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])'/u.exec(
+        content.slice(i, i + 14),
+      );
+      if (m) {
+        blank(i, i + m[0].length);
+        i += m[0].length;
+      } else i++;
+    } else i++;
+  }
+  return out.join("");
+}
+
+/** The identifier path ending `text` (`self.items` in `foo(self.items`). */
+function receiverPath(text: string): string {
+  const m = /([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)$/.exec(text);
+  return m ? m[1]! : "_";
 }
 
 export function parseRust(

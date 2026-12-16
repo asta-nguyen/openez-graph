@@ -10,5 +10,11 @@
     "commit": "fa942656050bc6f5db4b0191f8edb54cabc8a7af",
     "language": "python",
     "touchFile": "fastapi/routing.py"
+  },
+  "zed": {
+    "url": "https://github.com/zed-industries/zed.git",
+    "commit": "329ef4875474f3074993e546f7f64034836ef073",
+    "language": "rust",
+    "touchFile": "crates/editor/src/code_lens.rs"
   }
 }
