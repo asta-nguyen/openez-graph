@@ -61,7 +61,10 @@ body {
     radial-gradient(circle, oklch(1 0 0 / 5%) 1px, transparent 1px),
     linear-gradient(oklch(1 0 0 / 2%) 1px, transparent 1px),
     linear-gradient(90deg, oklch(1 0 0 / 2%) 1px, transparent 1px);
-  background-size: 24px 24px, 72px 72px, 72px 72px;
+  background-size:
+    24px 24px,
+    72px 72px,
+    72px 72px;
 }
 
 .glow-orb {
@@ -82,14 +85,22 @@ body {
 }
 
 .accent-text {
-  background: linear-gradient(100deg, oklch(0.86 0.11 205), oklch(0.72 0.15 195) 60%, oklch(0.78 0.14 170));
+  background: linear-gradient(
+    100deg,
+    oklch(0.86 0.11 205),
+    oklch(0.72 0.15 195) 60%,
+    oklch(0.78 0.14 170)
+  );
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
   background-clip: text;
 }
 
 .card-hover {
-  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+  transition:
+    transform 0.2s ease,
+    box-shadow 0.2s ease,
+    border-color 0.2s ease;
 }
 .card-hover:hover {
   transform: translateY(-2px);
@@ -98,8 +109,14 @@ body {
 }
 
 @keyframes fadeUp {
-  from { opacity: 0; transform: translateY(12px); }
-  to { opacity: 1; transform: translateY(0); }
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .fade-up {
@@ -138,7 +155,9 @@ body {
   height: 2.25rem;
   border-radius: 0.5rem;
   color: oklch(0.66 0.02 260);
-  transition: background 150ms ease, color 150ms ease;
+  transition:
+    background 150ms ease,
+    color 150ms ease;
 }
 .cmd__copy:hover {
   background: oklch(1 0 0 / 8%);
@@ -151,7 +170,10 @@ body {
   border-radius: 9999px;
   font-size: 0.75rem;
   color: oklch(0.66 0.02 260);
-  transition: color 150ms ease, border-color 150ms ease, background 150ms ease;
+  transition:
+    color 150ms ease,
+    border-color 150ms ease,
+    background 150ms ease;
 }
 .agent-chip:hover {
   color: oklch(0.97 0.005 260);
@@ -177,7 +199,11 @@ body {
 
 .retrieval-stage {
   /* no box: a soft glow behind the graph, fading out before any edge */
-  background: radial-gradient(ellipse 72% 62% at 50% 46%, oklch(0.22 0.06 230 / 0.4), transparent 72%);
+  background: radial-gradient(
+    ellipse 72% 62% at 50% 46%,
+    oklch(0.22 0.06 230 / 0.4),
+    transparent 72%
+  );
 }
 
 /* path tag that follows a result node; position and opacity are driven from the render loop */
@@ -228,8 +254,13 @@ body {
   animation: stageBlink 1s steps(2) infinite;
 }
 @keyframes stageBlink {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0; }
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0;
+  }
 }
 
 .stage-cycle {
@@ -237,8 +268,12 @@ body {
   animation: stageCycle 7s linear forwards;
 }
 @keyframes stageCycle {
-  from { transform: scaleX(0); }
-  to { transform: scaleX(1); }
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
 }
 
 /* ── Product screenshot frame ── */
@@ -262,7 +297,9 @@ body {
     oklch(0.97 0 0 / 0.05),
     oklch(0.78 0.12 195 / 0.15)
   );
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask-composite: exclude;
   pointer-events: none;
@@ -318,11 +355,7 @@ body {
 .openez-footer {
   position: relative;
   overflow: hidden;
-  background: linear-gradient(
-    180deg,
-    oklch(0.07 0.015 260),
-    oklch(0.05 0.012 260)
-  );
+  background: linear-gradient(180deg, oklch(0.07 0.015 260), oklch(0.05 0.012 260));
   border-top: 1px solid oklch(1 0 0 / 6%);
   isolation: isolate;
 }
@@ -350,12 +383,7 @@ body {
   left: 0;
   right: 0;
   height: 1px;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    oklch(0.72 0.14 200 / 0.5),
-    transparent
-  );
+  background: linear-gradient(90deg, transparent, oklch(0.72 0.14 200 / 0.5), transparent);
   z-index: 2;
   pointer-events: none;
 }
@@ -519,4 +547,36 @@ body {
   .openez-footer__particles-full {
     display: none;
   }
+}
+
+/* ── benchmark charts ── */
+.bench-track {
+  display: block;
+  height: 0.625rem;
+  border-radius: 9999px;
+  background: oklch(1 0 0 / 5%);
+  overflow: hidden;
+}
+.bench-bar {
+  display: block;
+  height: 100%;
+  border-radius: 9999px;
+}
+.bench-swatch {
+  display: inline-block;
+  width: 0.75rem;
+  height: 0.75rem;
+  border-radius: 0.2rem;
+}
+.bench-bar--openez {
+  background: oklch(0.72 0.14 200);
+}
+.bench-bar--codegraph {
+  background: oklch(0.62 0.03 260);
+}
+.bench-bar--graphify {
+  background: oklch(0.6 0.13 300);
+}
+.bench-card--tradeoff {
+  border-color: oklch(0.8 0.13 80 / 0.35);
 }

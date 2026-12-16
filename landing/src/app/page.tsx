@@ -24,6 +24,8 @@ import { mcpToolCount } from "./components/mcp-tools";
 import { Footer } from "./components/footer";
 import { SiteHeader } from "./components/site-header";
 import { REPO, REPO_URL } from "@/lib/site";
+import { BarList, ToolLegend, type Bar } from "./components/bench-chart";
+import { callers, megabytes, percent, seconds, speed, tools } from "@/lib/benchmark-data";
 
 const stats = [
   { label: "MCP tools", target: mcpToolCount },
@@ -97,18 +99,48 @@ const surfaces = [
 ];
 
 // Headline numbers from benchmarks/README.md; the /benchmark page has the full tables.
-const benchmarkRows: { label: string; values: [string, string, string]; best: number }[] = [
-  { label: "Callers found, zed (Rust)", values: ["99.5%", "99.5%", "76.2%"], best: -1 },
-  { label: "Callers found, prometheus (Go)", values: ["98.5%", "100%", "73.4%"], best: 1 },
-  { label: "Wrong callers, excalidraw (TS)", values: ["0.4%", "33%", "1.6%"], best: 0 },
-  {
-    label: "Plain-language file search, fastapi (Recall@5)",
-    values: [".75", ".58", ".58"],
-    best: 0,
-  },
-  { label: "Full index, zed", values: ["29 s", "90 s", "105 s"], best: 0 },
-  { label: "Index size, fastapi", values: ["86 MB", "36 MB", "37 MB"], best: 1 },
-];
+// Four numbers from the benchmark, each drawn as one small bar chart.
+const comparisonCharts: { title: string; note: string; hint: string; bars: Bar[]; max?: number }[] =
+  [
+    {
+      title: "Callers found",
+      note: "prometheus · Go",
+      hint: "higher is better",
+      max: 1,
+      bars: tools.map((tool) => {
+        const value = callers[tool.id][3]![0];
+        return { label: tool.name, series: tool.id, value, display: percent(value) };
+      }),
+    },
+    {
+      title: "Correct callers",
+      note: "excalidraw · TypeScript",
+      hint: "higher is better",
+      max: 1,
+      bars: tools.map((tool) => {
+        const value = callers[tool.id][0]![1];
+        return { label: tool.name, series: tool.id, value, display: percent(value) };
+      }),
+    },
+    {
+      title: "Full index",
+      note: "zed · Rust, 1.7M lines",
+      hint: "lower is better",
+      bars: tools.map((tool) => {
+        const value = speed[tool.id][2]!.index;
+        return { label: tool.name, series: tool.id, value, display: seconds(value) };
+      }),
+    },
+    {
+      title: "Index on disk",
+      note: "fastapi · Python, where OpenEZ does worse",
+      hint: "lower is better",
+      bars: tools.map((tool) => {
+        const value = speed[tool.id][1]!.size;
+        return { label: tool.name, series: tool.id, value, display: megabytes(value) };
+      }),
+    },
+  ];
 
 const features = [
   {
@@ -436,42 +468,27 @@ export default async function LandingPage() {
               OpenEZ, CodeGraph and Graphify on excalidraw, fastapi, zed and prometheus, pinned so
               anyone can rerun them.
             </SectionHead>
-            <div className="overflow-x-auto rounded-xl border bg-card p-6">
-              <table className="w-full min-w-[520px] text-left text-sm">
-                <thead className="text-xs text-muted-foreground">
-                  <tr className="border-b">
-                    <th className="py-2 pr-3 font-medium"></th>
-                    <th className="py-2 pr-3 text-right font-medium">OpenEZ</th>
-                    <th className="py-2 pr-3 text-right font-medium">CodeGraph</th>
-                    <th className="py-2 text-right font-medium">Graphify</th>
-                  </tr>
-                </thead>
-                <tbody className="tabular-nums">
-                  {benchmarkRows.map((row) => (
-                    <tr key={row.label} className="border-b last:border-0">
-                      <td className="py-2.5 pr-3">{row.label}</td>
-                      {row.values.map((value, index) => (
-                        <td
-                          key={index}
-                          className={`py-2.5 text-right ${index < 2 ? "pr-3" : ""} ${
-                            index === row.best ? "font-semibold text-primary" : ""
-                          }`}
-                        >
-                          {value}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <p className="mt-4 text-xs leading-relaxed text-muted-foreground">
-                OpenEZ has the largest index on three of the four repos and uses more tokens per
-                answer, because it returns line-numbered source.{" "}
-                <a className="text-primary hover:underline" href="/benchmark">
-                  Full results and limits →
-                </a>
-              </p>
+            <ToolLegend className="mb-4" />
+            <div className="grid gap-4 sm:grid-cols-2">
+              {comparisonCharts.map((chart) => (
+                <div key={chart.title} className="rounded-xl border bg-card p-5">
+                  <p className="mb-3 text-xs text-muted-foreground">{chart.note}</p>
+                  <BarList
+                    title={chart.title}
+                    hint={chart.hint}
+                    bars={chart.bars}
+                    max={chart.max}
+                  />
+                </div>
+              ))}
             </div>
+            <p className="mt-4 text-xs leading-relaxed text-muted-foreground">
+              OpenEZ has the largest index on three of the four repos and uses more tokens per
+              answer, because it returns line-numbered source.{" "}
+              <a className="text-primary hover:underline" href="/benchmark">
+                Full results and limits →
+              </a>
+            </p>
           </section>
         </Reveal>
 
