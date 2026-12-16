@@ -33,7 +33,7 @@ jobs:
           - runner: ubuntu-22.04
             binary: index.linux-x64-gnu.node
             artifact: native-linux-x64-gnu
-          - runner: macos-14
+          - runner: macos-15
             binary: index.darwin-arm64.node
             artifact: native-darwin-arm64
           - runner: windows-latest
