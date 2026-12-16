@@ -29,7 +29,7 @@ jobs:
             target: linux-x64
           - runner: ubuntu-22.04-arm
             target: linux-arm64
-          - runner: macos-14
+          - runner: macos-15
             target: darwin-arm64
           - runner: macos-15-intel
             target: darwin-x64
