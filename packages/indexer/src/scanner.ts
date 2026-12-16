@@ -152,6 +152,30 @@ function translatedDocsSection(found: TranslatedDocs): string {
   ].join("\n");
 }
 
+const WATCH_IGNORED_DIRS = new Set([
+  "node_modules",
+  ".git",
+  ".next",
+  "dist",
+  "build",
+  "coverage",
+  ".turbo",
+  ".openez",
+]);
+
+/**
+ * `ignored` predicate for watching `rootPath` with chokidar 4, which no longer expands globs.
+ * Ignores those directories themselves and everything under them, judged relative to the root
+ * so a root that itself sits inside e.g. `build/` is still watched.
+ */
+export function createWatchIgnore(rootPath: string): (filePath: string) => boolean {
+  return (filePath) =>
+    path
+      .relative(rootPath, filePath)
+      .split(/[\\/]/)
+      .some((segment) => WATCH_IGNORED_DIRS.has(segment));
+}
+
 /** Creates `<root>/.openezignore` with common patterns; returns false when one already exists. */
 export function ensureOpenezIgnore(rootPath: string): boolean {
   const filePath = path.join(rootPath, ".openezignore");

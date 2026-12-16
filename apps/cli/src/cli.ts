@@ -20,6 +20,7 @@ import {
 } from "@openez-graph/db";
 import {
   createBlobParser,
+  createWatchIgnore,
   embedWorkspace,
   detectTranslatedDocs,
   ensureGraphReady,
@@ -269,16 +270,7 @@ program
     await indexWorkspaceWithGraph({ workspaceId });
 
     const watcher = chokidar.watch(resolvedPath, {
-      ignored: [
-        "**/node_modules/**",
-        "**/.git/**",
-        "**/.next/**",
-        "**/dist/**",
-        "**/build/**",
-        "**/coverage/**",
-        "**/.turbo/**",
-        "**/.openez/**",
-      ],
+      ignored: createWatchIgnore(resolvedPath),
       ignoreInitial: true,
       persistent: true,
     });

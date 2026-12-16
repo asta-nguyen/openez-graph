@@ -32,6 +32,7 @@ import {
 } from "@openez-graph/db";
 import {
   createBlobParser,
+  createWatchIgnore,
   ensureGraphReady,
   indexWorkspace,
   indexWorkspaceWithGraph,
@@ -1327,16 +1328,6 @@ const WATCH_DEBOUNCE_MS = 2000;
 const WATCH_ENABLED = ["1", "true", "yes"].includes(
   (process.env.OPENEZ_MCP_WATCH ?? "").toLowerCase(),
 );
-const WATCH_IGNORE_PATTERNS = [
-  "**/node_modules/**",
-  "**/.git/**",
-  "**/.next/**",
-  "**/dist/**",
-  "**/build/**",
-  "**/coverage/**",
-  "**/.turbo/**",
-  "**/.openez/**",
-];
 
 /** Nearest ancestor (or self) holding `.git` — a directory, or a file in a linked worktree. */
 function findGitRoot(startPath: string): string | null {
@@ -1395,7 +1386,7 @@ export async function autoIndexAndSync(searchRoot: string): Promise<void> {
   // Start file watcher for opt-in auto-sync.
   const debounceTimer: ReturnType<typeof setTimeout> | null = null;
   const watcher = chokidar.watch(resolvedRoot, {
-    ignored: WATCH_IGNORE_PATTERNS,
+    ignored: createWatchIgnore(resolvedRoot),
     ignoreInitial: true,
     persistent: true,
   });
