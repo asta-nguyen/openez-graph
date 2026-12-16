@@ -102,7 +102,7 @@ Must-fix review round 3 (P2 correctness follow-ups, all verified locally): (1) `
 
 Status: approved
 
-Approved by user 2026-10-20 ("plan js với typescript nên làm chung, mày check 2 plan rồi làm nha") — implement together with the JavaScript plan on the same branch.
+Approved by user 2026-10-20 (asked to do the JavaScript and TypeScript plans together after checking both) — implement together with the JavaScript plan on the same branch.
 
 ## Decision Log
 

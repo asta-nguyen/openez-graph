@@ -30,7 +30,7 @@ The baseline must exceed at least one watchdog limit to establish that the curre
 
 ## Diagnostic artifacts
 
-The investigation materials are outside the repository at /Users/nus/Documents/Codex/2026-10-22-bun-2611-memory/:
+The investigation materials are outside the repository, in a local investigation folder:
 
 - REPORT.md contains the original measurements and reproduction notes.
 - report-input.json is the saved 242,758-character pre-fit report payload.

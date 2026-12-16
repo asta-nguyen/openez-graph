@@ -52,9 +52,9 @@ Result: Moved formattedSummary-first removal into the shared fitter and batched 
 - apps/cli/tsup.config.ts — confirms the core dependency is included in the CLI bundle.
 - README.md — existing diff_context budget and response-envelope documentation remains accurate.
 - docs/llm/AGENTS.md and docs/llm/INDEX.md — docs/llm does not exist, so there is no verified wiki coverage.
-- /Users/nus/Documents/Codex/2026-10-22-bun-2611-memory/REPORT.md — source report for the original bundle replay and its limitations.
-- /Users/nus/Documents/Codex/2026-10-22-bun-2611-memory/report-input.json — fixed pre-fit report payload, 242,758 characters.
-- /Users/nus/Documents/Codex/2026-10-22-bun-2611-memory/budget-repro.cjs and run-budget-repro.py — standalone copied fitter and watchdog driver; neither exercises current MCP source.
+- <local investigation folder>/REPORT.md — source report for the original bundle replay and its limitations.
+- <local investigation folder>/report-input.json — fixed pre-fit report payload, 242,758 characters.
+- <local investigation folder>/budget-repro.cjs and run-budget-repro.py — standalone copied fitter and watchdog driver; neither exercises current MCP source.
 
 ## Approval Gate
 

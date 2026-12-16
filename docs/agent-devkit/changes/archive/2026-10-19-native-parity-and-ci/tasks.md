@@ -136,7 +136,7 @@ Result: green CI confirmed by observing PR #40 run 39285217710 (all three legs s
 
 Status: approved
 
-Approved by user 2026-10-19 ("aprove plan rồi làm đi" on issue #39).
+Approved by user 2026-10-19 (asked to approve the plan and start, on issue #39).
 
 ## Decision Log
 
