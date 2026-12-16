@@ -48,6 +48,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@tree-sitter-grammars/tree-sitter-kotlin": "1.1.0",
     "@tree-sitter-grammars/tree-sitter-zig": "1.1.2",
     "oxc-parser": "^0.143.0",
     "tree-sitter-c-sharp": "0.23.5",

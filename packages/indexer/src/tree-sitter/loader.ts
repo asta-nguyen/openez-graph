@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import module from "node:module";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { getEmbeddedFile } from "@openez-graph/config";
 import { Language, Node, Parser, Tree } from "web-tree-sitter";
@@ -60,7 +61,37 @@ function resolveWebTreeSitterWasm(): string | null {
 const GRAMMAR_PACKAGES: Record<string, { packageName: string; wasmFile: string }> = {
   csharp: { packageName: "tree-sitter-c-sharp", wasmFile: "tree-sitter-c_sharp.wasm" },
   zig: { packageName: "@tree-sitter-grammars/tree-sitter-zig", wasmFile: "tree-sitter-zig.wasm" },
+  kotlin: {
+    packageName: "@tree-sitter-grammars/tree-sitter-kotlin",
+    wasmFile: "tree-sitter-kotlin.wasm",
+  },
 };
+
+/** Grammars compiled into packages/indexer/grammars because their npm package has no WASM. */
+const VENDORED_GRAMMARS = new Set(["swift"]);
+
+/**
+ * A vendored grammar sits in packages/indexer/grammars next to the sources, or in
+ * dist/grammars next to the bundled CLI (copied there by the CLI build).
+ */
+function resolveVendoredGrammar(wasmFile: string): string | null {
+  let moduleDir: string;
+  try {
+    moduleDir =
+      typeof import.meta !== "undefined" && import.meta.url
+        ? path.dirname(fileURLToPath(import.meta.url))
+        : __dirname;
+  } catch {
+    return null;
+  }
+  for (const candidate of [
+    path.join(moduleDir, "..", "..", "grammars", wasmFile),
+    path.join(moduleDir, "grammars", wasmFile),
+  ]) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
 
 function resolveGrammarWasm(language: string): string | null {
   const { packageName, wasmFile } = GRAMMAR_PACKAGES[language] ?? {
@@ -69,6 +100,7 @@ function resolveGrammarWasm(language: string): string | null {
   };
   const embedded = getEmbeddedFile(wasmFile);
   if (embedded) return embedded;
+  if (VENDORED_GRAMMARS.has(language)) return resolveVendoredGrammar(wasmFile);
   // Individual grammar packages ship the .wasm in their package root.
   const grammarPath = resolvePackageFile(packageName, wasmFile);
   if (grammarPath && fs.existsSync(grammarPath)) return grammarPath;

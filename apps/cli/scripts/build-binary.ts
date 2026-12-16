@@ -80,6 +80,7 @@ const wasmFiles = [
   ]),
   ["tree-sitter-c-sharp", "tree-sitter-c_sharp.wasm"],
   ["@tree-sitter-grammars/tree-sitter-zig", "tree-sitter-zig.wasm"],
+  ["@tree-sitter-grammars/tree-sitter-kotlin", "tree-sitter-kotlin.wasm"],
 ].map(([pkg, file]) => {
   try {
     return [file, cliRequire.resolve(`${pkg}/${file}`)] as [string, string];
@@ -87,6 +88,11 @@ const wasmFiles = [
     fail(`Missing ${pkg}/${file}.`);
   }
 });
+// Grammars compiled into packages/indexer/grammars because npm has no WASM build of them.
+const grammarsDir = path.join(repoRoot, "packages/indexer/grammars");
+for (const file of fs.readdirSync(grammarsDir).filter((entry) => entry.endsWith(".wasm"))) {
+  wasmFiles.push([file, path.join(grammarsDir, file)]);
+}
 
 // Web dashboard (`openez serve --web`): the Vite build, embedded as "web/<path>".
 const webDir = path.join(repoRoot, "apps/web");

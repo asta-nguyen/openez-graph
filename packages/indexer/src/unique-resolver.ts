@@ -33,6 +33,11 @@ interface LanguageRules {
   externalRoots: ReadonlySet<string>;
   /** Languages whose symbols a call may reach (C also calls into C++-parsed headers). */
   targetLanguages: ReadonlySet<string>;
+  /**
+   * Standard-library functions called bare everywhere (`check`, `print`): a bare call only
+   * reaches a workspace function of that name in the same file.
+   */
+  builtins: ReadonlySet<string>;
 }
 
 const RULES: Record<string, LanguageRules> = {
@@ -41,36 +46,92 @@ const RULES: Record<string, LanguageRules> = {
     implicitMembers: false,
     externalRoots: new Set(["std", "builtin"]),
     targetLanguages: new Set(["zig"]),
+    builtins: new Set(),
   },
   php: {
     selfNames: new Set(["this", "self", "static"]),
     implicitMembers: false,
     externalRoots: new Set(["parent"]),
     targetLanguages: new Set(["php"]),
+    builtins: new Set([
+      "array_map",
+      "count",
+      "explode",
+      "implode",
+      "in_array",
+      "isset",
+      "sprintf",
+      "strlen",
+    ]),
   },
   kotlin: {
     selfNames: new Set(["this"]),
     implicitMembers: true,
     externalRoots: new Set(["super"]),
     targetLanguages: new Set(["kotlin"]),
+    builtins: new Set([
+      "TODO",
+      "also",
+      "apply",
+      "arrayOf",
+      "assert",
+      "buildList",
+      "buildMap",
+      "buildString",
+      "check",
+      "checkNotNull",
+      "emptyList",
+      "emptyMap",
+      "error",
+      "lazy",
+      "let",
+      "listOf",
+      "mapOf",
+      "maxOf",
+      "minOf",
+      "mutableListOf",
+      "mutableMapOf",
+      "print",
+      "println",
+      "repeat",
+      "require",
+      "requireNotNull",
+      "run",
+      "setOf",
+      "with",
+    ]),
   },
   swift: {
     selfNames: new Set(["self", "Self"]),
     implicitMembers: true,
     externalRoots: new Set(["super"]),
     targetLanguages: new Set(["swift"]),
+    builtins: new Set([
+      "abs",
+      "assert",
+      "debugPrint",
+      "fatalError",
+      "max",
+      "min",
+      "precondition",
+      "print",
+      "stride",
+      "zip",
+    ]),
   },
   c: {
     selfNames: new Set(),
     implicitMembers: false,
     externalRoots: new Set(),
     targetLanguages: new Set(["c", "cpp"]),
+    builtins: new Set(["free", "malloc", "memcpy", "memset", "printf", "strlen"]),
   },
   dart: {
     selfNames: new Set(["this"]),
     implicitMembers: true,
     externalRoots: new Set(["super"]),
     targetLanguages: new Set(["dart"]),
+    builtins: new Set(["identical", "print"]),
   },
 };
 
@@ -156,6 +217,11 @@ export interface UniqueResolverTarget {
 
 export interface UniqueResolver {
   resolveCall(call: UniqueResolverCall): UniqueResolverTarget | null;
+  /**
+   * Kotlin `import shop.util.Money`: the file declaring a unique top-level `Money`, preferring
+   * files under a `shop/util` directory when several do. Null for anything else.
+   */
+  resolvePackageImport(specifier: string, language: string): string | null;
 }
 
 function lastSegment(name: string): string {
@@ -193,6 +259,14 @@ export function createUniqueResolver(symbols: UniqueResolverSymbol[]): UniqueRes
   const typeNames = new Map<string, Set<string>>();
   for (const symbol of symbols) {
     if (symbol.symbolType === "test") continue;
+    if (symbol.symbolType === "extension") {
+      // A Swift extension names a type declared elsewhere: it is never a call target itself,
+      // but its name still marks a type receiver (`String.slug()`).
+      const names = typeNames.get(symbol.language) ?? new Set<string>();
+      names.add(lastSegment(symbol.name));
+      typeNames.set(symbol.language, names);
+      continue;
+    }
     const list = byName.get(symbol.name) ?? [];
     list.push(symbol);
     byName.set(symbol.name, list);
@@ -236,6 +310,21 @@ export function createUniqueResolver(symbols: UniqueResolverSymbol[]): UniqueRes
     symbol ? { filePath: symbol.filePath, symbolName: symbol.name } : null;
 
   return {
+    resolvePackageImport(specifier, language) {
+      const segments = specifier.split(".").filter(Boolean);
+      const name = segments.pop();
+      if (!name) return null;
+      const declaring = new Set(
+        (byName.get(name) ?? [])
+          .filter((s) => s.language === language && isCallable(s))
+          .map((s) => s.filePath),
+      );
+      if (declaring.size === 1) return [...declaring][0];
+      const packageDir = `/${segments.join("/")}/`;
+      const matching = [...declaring].filter((file) => `/${file}`.includes(packageDir));
+      return segments.length > 0 && matching.length === 1 ? matching[0] : null;
+    },
+
     resolveCall(call) {
       const rules = RULES[call.language];
       if (!rules) return null;
@@ -250,6 +339,11 @@ export function createUniqueResolver(symbols: UniqueResolverSymbol[]): UniqueRes
           if (index > 0 && !rules.implicitMembers) break;
           const found = exact(`${scope}::${name}`, call, rules, isCallable);
           if (found) return toTarget(found);
+        }
+        if (rules.builtins.has(name)) {
+          return toTarget(
+            exact(name, call, rules, (s) => isCallable(s) && s.filePath === call.filePath),
+          );
         }
         return toTarget(exact(name, call, rules, isCallable));
       }

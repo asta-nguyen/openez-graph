@@ -52,6 +52,9 @@ export const codeExtensions = new Map<string, string>([
   [".java", "java"],
   [".zig", "zig"],
   [".php", "php"],
+  [".kt", "kotlin"],
+  [".kts", "kotlin"],
+  [".swift", "swift"],
 ]);
 
 export const configExtensions = new Map<string, string>([
