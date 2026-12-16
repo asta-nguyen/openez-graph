@@ -24,15 +24,9 @@ import { mcpToolCount } from "./components/mcp-tools";
 import { Footer } from "./components/footer";
 import { SiteHeader } from "./components/site-header";
 import { REPO, REPO_URL } from "@/lib/site";
+import { setupAgents } from "@/lib/agents";
 import { BarList, ToolLegend, type Bar } from "./components/bench-chart";
 import { callers, megabytes, percent, seconds, speed, tools } from "@/lib/benchmark-data";
-
-const stats = [
-  { label: "MCP tools", target: mcpToolCount },
-  { label: "Indexed formats", target: 20 },
-  { label: "Agent setups", target: 5 },
-  { label: "Local database", target: 1 },
-];
 
 const problems = [
   {
@@ -170,8 +164,8 @@ const features = [
   },
   {
     icon: Puzzle,
-    title: "Five agent integrations",
-    desc: "One setup command connects Codex, Claude Code, OpenCode, Devin, or another terminal agent. OpenEZ writes the right config, so you do not have to.",
+    title: `${setupAgents.length} agent integrations`,
+    desc: "One setup command connects Codex, Claude Code, OpenCode, Devin, Gemini CLI, Copilot CLI, Antigravity, Grok Build, or Kiro. OpenEZ writes the right config, so you do not have to.",
   },
 ];
 
@@ -226,6 +220,15 @@ const tiers = [
       { name: "Markdown", color: "text-sky-400" },
     ],
   },
+];
+
+const formatCount = tiers.reduce((n, t) => n + t.langs.length, 0);
+
+const stats = [
+  { label: "MCP tools", target: mcpToolCount },
+  { label: "Indexed formats", target: formatCount },
+  { label: "Agent setups", target: setupAgents.length },
+  { label: "Local database", target: 1 },
 ];
 
 function SectionHead({
@@ -346,18 +349,18 @@ export default async function LandingPage() {
         {/* ── STATS ── */}
         <Reveal>
           <section className="border-y border-border bg-card/40" aria-label="At a glance">
-            <dl className="mx-auto grid max-w-5xl grid-cols-2 gap-y-8 px-6 py-10 sm:grid-cols-4">
+            <ul className="mx-auto grid max-w-5xl grid-cols-2 gap-y-8 px-6 py-10 sm:grid-cols-4">
               {stats.map((s) => (
-                <div key={s.label} className="flex flex-col-reverse items-center gap-1 text-center">
-                  <dt className="font-mono text-xs uppercase tracking-wider text-muted-foreground">
-                    {s.label}
-                  </dt>
-                  <dd className="font-display text-3xl font-black text-primary sm:text-4xl">
+                <li key={s.label} className="flex flex-col items-center gap-1 text-center">
+                  <span className="font-display text-3xl font-black text-primary sm:text-4xl">
                     <AnimatedCounter target={s.target} />
-                  </dd>
-                </div>
+                  </span>
+                  <span className="font-mono text-xs uppercase tracking-wider text-muted-foreground">
+                    {s.label}
+                  </span>
+                </li>
               ))}
-            </dl>
+            </ul>
           </section>
         </Reveal>
 
@@ -500,7 +503,7 @@ export default async function LandingPage() {
         <Reveal>
           <section className="mx-auto max-w-5xl px-6 py-20">
             <SectionHead eyebrow="Index Anything" title="Every language you use">
-              Twenty-six formats, indexed at the depth each one supports.
+              {formatCount} formats, indexed at the depth each one supports.
             </SectionHead>
             <div className="grid gap-4 md:grid-cols-2">
               {tiers.map((t) => (

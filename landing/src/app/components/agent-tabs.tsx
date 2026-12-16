@@ -1,14 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import { setupAgents as agents } from "@/lib/agents";
 import { CommandBox } from "./command-box";
-
-const agents = [
-  { id: "codex", label: "Codex" },
-  { id: "claude", label: "Claude Code" },
-  { id: "opencode", label: "OpenCode" },
-  { id: "devin", label: "Devin" },
-];
 
 export function AgentTabs({
   prefix,
@@ -19,7 +13,7 @@ export function AgentTabs({
   suffix?: string;
   centered?: boolean;
 }) {
-  const [agent, setAgent] = useState(agents[0].id);
+  const [agent, setAgent] = useState<string>(agents[0].id);
 
   return (
     <div>
