@@ -96,4 +96,37 @@ describe("file name stage", () => {
     const results = await ranked("where are widgets rendered");
     expect(results).not.toContain("lib/query/queryClient.ts");
   });
+
+  it("sees a rename indexed by another process", async () => {
+    // Noise for both names, so only the file name stage can put either file first.
+    writeNoise("react query client configured cache store");
+    write("lib/query/queryClient.ts", "export function makeClient() { return new Map(); }\n");
+    expect((await ranked("where is the react query client configured"))[0]).toBe(
+      "lib/query/queryClient.ts",
+    );
+
+    fs.renameSync(
+      path.join(workspaceRoot, "lib/query/queryClient.ts"),
+      path.join(workspaceRoot, "lib/query/cacheStore.ts"),
+    );
+    const indexer = path.resolve(import.meta.dir, "../packages/indexer/src/index-workspace.ts");
+    const child = Bun.spawnSync(
+      [
+        process.execPath,
+        "-e",
+        `const { indexWorkspace } = await import(${JSON.stringify(indexer)}); await indexWorkspace({ workspaceId: ${JSON.stringify(workspaceId)}, mode: "incremental" });`,
+      ],
+      { env: process.env },
+    );
+    expect(child.exitCode).toBe(0);
+
+    const query = (text: string) =>
+      codeQuery({ workspaceId, query: text, recordMetrics: false, skipGraphExpand: true }).then(
+        (result) => result.sources.map((source) => source.path),
+      );
+    expect(await query("where is the react query client configured")).not.toContain(
+      "lib/query/queryClient.ts",
+    );
+    expect((await query("where is the cache store"))[0]).toBe("lib/query/cacheStore.ts");
+  });
 });
