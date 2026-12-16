@@ -171,7 +171,7 @@ const features = [
   {
     icon: Puzzle,
     title: "Five agent integrations",
-    desc: "One setup command connects Codex, Claude Code, OpenCode, Windsurf, or Devin. OpenEZ writes the right config, so you do not have to.",
+    desc: "One setup command connects Codex, Claude Code, OpenCode, Devin, or another terminal agent. OpenEZ writes the right config, so you do not have to.",
   },
 ];
 
@@ -322,8 +322,8 @@ export default async function LandingPage() {
               </h1>
 
               <p className="mb-9 max-w-xl text-pretty text-base leading-relaxed text-muted-foreground sm:text-lg">
-                Index code once. Let Codex, Claude, OpenCode, Windsurf, and Devin retrieve ranked
-                code, graph context, and project memory from local SQLite.
+                Index code once. Let Codex, Claude, OpenCode, Devin, and other terminal agents
+                retrieve ranked code, graph context, and project memory from local SQLite.
               </p>
 
               <div className="mb-6 max-w-xl">

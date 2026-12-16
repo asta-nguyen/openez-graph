@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- `openez setup windsurf`. Windsurf runs only inside its IDE, and OpenEZ setup now covers terminal agents only. An existing `~/.codeium/windsurf/mcp_config.json` entry is left as it is; delete the `openez` server there by hand if you no longer want it.
+
 ### Changed
 
 - README and the npm package README: an Agent setup section for every supported CLI agent (command, config file it writes, how to check it, manual configuration), and the npm README no longer says Bun is required. Platform packages get a README pointing to @openez-graph/cli.

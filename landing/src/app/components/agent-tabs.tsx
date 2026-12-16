@@ -7,7 +7,6 @@ const agents = [
   { id: "codex", label: "Codex" },
   { id: "claude", label: "Claude Code" },
   { id: "opencode", label: "OpenCode" },
-  { id: "windsurf", label: "Windsurf" },
   { id: "devin", label: "Devin" },
 ];
 

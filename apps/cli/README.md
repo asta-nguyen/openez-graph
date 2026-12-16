@@ -155,7 +155,6 @@ openez list                     # list registered workspaces
 openez setup claude             # wire up Claude Code
 openez setup codex              # wire up Codex
 openez setup opencode           # wire up OpenCode
-openez setup windsurf           # wire up Windsurf / Devin Desktop
 openez setup devin              # wire up Devin CLI
 openez setup gemini             # wire up Gemini CLI
 openez setup antigravity        # wire up Antigravity CLI (agy)
@@ -206,7 +205,7 @@ The server sends MCP server instructions telling agents to call `code_query` fir
 
 ## How it works
 
-1. **`openez setup <agent>`** writes MCP server config to the file each agent reads at user scope (`~/.claude.json` for Claude Code, `~/.codex/config.toml` for Codex, `~/.config/opencode/opencode.json` for OpenCode, `~/.config/devin/mcp_config.json` for Devin CLI, `~/.codeium/windsurf/mcp_config.json` for Windsurf, `~/.gemini/settings.json` for Gemini CLI, `~/.gemini/config/mcp_config.json` for Antigravity CLI, `~/.cursor/mcp.json` for Grok Build CLI (formerly Cursor), `~/.kiro/settings/mcp.json` for Kiro CLI, `~/.copilot/mcp-config.json` for GitHub Copilot CLI) and installs agent instructions (`AGENTS.md`, `CLAUDE.md` or `GEMINI.md`) in the project root. These instruction files tell the agent to prefer OpenEZ MCP tools over grep/ripgrep. They are safe to commit or gitignore — `openez setup` will update them idempotently if already present.
+1. **`openez setup <agent>`** writes MCP server config to the file each agent reads at user scope (`~/.claude.json` for Claude Code, `~/.codex/config.toml` for Codex, `~/.config/opencode/opencode.json` for OpenCode, `~/.config/devin/mcp_config.json` for Devin CLI, `~/.gemini/settings.json` for Gemini CLI, `~/.gemini/config/mcp_config.json` for Antigravity CLI, `~/.cursor/mcp.json` for Grok Build CLI (formerly Cursor), `~/.kiro/settings/mcp.json` for Kiro CLI, `~/.copilot/mcp-config.json` for GitHub Copilot CLI) and installs agent instructions (`AGENTS.md`, `CLAUDE.md` or `GEMINI.md`) in the project root. These instruction files tell the agent to prefer OpenEZ MCP tools over grep/ripgrep. They are safe to commit or gitignore — `openez setup` will update them idempotently if already present.
 2. When Claude Code starts, it launches the MCP server via `openez serve --mcp`
 3. The MCP server auto-registers the current project as a workspace
 4. It auto-indexes if the workspace has no documents yet

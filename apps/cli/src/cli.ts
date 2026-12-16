@@ -826,7 +826,7 @@ configCmd
 const setup = program
   .command("setup")
   .description(
-    "Configure editor/agent integrations (codex, claude, opencode, windsurf, devin, gemini, antigravity, cursor, kiro, copilot)",
+    "Configure editor/agent integrations (codex, claude, opencode, devin, gemini, antigravity, cursor, kiro, copilot)",
   )
   .hook("preAction", (_setup, action) => {
     createOpenezIgnore(path.resolve(String(action.processedArgs[0] ?? process.cwd())));
@@ -863,17 +863,6 @@ setup
   .action(async (targetPath) => {
     const { setupOpenCode } = await import("./setup-opencode");
     await setupOpenCode(targetPath);
-  });
-
-setup
-  .command("windsurf")
-  .description(
-    "Add or update the shared OpenEZ MCP server entry in ~/.codeium/windsurf/mcp_config.json",
-  )
-  .argument("[path]", "path to the project directory", process.cwd())
-  .action(async (targetPath) => {
-    const { setupWindsurf } = await import("./setup-windsurf");
-    await setupWindsurf(targetPath);
   });
 
 setup

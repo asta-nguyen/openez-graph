@@ -38,7 +38,7 @@ export async function generateMetadata(): Promise<Metadata> {
       siteName: "OpenEZ Graph",
       title: "OpenEZ Graph — Durable context for coding agents",
       description:
-        "Ranked code retrieval, graph context, and durable project memory for Codex, Claude, OpenCode, Windsurf, and Devin.",
+        "Ranked code retrieval, graph context, and durable project memory for Codex, Claude, OpenCode, Devin, and other terminal agents.",
       url: baseUrl,
       images: [
         {
@@ -56,7 +56,7 @@ export async function generateMetadata(): Promise<Metadata> {
       card: "summary_large_image",
       title: "OpenEZ Graph — Durable context for coding agents",
       description:
-        "Ranked code retrieval, graph context, and durable project memory for Codex, Claude, OpenCode, Windsurf, and Devin.",
+        "Ranked code retrieval, graph context, and durable project memory for Codex, Claude, OpenCode, Devin, and other terminal agents.",
       images: [
         {
           url: "/og-animated.gif",

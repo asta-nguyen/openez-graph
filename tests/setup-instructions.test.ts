@@ -55,15 +55,6 @@ describe("agent setup instructions", () => {
       serverKey: "mcp",
     },
     {
-      name: "windsurf",
-      module: "./apps/cli/src/setup-windsurf.ts",
-      exported: "setupWindsurf",
-      instructions: "AGENTS.md",
-      config: path.join(".codeium", "windsurf", "mcp_config.json"),
-      parse: JSON.parse,
-      serverKey: "mcpServers",
-    },
-    {
       name: "devin",
       module: "./apps/cli/src/setup-devin.ts",
       exported: "setupDevin",
@@ -197,7 +188,7 @@ describe("agent setup instructions", () => {
   it("registers the SessionStart reminder for Codex and Devin", async () => {
     for (const [setupCase, hooksFile] of [
       [cases[0], path.join(".codex", "hooks.json")],
-      [cases[4], path.join(".config", "devin", "config.json")],
+      [cases.find((c) => c.name === "devin")!, path.join(".config", "devin", "config.json")],
     ] as const) {
       await runSetup(setupCase);
       const saved = JSON.parse(fs.readFileSync(path.join(homePath, hooksFile), "utf-8"));
