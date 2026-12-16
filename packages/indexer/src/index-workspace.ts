@@ -575,7 +575,6 @@ interface ParseWorkerReply {
   id: string;
   ok: boolean;
   result?: ParseResult;
-  error?: { name?: string; message?: string; stack?: string };
 }
 
 /** Marks a worker thread started by the parse pool (read by the standalone binary's entry). */
@@ -607,20 +606,18 @@ function resolveParseWorkerCount(taskCount: number, threshold: number): number {
 
 /**
  * Run `tasks` through a pool of `workerCount` workers pulling from a shared
- * queue (largest files first). Returns a parse error to rethrow, or null.
- * Worker creation/load failures and crashes requeue the in-flight task and
- * leave the rest of the queue for the caller to finish inline, so no result
- * is lost or duplicated.
+ * queue (largest files first). A task whose parse fails in a worker, and the
+ * tasks left by a worker that cannot load or crashes, get no result here: the
+ * caller parses them inline, so an inline error surfaces exactly as before and
+ * no result is lost or duplicated.
  */
 function runParseWorkerPool(
   tasks: ParseTask[],
   workerCount: number,
   workerEntry: string,
   onResult: (id: string, result: ParseResult) => void,
-): Promise<Error | null> {
+): Promise<void> {
   const queue = [...tasks].sort((a, b) => b.sizeBytes - a.sizeBytes);
-  const workers = new Set<Worker>();
-  let failure: Error | null = null;
 
   const stopWorker = (worker: Worker) => {
     try {
@@ -641,26 +638,24 @@ function runParseWorkerPool(
           resolve();
           return;
         }
-        workers.add(worker);
         let current: ParseTask | null = null;
         let finished = false;
 
         const finish = () => {
           if (finished) return;
           finished = true;
-          workers.delete(worker);
           stopWorker(worker);
           resolve();
         };
 
         const fail = () => {
-          if (current && !failure) queue.unshift(current);
+          if (current) queue.unshift(current);
           current = null;
           finish();
         };
 
         const pump = () => {
-          if (finished || failure) return;
+          if (finished) return;
           const next = queue.shift();
           if (!next) {
             finish();
@@ -689,24 +684,15 @@ function runParseWorkerPool(
         worker.on("message", (reply: ParseWorkerReply) => {
           current = null;
           if (finished) return;
-          if (!reply.ok) {
-            const error = new Error(reply.error?.message ?? "parse worker failed");
-            if (reply.error?.name) error.name = reply.error.name;
-            if (reply.error?.stack) error.stack = reply.error.stack;
-            failure = error;
-            for (const other of workers) stopWorker(other);
-            workers.clear();
-            finish();
-            return;
-          }
-          onResult(reply.id, reply.result!);
+          // A failed parse is left out and retried inline by the caller.
+          if (reply.ok) onResult(reply.id, reply.result!);
           pump();
         });
         pump();
       }),
   );
 
-  return Promise.all(loops).then(() => failure);
+  return Promise.all(loops).then(() => {});
 }
 
 export async function parseTaskBatch(
@@ -847,18 +833,12 @@ export async function parseTaskBatch(
     // Completion order is not deterministic, so results are inserted into the
     // returned Map in the original task order once the pool is done.
     const completed = new Map<string, ParseResult>();
-    const failure = await runParseWorkerPool(
-      otherTasks,
-      workerCount,
-      workerEntry!,
-      (id, result) => {
-        completed.set(id, result);
-        onProgress?.(results.size + completed.size, tasks.length);
-      },
-    );
-    if (failure) throw failure;
-    // A crashed worker (or one that failed to load) leaves its tasks queued:
-    // finish those inline with the exact same parsing code.
+    await runParseWorkerPool(otherTasks, workerCount, workerEntry!, (id, result) => {
+      completed.set(id, result);
+      onProgress?.(results.size + completed.size, tasks.length);
+    });
+    // Tasks a worker failed to parse, or left behind by crashing or not loading,
+    // run inline with the exact same parsing code.
     for (const task of otherTasks) {
       if (completed.has(task.id)) continue;
       completed.set(task.id, await chunkAndBound(task, task.counter));

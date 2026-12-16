@@ -125,6 +125,33 @@ describe("parseTaskBatch workers", () => {
     expect([...results.entries()]).toEqual([...(await parseInline(tasks)).entries()]);
   });
 
+  it("retries a file inline when its parse fails in a worker", async () => {
+    const tasks = makeTasks();
+    const inline = await parseInline(tasks);
+    const entry = path.join(root, "failing-task-worker.ts");
+    const indexer = pathToFileURL(
+      path.resolve(import.meta.dir, "../packages/indexer/src/index-workspace.ts"),
+    ).href;
+    fs.writeFileSync(
+      entry,
+      `import { parentPort } from "node:worker_threads";
+import { chunkAndBound } from ${JSON.stringify(indexer)};
+parentPort!.on("message", async (task: any) => {
+  if (task.relativePath === "src/app.ts") return parentPort!.postMessage({ id: task.id, ok: false });
+  parentPort!.postMessage({ id: task.id, ok: true, result: await chunkAndBound(task) });
+});
+`,
+    );
+    process.env.OPENEZ_PARSE_WORKERS = "2";
+
+    const results = await parseTaskBatch(tasks, undefined, {
+      workerThreshold: 1,
+      workerEntry: entry,
+    });
+
+    expect([...results.entries()]).toEqual([...inline.entries()]);
+  });
+
   it("falls back inline when the worker fails to load", async () => {
     const tasks = makeTasks();
     const inline = await parseInline(tasks);
