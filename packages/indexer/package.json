@@ -12,6 +12,7 @@
     "@openez-graph/core": "workspace:*",
     "@openez-graph/db": "workspace:*",
     "@openez-graph/native": "workspace:*",
+    "@tree-sitter-grammars/tree-sitter-kotlin": "1.1.0",
     "@tree-sitter-grammars/tree-sitter-zig": "1.1.2",
     "fast-glob": "^3.3.3",
     "github-slugger": "^2.0.0",

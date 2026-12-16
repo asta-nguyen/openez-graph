@@ -21,11 +21,13 @@ import {
   csharpConfig,
   goConfig,
   javaConfig,
+  kotlinConfig,
   parseWithTreeSitter,
   pythonConfig,
   rubyConfig,
   phpConfig,
   rustConfig,
+  swiftConfig,
   zigConfig,
 } from "../tree-sitter";
 import type { CodeParser, ParseInput, ParsedDocument } from "./types";
@@ -40,10 +42,12 @@ const LANGUAGE_CONFIGS = {
   java: javaConfig,
   zig: zigConfig,
   php: phpConfig,
+  kotlin: kotlinConfig,
+  swift: swiftConfig,
 } as const;
 
 /** Languages with no regex parser: a failed WASM parse leaves plain text chunks. */
-const CHUNK_ONLY_FALLBACK = new Set(["csharp", "java", "zig", "php"]);
+const CHUNK_ONLY_FALLBACK = new Set(["csharp", "java", "zig", "php", "kotlin", "swift"]);
 
 const REGEX_FALLBACKS: Record<
   string,

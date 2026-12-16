@@ -1900,6 +1900,9 @@ export async function buildGraphGeneration(
     // single-type/static imports that resolve to a unique workspace type
     // produce an imports edge; wildcards and external packages return null.
     if (language === "java") return javaResolver?.resolveImport(fromFile, specifier) ?? null;
+    // Kotlin imports name a package member (`shop.util.Money`), not a file.
+    if (language === "kotlin")
+      return uniqueResolver?.resolvePackageImport(specifier, language) ?? null;
     return resolver.resolveImport(fromFile, specifier, language);
   }
 

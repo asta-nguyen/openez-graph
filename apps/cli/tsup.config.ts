@@ -81,6 +81,17 @@ export default defineConfig({
       console.log("⚠ Frontend dist not found — run 'pnpm --filter @openez-graph/web build' first");
     }
 
+    // Copy vendored tree-sitter grammars (no npm WASM build) next to the bundle
+    const grammarsDir = path.resolve(__dirname, "../../packages/indexer/grammars");
+    if (existsSync(grammarsDir)) {
+      const grammarsDest = path.resolve(__dirname, "dist/grammars");
+      mkdirSync(grammarsDest, { recursive: true });
+      for (const file of readdirSync(grammarsDir).filter((entry) => entry.endsWith(".wasm"))) {
+        cpSync(path.join(grammarsDir, file), path.join(grammarsDest, file));
+      }
+      console.log("✓ Copied vendored grammars → dist/grammars");
+    }
+
     // Copy CHANGELOG.md into dist for bundled changelog serving
     const changelogSrc = path.resolve(__dirname, "../../CHANGELOG.md");
     const changelogDest = path.resolve(__dirname, "dist/CHANGELOG.md");

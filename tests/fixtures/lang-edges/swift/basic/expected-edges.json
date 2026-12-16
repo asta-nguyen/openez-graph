@@ -1,0 +1,49 @@
+{
+  "calls": [
+    {
+      "from": "Sources/Shop/Cart.swift#Point::init",
+      "to": "Sources/Shop/Cart.swift#clamp"
+    },
+    {
+      "from": "Sources/Shop/Cart.swift#Point::origin",
+      "to": "Sources/Shop/Cart.swift#Point"
+    },
+    {
+      "from": "Sources/Shop/Cart.swift#Point::doubled",
+      "to": "Sources/Shop/Cart.swift#Point::scale"
+    },
+    {
+      "from": "Sources/Shop/Cart.swift#Cart::add",
+      "to": "Sources/Shop/Cart.swift#Cart::log"
+    },
+    {
+      "from": "Sources/Shop/Cart.swift#Cart::add",
+      "to": "Sources/Shop/Cart.swift#Cart::total"
+    },
+    {
+      "from": "Sources/Shop/Cart.swift#Cart::total",
+      "to": "Sources/Shop/Money.swift#roundTotal"
+    },
+    {
+      "from": "Sources/Shop/Cart.swift#Cart::total",
+      "to": "Sources/Shop/Money.swift#Money::sum"
+    },
+    {
+      "from": "Sources/Shop/Cart.swift#checkout",
+      "to": "Sources/Shop/Cart.swift#Cart"
+    },
+    {
+      "from": "Sources/Shop/Cart.swift#checkout",
+      "to": "Sources/Shop/Cart.swift#Cart::add"
+    },
+    {
+      "from": "Sources/Shop/Cart.swift#checkout",
+      "to": "Sources/Shop/Cart.swift#Point::origin"
+    },
+    {
+      "from": "Sources/Shop/Cart.swift#checkout",
+      "to": "Sources/Shop/Cart.swift#Point::doubled"
+    }
+  ],
+  "imports": []
+}

@@ -219,3 +219,250 @@ export const phpConfig: LanguageConfig = {
   contextNameField: "name",
   keepQualifiedCallee: true,
 };
+
+// ── Kotlin and Swift ──
+
+/** Drop call arguments and trailing lambdas: `Point.origin().moved` → `Point.origin.moved`. */
+function stripCallArguments(text: string): string {
+  let result = compactCallee(text);
+  for (let previous = ""; previous !== result; ) {
+    previous = result;
+    result = result.replace(/\([^()]*\)|\{[^{}]*\}|<[^<>()]*>/g, "");
+  }
+  return result;
+}
+
+/** Kotlin and Swift calls have no `function` field: the callee is the first named child. */
+function extractLeadingCallee(node: Node): string | null {
+  const callee = node.namedChildren[0];
+  if (!callee) return null;
+  if (
+    callee.type !== "identifier" &&
+    callee.type !== "simple_identifier" &&
+    callee.type !== "navigation_expression"
+  ) {
+    return null;
+  }
+  return stripCallArguments(callee.text) || null;
+}
+
+const UPPER_IDENTIFIER = /^[A-Z][A-Za-z0-9_]*$/;
+
+/** The type a declaration's initializer constructs: `Cart()` → `Cart`. */
+function constructedType(value: Node | null | undefined): string | null {
+  if (value?.type !== "call_expression") return null;
+  const callee = value.namedChildren[0];
+  if (callee?.type !== "identifier" && callee?.type !== "simple_identifier") return null;
+  return UPPER_IDENTIFIER.test(callee.text) ? callee.text : null;
+}
+
+/**
+ * `val c = Cart(); c.add(1)` (Kotlin) and `let c = Cart(); c.add(1)` (Swift) → `Cart.add`:
+ * a local declared in the same function before the call, with a constructor call or a type
+ * annotation, gives the receiver its type.
+ */
+function localTypeQualifier(options: {
+  scopes: ReadonlySet<string>;
+  declaration: string;
+  declared: (declaration: Node) => { name: string | null; type: string | null };
+}) {
+  return (callNode: Node, _callee: string, normalized: string): string | null => {
+    const navigation = callNode.namedChildren[0];
+    if (navigation?.type !== "navigation_expression") return null;
+    const receiver = navigation.namedChildren[0];
+    if (receiver?.type !== "identifier" && receiver?.type !== "simple_identifier") return null;
+    const parts = normalized.split(/\?\.|!!\.|!\.|\./);
+    if (parts.length !== 2 || parts[0] !== receiver.text) return null;
+    let scope: Node | null = callNode.parent;
+    while (scope && !options.scopes.has(scope.type)) scope = scope.parent;
+    if (!scope) return null;
+    const types = new Set<string>();
+    for (const declaration of scope.descendantsOfType(options.declaration)) {
+      if (declaration.startIndex > callNode.startIndex) continue;
+      const { name, type } = options.declared(declaration);
+      if (name === receiver.text) types.add(type ?? "");
+    }
+    const [type] = types;
+    return types.size === 1 && type ? `${type}.${parts[1]}` : normalized;
+  };
+}
+
+function isPrivate(node: Node): boolean {
+  const modifiers = node.namedChildren.find((child) => child.type === "modifiers");
+  return /\b(private|fileprivate)\b/.test(modifiers?.text ?? "");
+}
+
+const memberOrFunction = (_node: Node, contextStack: ReadonlyArray<{ name: string }>) =>
+  contextStack.length > 0 ? "method" : "function";
+
+/** `class` / `interface` / `enum class` / `data class` keywords in a Kotlin class declaration. */
+function kotlinClassType(node: Node): string {
+  if (node.children.some((child) => child.type === "interface")) return "interface";
+  const modifiers = node.namedChildren.find((child) => child.type === "modifiers")?.text ?? "";
+  return /\benum\b/.test(modifiers) ? "enum" : "class";
+}
+
+function extractKotlinImports(node: Node): string[] {
+  if (/\.\*\s*$/.test(node.text) || node.text.includes("*")) return [];
+  const target = node.namedChildren.find((child) => child.type === "qualified_identifier");
+  return target ? [compactCallee(target.text)] : [];
+}
+
+function kotlinDeclared(declaration: Node): { name: string | null; type: string | null } {
+  const variable = declaration.namedChildren.find((c) => c.type === "variable_declaration");
+  const name = variable?.namedChildren.find((c) => c.type === "identifier")?.text ?? null;
+  const annotation = variable?.namedChildren.find((c) => c.type === "user_type")?.text ?? null;
+  const value = declaration.namedChildren.find((c) => c.type === "call_expression");
+  return { name, type: constructedType(value) ?? annotation };
+}
+
+/**
+ * `fun KSPLogger.check()` → `KSPLogger::check`: an extension function is named after the
+ * type it extends, so a bare `check()` (the standard library's) never reaches it and calls
+ * inside it reach that type's members.
+ */
+function kotlinFunctionName(node: Node): string | null {
+  const name = node.childForFieldName("name");
+  if (!name) return null;
+  const receiver = node.namedChildren.find(
+    (child) =>
+      child.startIndex < name.startIndex &&
+      (child.type === "user_type" || child.type === "nullable_type"),
+  );
+  if (!receiver) return name.text;
+  const type = receiver.text.replace(/<.*$/s, "").replace(/\?$/, "").split(".").pop()?.trim();
+  return type ? `${type}::${name.text}` : name.text;
+}
+
+export const kotlinConfig: LanguageConfig = {
+  language: "kotlin",
+  symbolRules: [
+    {
+      nodeType: "class_declaration",
+      symbolType: "class",
+      nameField: "name",
+      establishesContext: true,
+      contextKind: "class",
+      symbolTypeFor: (node) => kotlinClassType(node),
+      isExported: (_name, node) => !isPrivate(node),
+    },
+    {
+      nodeType: "object_declaration",
+      symbolType: "object",
+      nameField: "name",
+      establishesContext: true,
+      contextKind: "class",
+      isExported: (_name, node) => !isPrivate(node),
+    },
+    {
+      nodeType: "function_declaration",
+      symbolType: "function",
+      extractName: kotlinFunctionName,
+      establishesContext: true,
+      symbolTypeFor: (node, contextStack) =>
+        contextStack.length > 0 || kotlinFunctionName(node)?.includes("::") ? "method" : "function",
+      isExported: (_name, node) => !isPrivate(node),
+    },
+  ],
+  importRules: [{ nodeType: "import", extract: extractKotlinImports }],
+  callRule: {
+    nodeType: "call_expression",
+    functionField: "function",
+    extractCall: extractLeadingCallee,
+  },
+  callIgnores: new Set(),
+  normalizeCallName: compactCallee,
+  qualifyCall: localTypeQualifier({
+    scopes: new Set(["function_declaration", "anonymous_initializer", "source_file"]),
+    declaration: "property_declaration",
+    declared: kotlinDeclared,
+  }),
+  contextNodeTypes: new Set(["function_declaration"]),
+  contextNameField: "name",
+  keepQualifiedCallee: true,
+};
+
+/** `struct` / `class` / `enum` / `actor` / `extension` in a Swift class declaration. */
+function swiftClassType(node: Node): string {
+  const kind = node.childForFieldName("declaration_kind")?.text ?? "class";
+  if (kind === "struct" || kind === "enum" || kind === "extension") return kind;
+  return "class";
+}
+
+function swiftDeclared(declaration: Node): { name: string | null; type: string | null } {
+  const pattern = declaration.childForFieldName("name");
+  const name = pattern?.namedChildren.find((c) => c.type === "simple_identifier")?.text ?? null;
+  const annotation =
+    declaration.namedChildren.find((c) => c.type === "type_annotation")?.childForFieldName("name")
+      ?.text ?? null;
+  return { name, type: constructedType(declaration.childForFieldName("value")) ?? annotation };
+}
+
+export const swiftConfig: LanguageConfig = {
+  language: "swift",
+  symbolRules: [
+    {
+      nodeType: "class_declaration",
+      symbolType: "class",
+      nameField: "name",
+      establishesContext: true,
+      contextKind: "class",
+      symbolTypeFor: (node) => swiftClassType(node),
+      isExported: (_name, node) => !isPrivate(node),
+    },
+    {
+      nodeType: "protocol_declaration",
+      symbolType: "protocol",
+      nameField: "name",
+      establishesContext: true,
+      contextKind: "class",
+      isExported: (_name, node) => !isPrivate(node),
+    },
+    {
+      nodeType: "function_declaration",
+      symbolType: "function",
+      nameField: "name",
+      establishesContext: true,
+      symbolTypeFor: memberOrFunction,
+      isExported: (_name, node) => !isPrivate(node),
+    },
+    {
+      nodeType: "protocol_function_declaration",
+      symbolType: "method",
+      nameField: "name",
+      establishesContext: true,
+      isExported: () => true,
+    },
+    {
+      nodeType: "init_declaration",
+      symbolType: "init",
+      extractName: () => "init",
+      establishesContext: true,
+      isExported: (_name, node) => !isPrivate(node),
+    },
+  ],
+  importRules: [
+    {
+      nodeType: "import_declaration",
+      extract: (node) => {
+        const target = node.namedChildren.find((child) => child.type === "identifier");
+        return target ? [compactCallee(target.text)] : [];
+      },
+    },
+  ],
+  callRule: {
+    nodeType: "call_expression",
+    functionField: "function",
+    extractCall: extractLeadingCallee,
+  },
+  callIgnores: new Set(),
+  normalizeCallName: compactCallee,
+  qualifyCall: localTypeQualifier({
+    scopes: new Set(["function_declaration", "init_declaration", "source_file"]),
+    declaration: "property_declaration",
+    declared: swiftDeclared,
+  }),
+  contextNodeTypes: new Set(["function_declaration", "init_declaration"]),
+  contextNameField: "name",
+  keepQualifiedCallee: true,
+};

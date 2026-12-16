@@ -1,0 +1,58 @@
+{
+  "calls": [
+    {
+      "from": "src/shop/Cart.kt#Point::doubled",
+      "to": "src/shop/Cart.kt#Point::scale"
+    },
+    {
+      "from": "src/shop/Cart.kt#Point::origin",
+      "to": "src/shop/Cart.kt#Point"
+    },
+    {
+      "from": "src/shop/Cart.kt#Cart::add",
+      "to": "src/shop/Cart.kt#Cart::log"
+    },
+    {
+      "from": "src/shop/Cart.kt#Cart::add",
+      "to": "src/shop/Cart.kt#Cart::total"
+    },
+    {
+      "from": "src/shop/Cart.kt#Cart::total",
+      "to": "src/shop/util/Money.kt#roundTotal"
+    },
+    {
+      "from": "src/shop/Cart.kt#Cart::total",
+      "to": "src/shop/util/Money.kt#Money::sum"
+    },
+    {
+      "from": "src/shop/Cart.kt#checkout",
+      "to": "src/shop/Cart.kt#Cart"
+    },
+    {
+      "from": "src/shop/Cart.kt#checkout",
+      "to": "src/shop/Cart.kt#Cart::add"
+    },
+    {
+      "from": "src/shop/Cart.kt#checkout",
+      "to": "src/shop/Cart.kt#Point::origin"
+    },
+    {
+      "from": "src/shop/Cart.kt#checkout",
+      "to": "src/shop/Cart.kt#Point::doubled"
+    },
+    {
+      "from": "src/shop/Cart.kt#Cart::describe",
+      "to": "src/shop/Cart.kt#Cart::total"
+    },
+    {
+      "from": "src/shop/Cart.kt#checkout",
+      "to": "src/shop/Cart.kt#Cart::describe"
+    }
+  ],
+  "imports": [
+    {
+      "from": "src/shop/Cart.kt",
+      "to": "src/shop/util/Money.kt"
+    }
+  ]
+}
