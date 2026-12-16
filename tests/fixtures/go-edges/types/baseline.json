@@ -1,11 +1,11 @@
 {
   "truePositives": {
     "package": 3,
-    "type": 0
+    "type": 3
   },
   "falseNegatives": {
     "package": 0,
-    "type": 3
+    "type": 0
   },
   "falsePositives": 0
 }

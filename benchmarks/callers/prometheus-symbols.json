@@ -1,0 +1,77 @@
+[
+  {
+    "file": "storage/remote/codec.go",
+    "name": "NewChunkedSeriesSet",
+    "line": 654
+  },
+  {
+    "file": "web/api/v1/search.go",
+    "name": "encodeSearchCursor",
+    "line": 504
+  },
+  {
+    "file": "storage/generic.go",
+    "name": "linearResultCap",
+    "line": 448
+  },
+  {
+    "file": "promql/parser/parse.go",
+    "name": "parser::unquoteString",
+    "line": 962
+  },
+  {
+    "file": "tsdb/head_append.go",
+    "name": "Head::putSeriesBuffer",
+    "line": 323
+  },
+  {
+    "file": "tsdb/tsdbutil/histogram.go",
+    "name": "GenerateTestGaugeFloatHistogram",
+    "line": 164
+  },
+  {
+    "file": "tsdb/tsdbutil/histogram.go",
+    "name": "GenerateTestCustomBucketsFloatHistogram",
+    "line": 142
+  },
+  {
+    "file": "web/api/v1/search_test.go",
+    "name": "doSearchRequest",
+    "line": 136
+  },
+  {
+    "file": "tsdb/tsdbutil/histogram.go",
+    "name": "GenerateTestGaugeHistogram",
+    "line": 93
+  },
+  {
+    "file": "tsdb/chunkenc/varbit.go",
+    "name": "putVarbitUint",
+    "line": 170
+  },
+  {
+    "file": "web/api/v1/search_test.go",
+    "name": "encodeTestCursor",
+    "line": 2399
+  },
+  {
+    "file": "storage/remote/write.go",
+    "name": "NewWriteStorage",
+    "line": 127
+  },
+  {
+    "file": "promql/engine.go",
+    "name": "Engine::SetQueryLimits",
+    "line": 552
+  },
+  {
+    "file": "model/histogram/generic.go",
+    "name": "reduceResolution",
+    "line": 834
+  },
+  {
+    "file": "web/api/v1/openapi_helpers.go",
+    "name": "createYAMLNode",
+    "line": 311
+  }
+]

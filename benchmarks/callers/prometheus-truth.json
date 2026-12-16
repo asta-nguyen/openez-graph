@@ -1,0 +1,2052 @@
+{
+  "storage/remote/codec.go#NewChunkedSeriesSet": {
+    "calls": [
+      {
+        "path": "storage/remote/client.go",
+        "line": 541,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/codec_test.go",
+        "line": 1204,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/codec_test.go",
+        "line": 1262,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/codec_test.go",
+        "line": 1283,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/read_handler_test.go",
+        "line": 761,
+        "topLevel": false
+      }
+    ]
+  },
+  "web/api/v1/search.go#encodeSearchCursor": {
+    "calls": [
+      {
+        "path": "web/api/v1/search.go",
+        "line": 937,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 2533,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 2759,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 2763,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 2769,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 2775,
+        "topLevel": false
+      }
+    ]
+  },
+  "storage/generic.go#linearResultCap": {
+    "calls": [
+      {
+        "path": "storage/generic.go",
+        "line": 415,
+        "topLevel": false
+      },
+      {
+        "path": "storage/generic_test.go",
+        "line": 507,
+        "topLevel": false
+      },
+      {
+        "path": "storage/generic_test.go",
+        "line": 509,
+        "topLevel": false
+      },
+      {
+        "path": "storage/generic_test.go",
+        "line": 511,
+        "topLevel": false
+      },
+      {
+        "path": "storage/generic_test.go",
+        "line": 513,
+        "topLevel": false
+      },
+      {
+        "path": "storage/generic_test.go",
+        "line": 517,
+        "topLevel": false
+      }
+    ]
+  },
+  "promql/parser/parse.go#parser::unquoteString": {
+    "calls": [
+      {
+        "path": "promql/parser/generated_parser.y.go",
+        "line": 1532,
+        "topLevel": false
+      },
+      {
+        "path": "promql/parser/generated_parser.y.go",
+        "line": 2045,
+        "topLevel": false
+      },
+      {
+        "path": "promql/parser/generated_parser.y.go",
+        "line": 2050,
+        "topLevel": false
+      },
+      {
+        "path": "promql/parser/generated_parser.y.go",
+        "line": 2384,
+        "topLevel": false
+      },
+      {
+        "path": "promql/parser/generated_parser.y.go",
+        "line": 2394,
+        "topLevel": false
+      },
+      {
+        "path": "promql/parser/parse.go",
+        "line": 991,
+        "topLevel": false
+      }
+    ]
+  },
+  "tsdb/head_append.go#Head::putSeriesBuffer": {
+    "calls": [
+      {
+        "path": "tsdb/head_append.go",
+        "line": 400,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/head_append.go",
+        "line": 404,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/head_append.go",
+        "line": 408,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/head_append.go",
+        "line": 412,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/head_append.go",
+        "line": 2017,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/head_append.go",
+        "line": 2566,
+        "topLevel": false
+      }
+    ]
+  },
+  "tsdb/tsdbutil/histogram.go#GenerateTestGaugeFloatHistogram": {
+    "calls": [
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1354,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1355,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1356,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1357,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1361,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1362,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1363,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1364,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1368,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1369,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1370,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1371,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1380,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1381,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1382,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1383,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1388,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1389,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1393,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1394,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1403,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1404,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1405,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1406,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1411,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1412,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1413,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1417,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1418,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1419,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1433,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1434,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1439,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1450,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1451,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1465,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1466,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1471,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1482,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1483,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1497,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1498,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1504,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1514,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1528,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1529,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1534,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1545,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1546,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 3967,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/testutil.go",
+        "line": 121,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/testutil.go",
+        "line": 126,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/tsdbutil/histogram.go",
+        "line": 159,
+        "topLevel": false
+      }
+    ]
+  },
+  "tsdb/tsdbutil/histogram.go#GenerateTestCustomBucketsFloatHistogram": {
+    "calls": [
+      {
+        "path": "tsdb/chunkenc/float_histogram_test.go",
+        "line": 1304,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3092,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3103,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3110,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3114,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3115,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3121,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3122,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3129,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3137,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3138,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3144,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3145,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3154,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3155,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3158,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3161,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3164,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3165,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3166,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3167,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3170,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3171,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3174,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3175,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3176,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/db_append_v2_test.go",
+        "line": 3177,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/head_append_test.go",
+        "line": 235,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/head_append_test.go",
+        "line": 240,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/head_append_v2_test.go",
+        "line": 3972,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/head_test.go",
+        "line": 4593,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/testutil.go",
+        "line": 99,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/testutil.go",
+        "line": 104,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/tsdbutil/histogram.go",
+        "line": 133,
+        "topLevel": false
+      }
+    ]
+  },
+  "web/api/v1/search_test.go#doSearchRequest": {
+    "calls": [
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 455,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 481,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 492,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 658,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 684,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 700,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 716,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 730,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 745,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 761,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 768,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 784,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 804,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 812,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 820,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 836,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 848,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 856,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 865,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 875,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 883,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 893,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 901,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 910,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 933,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 946,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 962,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 983,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 993,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 1001,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 1030,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 1049,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 1060,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 1073,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 1088,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 1096,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 1104,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 1118,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 1132,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 1137,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 1149,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 1163,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 1179,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 1196,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 1204,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 1212,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 1220,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 1230,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 1375,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 1398,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 1406,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 1422,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 1491,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 2206,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 2325,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 2367,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 2483,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 2492,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 2517,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 2544,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 2554,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 2657,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 2708,
+        "topLevel": false
+      }
+    ]
+  },
+  "tsdb/tsdbutil/histogram.go#GenerateTestGaugeHistogram": {
+    "calls": [
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1280,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1281,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1282,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1283,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1287,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1288,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1289,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1290,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1294,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1295,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1296,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1297,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1306,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1307,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1308,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1309,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1314,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1315,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1319,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1320,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1329,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1330,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1331,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1332,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1337,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1338,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1339,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1343,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1344,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1345,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1429,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1430,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1439,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1446,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1447,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1460,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1461,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1471,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1475,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1476,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1492,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1493,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1504,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1508,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1523,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1524,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1534,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1538,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 1539,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/querier_test.go",
+        "line": 3961,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/testutil.go",
+        "line": 110,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/testutil.go",
+        "line": 115,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/tsdbutil/histogram.go",
+        "line": 88,
+        "topLevel": false
+      }
+    ]
+  },
+  "tsdb/chunkenc/varbit.go#putVarbitUint": {
+    "calls": [
+      {
+        "path": "tsdb/chunkenc/histogram.go",
+        "line": 614,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/chunkenc/histogram.go",
+        "line": 615,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/chunkenc/histogram_meta.go",
+        "line": 73,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/chunkenc/histogram_meta.go",
+        "line": 75,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/chunkenc/histogram_meta.go",
+        "line": 106,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/chunkenc/histogram_meta.go",
+        "line": 209,
+        "topLevel": false
+      },
+      {
+        "path": "tsdb/chunkenc/varbit_test.go",
+        "line": 109,
+        "topLevel": false
+      }
+    ]
+  },
+  "web/api/v1/search_test.go#encodeTestCursor": {
+    "calls": [
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 2585,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 2604,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 2631,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 2632,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 2638,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 2641,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 2642,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/search_test.go",
+        "line": 2643,
+        "topLevel": false
+      }
+    ]
+  },
+  "storage/remote/write.go#NewWriteStorage": {
+    "calls": [
+      {
+        "path": "storage/remote/queue_manager_shard_labels_test.go",
+        "line": 709,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/queue_manager_test.go",
+        "line": 1936,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/storage.go",
+        "line": 81,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_savepoint_test.go",
+        "line": 73,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_savepoint_test.go",
+        "line": 90,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_savepoint_test.go",
+        "line": 144,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_savepoint_test.go",
+        "line": 181,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_savepoint_test.go",
+        "line": 215,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_savepoint_test.go",
+        "line": 250,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_savepoint_test.go",
+        "line": 313,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_savepoint_test.go",
+        "line": 384,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_savepoint_test.go",
+        "line": 445,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_savepoint_test.go",
+        "line": 471,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_savepoint_test.go",
+        "line": 493,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_savepoint_test.go",
+        "line": 634,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_savepoint_test.go",
+        "line": 715,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_savepoint_test.go",
+        "line": 764,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_savepoint_test.go",
+        "line": 792,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_test.go",
+        "line": 106,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_test.go",
+        "line": 132,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_test.go",
+        "line": 154,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_test.go",
+        "line": 195,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_test.go",
+        "line": 211,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_test.go",
+        "line": 239,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_test.go",
+        "line": 263,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_test.go",
+        "line": 415,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_test.go",
+        "line": 474,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_test.go",
+        "line": 477,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_test.go",
+        "line": 488,
+        "topLevel": false
+      },
+      {
+        "path": "storage/remote/write_test.go",
+        "line": 576,
+        "topLevel": false
+      }
+    ]
+  },
+  "promql/engine.go#Engine::SetQueryLimits": {
+    "calls": [
+      {
+        "path": "cmd/prometheus/main.go",
+        "line": 1235,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 2711,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 2717,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 2723,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 2731,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 2752,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 2758,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 2774,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 2843,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 2854,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 2947,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 2954,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 3014,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 3022,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 3033,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 3054,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 3181,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 3188,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 3288,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 3360,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 3414,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 3453,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 3558,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 3638,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 3678,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 3686,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 3696,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 3731,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 3738,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 3793,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 7325,
+        "topLevel": false
+      },
+      {
+        "path": "promql/engine_test.go",
+        "line": 7369,
+        "topLevel": false
+      },
+      {
+        "path": "promql/query_cost_duration_test.go",
+        "line": 60,
+        "topLevel": false
+      },
+      {
+        "path": "promql/query_cost_duration_test.go",
+        "line": 110,
+        "topLevel": false
+      },
+      {
+        "path": "promql/query_cost_duration_test.go",
+        "line": 147,
+        "topLevel": false
+      },
+      {
+        "path": "promql/query_cost_duration_test.go",
+        "line": 261,
+        "topLevel": false
+      },
+      {
+        "path": "promql/query_cost_duration_test.go",
+        "line": 297,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/api_test.go",
+        "line": 5677,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/api_test.go",
+        "line": 5852,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/api_test.go",
+        "line": 5921,
+        "topLevel": false
+      }
+    ]
+  },
+  "model/histogram/generic.go#reduceResolution": {
+    "calls": [
+      {
+        "path": "model/histogram/float_histogram.go",
+        "line": 175,
+        "topLevel": false
+      },
+      {
+        "path": "model/histogram/float_histogram.go",
+        "line": 178,
+        "topLevel": false
+      },
+      {
+        "path": "model/histogram/float_histogram.go",
+        "line": 1952,
+        "topLevel": false
+      },
+      {
+        "path": "model/histogram/float_histogram.go",
+        "line": 1957,
+        "topLevel": false
+      },
+      {
+        "path": "model/histogram/generic.go",
+        "line": 951,
+        "topLevel": false
+      },
+      {
+        "path": "model/histogram/histogram.go",
+        "line": 643,
+        "topLevel": false
+      },
+      {
+        "path": "model/histogram/histogram.go",
+        "line": 648,
+        "topLevel": false
+      }
+    ]
+  },
+  "web/api/v1/openapi_helpers.go#createYAMLNode": {
+    "calls": [
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 34,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 39,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 47,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 63,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 73,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 91,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 96,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 111,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 128,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 148,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 153,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 169,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 174,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 186,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 191,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 203,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 208,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 216,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 230,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 247,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 264,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 282,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 289,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 325,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 426,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 446,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 490,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 543,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 584,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 615,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 647,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 662,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 679,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 694,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 731,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 748,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 765,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 791,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 824,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 846,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 863,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 892,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 914,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 944,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 1007,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 1044,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 1063,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 1112,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 1126,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 1140,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 1157,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 1179,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 1193,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 1208,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 1220,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 1232,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_examples.go",
+        "line": 1244,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_helpers.go",
+        "line": 55,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_helpers.go",
+        "line": 95,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_helpers.go",
+        "line": 112,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_helpers.go",
+        "line": 121,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_helpers.go",
+        "line": 131,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_helpers.go",
+        "line": 132,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_helpers.go",
+        "line": 156,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_helpers.go",
+        "line": 243,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_helpers.go",
+        "line": 258,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_schemas.go",
+        "line": 195,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_schemas.go",
+        "line": 230,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_schemas.go",
+        "line": 250,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_schemas.go",
+        "line": 270,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_schemas.go",
+        "line": 301,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_schemas.go",
+        "line": 331,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_schemas.go",
+        "line": 384,
+        "topLevel": false
+      },
+      {
+        "path": "web/api/v1/openapi_schemas.go",
+        "line": 548,
+        "topLevel": false
+      }
+    ]
+  }
+}

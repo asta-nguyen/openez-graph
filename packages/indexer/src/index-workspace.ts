@@ -1925,12 +1925,33 @@ export async function buildGraphGeneration(
   // Go symbol type lookup: `${file}\0${name}` -> symbolType, for the Go
   // resolver's package-level-function check.
   const goSymbolTypes = new Map<string, string>();
+  // Go methods by `${dir}\0${Type}\0${method}` (generic arguments dropped)
+  // and by bare method name, for receiver-typed and name-only resolution.
+  const goMethodTargets = new Map<string, string[]>();
+  const goMethodsByName = new Map<
+    string,
+    Array<{ dir: string; typeName: string; id: string; test: boolean }>
+  >();
   for (const meta of _symMeta) {
     const filePath = meta.filePath;
     for (let si = 0; si < meta.symCount; si++) {
       const input = allNodeInputs[meta.symNodeStart + si];
       if (!input.metadata?.includes('"language":"go"')) continue;
       goSymbolTypes.set(`${filePath}\0${input.label}`, JSON.parse(input.metadata).symbolType);
+      const sep = input.label.indexOf("::");
+      if (sep <= 0) continue;
+      const id = nodeIds[meta.symNodeStart + si];
+      if (!id) continue;
+      const rawDir = path.posix.dirname(filePath);
+      const dir = rawDir === "." ? "" : rawDir;
+      const typeName = input.label.slice(0, sep).replace(/\[.*$/, "");
+      const method = input.label.slice(sep + 2);
+      const key = `${dir}\0${typeName}\0${method}`;
+      goMethodTargets.set(key, [...(goMethodTargets.get(key) ?? []), id]);
+      if (filePath.split("/").some((part) => /^(?:testdata|_.*)$/.test(part))) continue;
+      const list = goMethodsByName.get(method) ?? [];
+      list.push({ dir, typeName, id, test: filePath.endsWith("_test.go") });
+      goMethodsByName.set(method, list);
     }
   }
 
@@ -2172,12 +2193,13 @@ export async function buildGraphGeneration(
   }
 
   /**
-   * Go call resolution: receiver-qualified `Type::method` names keep the
-   * same-file lookup; `pkg.Func` resolves through the file's bound import to
+   * Go call resolution: `pkg.Func` resolves through the file's bound import to
    * an exported package-level function declared directly in the imported
    * package; a bare name resolves to a unique package-level function of the
    * caller's own package. A root name in the caller's function-local names
-   * (receiver, params, results, `:=`/`var`/`const`) drops the call.
+   * (receiver, params, results, `:=`/`var`/`const`) drops the package call.
+   * Method calls (`x.M()`, receiver-qualified `Type::M`) resolve through the
+   * value's static type when the source shows it (see goMethodCall).
    */
   const resolveGoCall = (call: {
     callerName: string;
@@ -2185,11 +2207,17 @@ export async function buildGraphGeneration(
     filePath: string;
   }): string | null => {
     if (!goResolver) return null;
-    if (call.calleeName.includes("::")) {
-      return symbolNodeIdsByFileAndName.get(`${call.filePath}\0${call.calleeName}`) ?? null;
-    }
     const ctx = goResolver.contextForFile(call.filePath);
     if (!ctx?.packageName) return null;
+    const rawDir = path.posix.dirname(call.filePath);
+    const callerDir = rawDir === "." ? "" : rawDir;
+    if (call.calleeName.includes("::")) {
+      const sameFile = symbolNodeIdsByFileAndName.get(`${call.filePath}\0${call.calleeName}`);
+      if (sameFile) return sameFile;
+      const sep = call.calleeName.indexOf("::");
+      const typeName = call.calleeName.slice(0, sep).replace(/\[.*$/, "");
+      return goMethodOnType({ dir: callerDir, name: typeName }, call.calleeName.slice(sep + 2));
+    }
     const locals = ctx.localNamesByCaller.get(call.callerName);
 
     const uniquePackageFunction = (files: string[], name: string): string | null => {
@@ -2204,18 +2232,27 @@ export async function buildGraphGeneration(
       return found;
     };
 
-    const dotIndex = call.calleeName.indexOf(".");
+    const dotIndex = call.calleeName.lastIndexOf(".");
     if (dotIndex >= 0) {
-      const qualifier = call.calleeName.slice(0, dotIndex);
+      const receiver = call.calleeName.slice(0, dotIndex);
       const member = call.calleeName.slice(dotIndex + 1);
-      if (!/^\p{Lu}/u.test(member)) return null; // unexported or nested member
-      if (locals?.has(qualifier) || ctx.ambiguousNames.has(qualifier)) return null;
-      const target = ctx.imports.get(qualifier);
-      if (!target) return null;
-      return uniquePackageFunction(
-        goResolver.packageFiles(target.dir, target.packageName, false),
-        member,
-      );
+      if (!/^[\p{L}_][\p{L}\p{N}_]*$/u.test(member)) return null;
+      const isPackage =
+        /^[\p{L}_][\p{L}\p{N}_]*$/u.test(receiver) &&
+        !locals?.has(receiver) &&
+        ctx.imports.has(receiver);
+      if (isPackage) {
+        if (ctx.ambiguousNames.has(receiver) || !/^\p{Lu}/u.test(member)) return null;
+        const target = ctx.imports.get(receiver)!;
+        return uniquePackageFunction(
+          goResolver.packageFiles(target.dir, target.packageName, false),
+          member,
+        );
+      }
+      if (ctx.ambiguousNames.has(receiver)) return null;
+      // `binary.PutUvarint`: a package from outside the workspace.
+      if (ctx.externalImports.has(receiver) && !locals?.has(receiver)) return null;
+      return goMethodCall(call, callerDir, receiver, member);
     }
 
     if (locals?.has(call.calleeName)) return null;
@@ -2224,6 +2261,68 @@ export async function buildGraphGeneration(
       call.calleeName,
     );
   };
+
+  /** Method `name` on a workspace type, or on a type it embeds. */
+  function goMethodOnType(
+    type: { dir: string; name: string },
+    name: string,
+    depth = 0,
+  ): string | null {
+    const direct = goMethodTargets.get(`${type.dir}\0${type.name}\0${name}`);
+    if (direct) return direct.length === 1 ? direct[0] : null;
+    if (depth >= 2 || !goResolver) return null;
+    let found: string | null = null;
+    for (const inner of goResolver.embeddedTypes(type)) {
+      const hit = goMethodOnType(inner, name, depth + 1);
+      if (!hit) continue;
+      if (found && found !== hit) return null;
+      found = hit;
+    }
+    return found;
+  }
+
+  /**
+   * `x.M()` where `x` is a value. A static type from the source (parameter,
+   * `var`, composite literal, type assertion, a workspace function's result,
+   * a struct field) picks `Type::M`; a type from outside the workspace or
+   * conflicting bindings drop the call. With no type in sight, a method name
+   * declared once in the workspace is taken when it is distinctive (camel
+   * case, 8+ characters), never called on an outside type anywhere in the
+   * workspace, and its package is the caller's own or one the caller imports
+   * (unexported methods: the caller's own package only). A method in a
+   * `_test.go` file is only reached from test files.
+   */
+  function goMethodCall(
+    call: { callerName: string; filePath: string },
+    callerDir: string,
+    receiver: string,
+    member: string,
+  ): string | null {
+    if (!goResolver) return null;
+    const hint = goResolver.typeOfExpression(call.filePath, call.callerName, receiver);
+    if (hint?.kind === "type") {
+      const hit = goMethodOnType(hint, member);
+      if (hit) return hit;
+      // An interface value may hold the one workspace type with this method.
+      if (!goResolver.isInterface(hint)) return null;
+    } else if (hint) {
+      return null;
+    }
+    if (member.length < 8 || !/[a-z0-9][A-Z]/.test(member)) return null;
+    if (goResolver.externalMethodNames().has(member)) return null;
+    const candidates = goMethodsByName.get(member);
+    if (candidates?.length !== 1) return null;
+    const target = candidates[0];
+    // Test files are not part of the package other code builds against.
+    if (target.test && !call.filePath.endsWith("_test.go")) return null;
+    if (target.dir === callerDir) return target.id;
+    if (!/^\p{Lu}/u.test(member)) return null;
+    const ctx = goResolver.contextForFile(call.filePath);
+    for (const imported of ctx?.imports.values() ?? []) {
+      if (imported.dir === target.dir) return target.id;
+    }
+    return null;
+  }
 
   const oxcClassNames = new Map<string, Set<string>>();
   function oxcClassNamesFor(filePath: string): Set<string> {

@@ -1,0 +1,19 @@
+{
+  "canary": { "from": "app/app.go#getEngine", "to": "store/store.go#NewEngine" },
+  "edges": [
+    { "from": "app/app.go#getEngine", "to": "store/store.go#NewEngine", "tier": "package" },
+    { "from": "app/app.go#Run", "to": "store/store.go#NewEngine", "tier": "package" },
+    { "from": "app/app.go#Run", "to": "app/app.go#getEngine", "tier": "package" },
+    { "from": "app/app.go#Run", "to": "store/store.go#Engine::SetQueryLimits", "tier": "type" },
+    {
+      "from": "store/reset.go#Engine::Reset",
+      "to": "store/store.go#Engine::flushPendingWrites",
+      "tier": "type"
+    },
+    {
+      "from": "store/reset.go#flushAll",
+      "to": "store/store.go#Engine::flushPendingWrites",
+      "tier": "type"
+    }
+  ]
+}
