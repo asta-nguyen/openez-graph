@@ -9,7 +9,7 @@ export const syne = Syne({
 
 export const sora = Sora({
   subsets: ["latin"],
-  weight: ["100", "200", "300", "400", "500", "600", "700", "800"],
+  weight: ["400", "500", "600"],
   display: "swap",
   variable: "--font-sans",
 });

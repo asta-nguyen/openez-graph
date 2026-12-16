@@ -10,6 +10,11 @@
   --color-muted: oklch(0.18 0.01 260);
   /* 6.7:1 on background, 6.5:1 on card (WCAG AA needs 4.5:1) */
   --color-muted-foreground: oklch(0.66 0.02 260);
+  /* body copy: near-white, gray stays for captions and labels */
+  --color-body: oklch(0.86 0.01 260);
+  /* captions read at 13px instead of 12px */
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: 1.4;
   --color-accent: oklch(0.72 0.14 200 / 0.15);
   --color-accent-foreground: oklch(0.72 0.14 200);
   --color-border: oklch(1 0 0 / 9%);
@@ -34,7 +39,6 @@ body {
 @layer base {
   h1,
   h2,
-  h3,
   .font-display {
     font-family: var(--font-heading), sans-serif;
   }
@@ -552,9 +556,9 @@ body {
 /* ── benchmark charts ── */
 .bench-track {
   display: block;
-  height: 0.625rem;
+  height: 0.875rem;
   border-radius: 9999px;
-  background: oklch(1 0 0 / 5%);
+  background: oklch(1 0 0 / 6%);
   overflow: hidden;
 }
 .bench-bar {
@@ -564,18 +568,18 @@ body {
 }
 .bench-swatch {
   display: inline-block;
-  width: 0.75rem;
-  height: 0.75rem;
+  width: 0.875rem;
+  height: 0.875rem;
   border-radius: 0.2rem;
 }
 .bench-bar--openez {
   background: oklch(0.72 0.14 200);
 }
 .bench-bar--codegraph {
-  background: oklch(0.62 0.03 260);
+  background: oklch(0.85 0.02 260);
 }
 .bench-bar--graphify {
-  background: oklch(0.6 0.13 300);
+  background: oklch(0.55 0.17 300);
 }
 .bench-card--tradeoff {
   border-color: oklch(0.8 0.13 80 / 0.35);

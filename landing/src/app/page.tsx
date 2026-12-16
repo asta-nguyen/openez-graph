@@ -244,9 +244,7 @@ function SectionHead({
       </p>
       <h2 className="text-balance text-3xl font-black tracking-tight sm:text-4xl">{title}</h2>
       {children && (
-        <p className="mt-4 text-pretty text-sm leading-relaxed text-muted-foreground sm:text-base">
-          {children}
-        </p>
+        <p className="mt-4 text-pretty text-base leading-relaxed text-body">{children}</p>
       )}
     </div>
   );
@@ -321,7 +319,7 @@ export default async function LandingPage() {
                 <span className="accent-text">for coding agents</span>
               </h1>
 
-              <p className="mb-9 max-w-xl text-pretty text-base leading-relaxed text-muted-foreground sm:text-lg">
+              <p className="mb-9 max-w-xl text-pretty text-base leading-relaxed text-body sm:text-lg">
                 Index code once. Let Codex, Claude, OpenCode, Devin, and other terminal agents
                 retrieve ranked code, graph context, and project memory from local SQLite.
               </p>
@@ -378,9 +376,9 @@ export default async function LandingPage() {
                 <div key={p.title} className="card-hover rounded-xl border bg-card p-6">
                   <div className="mb-3 flex items-center gap-3">
                     <IconTile icon={p.icon} />
-                    <h3 className="text-sm font-semibold">{p.title}</h3>
+                    <h3 className="text-base font-semibold">{p.title}</h3>
                   </div>
-                  <p className="text-sm leading-relaxed text-muted-foreground">{p.desc}</p>
+                  <p className="text-base leading-relaxed text-body">{p.desc}</p>
                 </div>
               ))}
             </div>
@@ -397,8 +395,8 @@ export default async function LandingPage() {
                   <div className="mb-4 flex size-8 items-center justify-center rounded-full bg-accent font-mono text-xs font-bold text-accent-foreground">
                     0{i + 1}
                   </div>
-                  <h3 className="mb-2 text-sm font-semibold">{s.title}</h3>
-                  <p className="text-sm leading-relaxed text-muted-foreground">{s.desc}</p>
+                  <h3 className="mb-2 text-base font-semibold">{s.title}</h3>
+                  <p className="text-base leading-relaxed text-body">{s.desc}</p>
                 </li>
               ))}
             </ol>
@@ -412,7 +410,7 @@ export default async function LandingPage() {
                         className="h-4 w-4 rotate-90 text-primary/70 md:rotate-0"
                         aria-hidden="true"
                       />
-                      <span className="font-mono text-[11px] text-muted-foreground">{n.via}</span>
+                      <span className="font-mono text-xs text-muted-foreground">{n.via}</span>
                     </div>
                   )}
                   <div className="card-hover flex flex-1 flex-col items-center gap-2 rounded-xl border bg-card p-6 text-center">
@@ -420,7 +418,7 @@ export default async function LandingPage() {
                       <n.icon className="h-4 w-4" aria-hidden="true" />
                     </div>
                     <div className="text-sm font-semibold">{n.label}</div>
-                    <div className="text-xs leading-relaxed text-muted-foreground">{n.desc}</div>
+                    <div className="text-sm leading-relaxed text-muted-foreground">{n.desc}</div>
                   </div>
                 </Fragment>
               ))}
@@ -450,9 +448,9 @@ export default async function LandingPage() {
                 <div key={f.title} className="card-hover rounded-xl border bg-card p-6">
                   <div className="mb-3 flex items-center gap-3">
                     <IconTile icon={f.icon} />
-                    <h3 className="text-sm font-semibold">{f.title}</h3>
+                    <h3 className="text-base font-semibold">{f.title}</h3>
                   </div>
-                  <p className="text-sm leading-relaxed text-muted-foreground">{f.desc}</p>
+                  <p className="text-base leading-relaxed text-body">{f.desc}</p>
                   {f.title === "Hybrid RAG Retrieval" && (
                     <a
                       className="mt-3 inline-block text-sm text-primary hover:underline"
@@ -488,7 +486,7 @@ export default async function LandingPage() {
                 </div>
               ))}
             </div>
-            <p className="mt-4 text-xs leading-relaxed text-muted-foreground">
+            <p className="mt-4 text-sm leading-relaxed text-body">
               OpenEZ has the largest index on three of the four repos and uses more tokens per
               answer, because it returns line-numbered source.{" "}
               <a className="text-primary hover:underline" href="/benchmark">
@@ -507,10 +505,8 @@ export default async function LandingPage() {
             <div className="grid gap-4 md:grid-cols-2">
               {tiers.map((t) => (
                 <div key={t.title} className="rounded-xl border bg-card p-6">
-                  <h3 className="text-sm font-semibold">{t.title}</h3>
-                  <p className="mb-4 mt-1 text-xs leading-relaxed text-muted-foreground">
-                    {t.desc}
-                  </p>
+                  <h3 className="text-base font-semibold">{t.title}</h3>
+                  <p className="mb-4 mt-1 text-base leading-relaxed text-body">{t.desc}</p>
                   <div className="flex flex-wrap gap-2">
                     {t.langs.map((lang) => (
                       <span key={lang.name} className="lang-badge">
@@ -538,11 +534,11 @@ export default async function LandingPage() {
                   1
                 </span>
                 <div className="min-w-0 flex-1">
-                  <h3 className="mb-2 text-sm font-semibold">Install the CLI</h3>
+                  <h3 className="mb-2 text-base font-semibold">Install the CLI</h3>
                   <CommandBox command="npm install -g @openez-graph/cli" />
-                  <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                  <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
                     No Node? On macOS and Linux:{" "}
-                    <code className="font-mono text-[11px] text-card-foreground">
+                    <code className="font-mono text-xs text-card-foreground">
                       curl -fsSL https://raw.githubusercontent.com/{REPO}/main/install.sh | sh
                     </code>
                   </p>
@@ -553,7 +549,7 @@ export default async function LandingPage() {
                   2
                 </span>
                 <div className="min-w-0 flex-1">
-                  <h3 className="mb-2 text-sm font-semibold">Connect your agent</h3>
+                  <h3 className="mb-2 text-base font-semibold">Connect your agent</h3>
                   <AgentTabs prefix="openez setup" suffix=" ." />
                 </div>
               </li>
@@ -562,7 +558,7 @@ export default async function LandingPage() {
                   3
                 </span>
                 <div className="min-w-0 flex-1">
-                  <h3 className="mb-2 text-sm font-semibold">Check the index</h3>
+                  <h3 className="mb-2 text-base font-semibold">Check the index</h3>
                   <CommandBox command="openez status ." />
                 </div>
               </li>
@@ -577,7 +573,7 @@ export default async function LandingPage() {
               <h2 className="mb-3 text-balance text-3xl font-black tracking-tight sm:text-4xl">
                 Give your agent durable context
               </h2>
-              <p className="mx-auto mb-8 max-w-md text-sm leading-relaxed text-muted-foreground">
+              <p className="mx-auto mb-8 max-w-md text-base leading-relaxed text-body">
                 Index once, query forever. Everything stays on your machine in local SQLite.
               </p>
               <div className="mx-auto mb-6 max-w-md text-left">

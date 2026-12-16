@@ -191,7 +191,7 @@ function Stat({
 }) {
   return (
     <div className="min-w-0 px-3 py-2.5 sm:px-4">
-      <dt className="truncate font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+      <dt className="truncate font-mono text-xs uppercase tracking-widest text-muted-foreground">
         {label}
       </dt>
       <dd
@@ -199,7 +199,7 @@ function Stat({
       >
         {fmt(value)}
       </dd>
-      {foot && <p className="mt-0.5 truncate text-[11px] text-muted-foreground">{foot}</p>}
+      {foot && <p className="mt-0.5 truncate text-xs text-muted-foreground">{foot}</p>}
     </div>
   );
 }
@@ -601,7 +601,7 @@ export function RetrievalStage() {
             {typed}
             <span className="stage-caret" />
           </span>
-          <code className="shrink-0 rounded bg-accent px-1.5 py-0.5 font-mono text-[11px] text-accent-foreground">
+          <code className="shrink-0 rounded bg-accent px-1.5 py-0.5 font-mono text-xs text-accent-foreground">
             code_query
           </code>
         </div>
@@ -649,7 +649,7 @@ export function RetrievalStage() {
           ))}
           <Link
             href="/docs/mcp"
-            className="ml-auto inline-flex items-center gap-1 whitespace-nowrap font-mono text-[11px] text-primary hover:underline"
+            className="ml-auto inline-flex items-center gap-1 whitespace-nowrap font-mono text-xs text-primary hover:underline"
           >
             {mcpToolCount} MCP tools <ArrowRight className="h-3 w-3" aria-hidden="true" />
           </Link>

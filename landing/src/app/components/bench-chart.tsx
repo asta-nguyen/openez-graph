@@ -13,7 +13,7 @@ const seriesClass: Record<Tool, string> = {
 export function ToolLegend({ className = "" }: { className?: string }) {
   return (
     <ul
-      className={`flex flex-wrap gap-x-5 gap-y-2 text-xs text-muted-foreground ${className}`}
+      className={`flex flex-wrap gap-x-5 gap-y-2 text-sm text-muted-foreground ${className}`}
       aria-label="Chart colours"
     >
       {tools.map((tool) => (
@@ -44,17 +44,17 @@ export function BarList({
   const top = max ?? Math.max(...bars.map((bar) => bar.value));
   return (
     <figure className="min-w-0">
-      <figcaption className="mb-2 flex items-baseline justify-between gap-3 text-xs">
+      <figcaption className="mb-3 flex items-baseline justify-between gap-3 text-sm">
         <span className="font-medium text-card-foreground">{title}</span>
         {hint ? <span className="shrink-0 text-muted-foreground">{hint}</span> : null}
       </figcaption>
-      <ul className="space-y-1.5">
+      <ul className="space-y-2">
         {bars.map((bar) => {
           const width = top > 0 ? Math.max((bar.value / top) * 100, 1.5) : 0;
           return (
             <li
               key={bar.label}
-              className="grid grid-cols-[6.5rem_1fr_3.75rem] items-center gap-2 text-xs sm:grid-cols-[8.5rem_1fr_4rem]"
+              className="grid grid-cols-[7rem_1fr_4.5rem] items-center gap-2.5 text-sm sm:grid-cols-[9rem_1fr_5rem]"
             >
               <span className="truncate text-muted-foreground">{bar.label}</span>
               <span className="bench-track" aria-hidden="true">
@@ -104,7 +104,7 @@ export function StatCard({
         {value}
       </p>
       <p className="mt-1 text-sm font-semibold">{label}</p>
-      <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{detail}</p>
+      <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{detail}</p>
     </div>
   );
 }

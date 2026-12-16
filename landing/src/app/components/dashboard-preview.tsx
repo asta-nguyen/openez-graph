@@ -80,11 +80,11 @@ function Overview() {
   return (
     <div className="space-y-6 p-5 sm:p-6">
       <div>
-        <span className="mb-2 inline-block rounded-full bg-accent px-2.5 py-0.5 font-mono text-[11px] text-accent-foreground">
+        <span className="mb-2 inline-block rounded-full bg-accent px-2.5 py-0.5 font-mono text-xs text-accent-foreground">
           Live code_query telemetry
         </span>
         <h3 className="text-base font-semibold">Measured agent context</h3>
-        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+        <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
           Actual serialized MCP responses compared with the indexed full files they replace.
         </p>
       </div>
@@ -100,8 +100,8 @@ function Overview() {
 
       <div className="rounded-xl border bg-card/60">
         <div className="flex items-center justify-between border-b px-4 py-2.5">
-          <h4 className="text-sm font-semibold">Index state</h4>
-          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[oklch(0.72_0.08_155)]">
+          <h4 className="text-base font-semibold">Index state</h4>
+          <span className="inline-flex items-center gap-1.5 font-mono text-xs text-[oklch(0.72_0.08_155)]">
             <span className="size-1.5 rounded-full bg-current" />
             incremental · completed
           </span>
@@ -127,7 +127,7 @@ function Query() {
         <span className="min-w-0 flex-1 text-xs">
           where is the workspace registry created and how are workspaces resolved
         </span>
-        <code className="shrink-0 rounded bg-accent px-1.5 py-0.5 font-mono text-[11px] text-accent-foreground">
+        <code className="shrink-0 rounded bg-accent px-1.5 py-0.5 font-mono text-xs text-accent-foreground">
           code_query
         </code>
       </div>
@@ -135,17 +135,17 @@ function Query() {
       <ul className="space-y-3">
         {results.map((r) => (
           <li key={r.path} className="overflow-hidden rounded-lg border bg-card/60">
-            <div className="border-b px-3 py-1.5 font-mono text-[11px] text-primary [overflow-wrap:anywhere]">
+            <div className="border-b px-3 py-1.5 font-mono text-xs text-primary [overflow-wrap:anywhere]">
               {r.path}:{r.lines}
             </div>
-            <pre className="overflow-x-auto px-3 py-2 font-mono text-[11px] leading-relaxed text-muted-foreground">
+            <pre className="overflow-x-auto px-3 py-2 font-mono text-sm leading-relaxed text-muted-foreground">
               {r.code}
             </pre>
           </li>
         ))}
       </ul>
 
-      <p className="text-xs leading-relaxed text-muted-foreground">
+      <p className="text-sm leading-relaxed text-muted-foreground">
         <span className="font-medium text-foreground">20</span> candidate files →{" "}
         <span className="font-medium text-foreground">4</span> selected ·{" "}
         <span className="font-medium text-foreground">1,120</span> response tokens, against 24,620
@@ -166,7 +166,7 @@ export function DashboardPreview() {
         <span className="size-2.5 rounded-full bg-red-500" />
         <span className="size-2.5 rounded-full bg-amber-500" />
         <span className="size-2.5 rounded-full bg-green-500" />
-        <span className="ml-3 font-mono text-[11px] text-muted-foreground">
+        <span className="ml-3 font-mono text-xs text-muted-foreground">
           openez — local dashboard
         </span>
       </div>
@@ -198,7 +198,7 @@ export function DashboardPreview() {
         </div>
       </div>
 
-      <p className="border-t border-border px-4 py-2 font-mono text-[11px] text-muted-foreground">
+      <p className="border-t border-border px-4 py-2 font-mono text-xs text-muted-foreground">
         {current.note}
       </p>
     </div>

@@ -66,12 +66,12 @@ function Tool({ tool }: { tool: McpTool }) {
           </a>
         </h3>
         {tool.needsConfirm && <span className="mcp-tool__tag">destructive</span>}
-        <span className="font-mono text-[11px] text-muted-foreground sm:ml-auto">
+        <span className="font-mono text-xs text-muted-foreground sm:ml-auto">
           {scopeLabel[tool.scope]}
         </span>
       </div>
-      <p className="mt-3 text-sm leading-relaxed">{tool.summary}</p>
-      <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+      <p className="mt-3 text-base leading-relaxed text-body">{tool.summary}</p>
+      <p className="mt-2 text-base leading-relaxed text-body">
         <span className="font-medium text-foreground">Call it when </span>
         {tool.when}
       </p>
@@ -102,7 +102,7 @@ function Tool({ tool }: { tool: McpTool }) {
                   <td className="inline font-mono text-muted-foreground sm:table-cell sm:py-2 sm:pr-4">
                     {p.type}
                   </td>
-                  <td className="mt-1 block leading-relaxed text-muted-foreground sm:table-cell sm:py-2">
+                  <td className="mt-1 block leading-relaxed text-body sm:table-cell sm:py-2">
                     {p.desc}
                   </td>
                 </tr>
@@ -126,7 +126,7 @@ export default function McpDocsPage() {
             Reference
           </p>
           <h1 className="text-balance text-4xl font-black tracking-tight sm:text-5xl">MCP tools</h1>
-          <p className="mt-4 text-pretty leading-relaxed text-muted-foreground">
+          <p className="mt-4 text-pretty leading-relaxed text-body">
             OpenEZ exposes {mcpToolCount} tools over MCP, all backed by the same local SQLite index.
             This page says what each one does, when an agent should reach for it, and what it
             accepts.
@@ -156,7 +156,7 @@ export default function McpDocsPage() {
               {mcpToolGroups.map((group) => (
                 <div key={group.label}>
                   <p
-                    className="mb-1.5 flex items-center gap-2 font-mono text-[11px] uppercase tracking-widest text-muted-foreground"
+                    className="mb-1.5 flex items-center gap-2 font-mono text-xs uppercase tracking-widest text-muted-foreground"
                     style={{ color: group.color }}
                   >
                     <group.icon className="h-3 w-3" aria-hidden="true" />
@@ -179,7 +179,7 @@ export default function McpDocsPage() {
           <div className="min-w-0 space-y-16">
             <section id="connect">
               <h2 className="mb-3 text-2xl font-black tracking-tight">Connect an agent</h2>
-              <p className="mb-4 max-w-2xl text-sm leading-relaxed text-muted-foreground">
+              <p className="mb-4 max-w-2xl text-base leading-relaxed text-body">
                 One command writes the agent&apos;s config, registers the project, and indexes it.
                 The agent then starts{" "}
                 <code className="font-mono text-foreground">openez serve --mcp</code> over stdio and
@@ -192,7 +192,7 @@ export default function McpDocsPage() {
 
             <section id="scope">
               <h2 className="mb-3 text-2xl font-black tracking-tight">Workspace scope</h2>
-              <ul className="max-w-2xl list-disc space-y-2 pl-5 text-sm leading-relaxed text-muted-foreground marker:text-primary">
+              <ul className="max-w-2xl list-disc space-y-2 pl-5 text-base leading-relaxed text-body marker:text-primary">
                 <li>
                   <span className="text-foreground">Read tools</span> (
                   <code className="font-mono">code_query</code>,{" "}
@@ -242,7 +242,7 @@ export default function McpDocsPage() {
                     />
                     {group.label}
                   </h2>
-                  <p className="text-sm text-muted-foreground">{group.blurb}</p>
+                  <p className="text-base text-body">{group.blurb}</p>
                 </div>
                 <div className="space-y-4">
                   {group.tools.map((tool) => (
@@ -256,16 +256,16 @@ export default function McpDocsPage() {
               <h2 className="mb-3 text-2xl font-black tracking-tight">
                 Example: <code className="font-mono text-xl">code_query</code>
               </h2>
-              <p className="mb-4 max-w-2xl text-sm leading-relaxed text-muted-foreground">
+              <p className="mb-4 max-w-2xl text-base leading-relaxed text-body">
                 A real call against this repository, abbreviated. Four of the twenty candidate files
                 were selected: they are 24,620 tokens in full, and the response is 1,120.
               </p>
               <div className="space-y-3">
-                <p className="font-mono text-[11px] uppercase tracking-widest text-muted-foreground">
+                <p className="font-mono text-xs uppercase tracking-widest text-muted-foreground">
                   Request
                 </p>
                 <Code>{requestExample}</Code>
-                <p className="pt-2 font-mono text-[11px] uppercase tracking-widest text-muted-foreground">
+                <p className="pt-2 font-mono text-xs uppercase tracking-widest text-muted-foreground">
                   Response
                 </p>
                 <Code>{responseExample}</Code>

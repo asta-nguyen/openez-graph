@@ -53,7 +53,7 @@ function SectionTitle({ id, title, children }: { id: string; title: string; chil
       <h2 id={id} className="mb-2 text-2xl font-black tracking-tight">
         {title}
       </h2>
-      <p className="text-sm leading-relaxed text-muted-foreground">{children}</p>
+      <p className="text-base leading-relaxed text-body">{children}</p>
     </div>
   );
 }
@@ -83,7 +83,7 @@ export default function BenchmarkPage() {
           <h1 className="text-balance text-4xl font-black tracking-tight sm:text-5xl">
             OpenEZ, CodeGraph and Graphify, measured
           </h1>
-          <p className="mt-4 text-pretty leading-relaxed text-muted-foreground">
+          <p className="mt-4 text-pretty leading-relaxed text-body">
             Four public repositories in TypeScript, Python, Rust and Go, each pinned to a commit so
             anyone can rerun them. OpenEZ finds callers about as well as CodeGraph with fewer wrong
             ones, indexes fastest, and finds the right file for plain-language questions more often.
@@ -210,7 +210,7 @@ export default function BenchmarkPage() {
               </div>
             ))}
           </div>
-          <p className="mt-4 text-xs leading-relaxed text-muted-foreground">
+          <p className="mt-4 text-sm leading-relaxed text-body">
             On questions that name a symbol or ask who uses it, OpenEZ scores 1.00 Recall@5 on both
             repos.
           </p>
@@ -225,7 +225,7 @@ export default function BenchmarkPage() {
               <TriangleAlert className="h-5 w-5 text-amber-300" aria-hidden="true" />
               Where OpenEZ does worse
             </h2>
-            <ul className="list-disc space-y-2 pl-5 text-sm leading-relaxed text-muted-foreground marker:text-amber-300">
+            <ul className="list-disc space-y-2 pl-5 text-base leading-relaxed text-body marker:text-amber-300">
               {worse.map((item) => (
                 <li key={item}>{item}</li>
               ))}
@@ -235,7 +235,7 @@ export default function BenchmarkPage() {
             <h2 id="limits" className="mb-3 text-xl font-black tracking-tight">
               Limits of this benchmark
             </h2>
-            <ul className="list-disc space-y-2 pl-5 text-sm leading-relaxed text-muted-foreground marker:text-primary">
+            <ul className="list-disc space-y-2 pl-5 text-base leading-relaxed text-body marker:text-primary">
               {caveats.map((caveat) => (
                 <li key={caveat}>{caveat}</li>
               ))}
@@ -282,7 +282,7 @@ export default function BenchmarkPage() {
                 )}
               </tbody>
             </table>
-            <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
+            <p className="mt-3 text-sm leading-relaxed text-body">
               Line precision: share of printed line numbers that are real calls. OpenEZ prints one
               line per calling function, the others print every call line.
             </p>
