@@ -819,15 +819,22 @@ export async function indexWorkspace(input: {
 
     if (runMode === "incremental") {
       const scannedPaths = new Set(files.map((file) => normalizeRelativePath(file.relativePath)));
-      let deletedAny = false;
-      for (const document of existingDocuments) {
-        if (!scannedPaths.has(normalizeRelativePath(document.path))) {
-          await resetDocumentArtifacts(repo, document.id);
-          await repo.deleteDocument(document.id);
-          deletedAny = true;
-        }
-      }
-      if (deletedAny) {
+      const removed = existingDocuments.filter(
+        (document) => !scannedPaths.has(normalizeRelativePath(document.path)),
+      );
+      if (removed.length > 0) {
+        // The FTS delete trigger scans chunks_fts once per chunk (chunk_id is UNINDEXED):
+        // drop it, clear stale FTS rows once, restore it, all in one transaction so an
+        // interrupted run rolls back with chunks and FTS still in step.
+        await repo.transaction(async () => {
+          repo.dropFtsTriggers();
+          for (const document of removed) {
+            await resetDocumentArtifacts(repo, document.id);
+            await repo.deleteDocument(document.id);
+          }
+          repo.deleteStaleFtsRows();
+          repo.restoreFtsTriggersOnly({ withinTransaction: true });
+        });
         await invalidateGraph();
       }
     }
