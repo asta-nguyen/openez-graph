@@ -1,0 +1,109 @@
+name: release
+
+# Runs only when a version tag (v1.8.0) is pushed. Builds the five standalone executables,
+# publishes a GitHub release with the archives, SHA256SUMS and a Scoop manifest, then publishes
+# the npm packages: one per platform (@openez-graph/cli-<os>-<cpu>) and @openez-graph/cli, whose
+# `openez` bin starts the matching one. The npm job is skipped while the NPM_TOKEN secret is unset.
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        name: Tag matches apps/cli/package.json
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          pkg=$(node -p "require('./apps/cli/package.json').version")
+          if [ "$tag" != "$pkg" ]; then
+            echo "Tag v$tag does not match apps/cli/package.json version $pkg" >&2
+            exit 1
+          fi
+          echo "version=$tag" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    uses: ./.github/workflows/binary.yml
+
+  github-release:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: archive-*
+          path: release
+          merge-multiple: true
+      - name: Checksums and Scoop manifest
+        run: |
+          cd release
+          sha256sum openez-* > SHA256SUMS
+          cat SHA256SUMS
+          bun ../apps/cli/scripts/release/packaging.ts scoop "${{ needs.check.outputs.version }}" SHA256SUMS > openez.json
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/* \
+            --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+
+  npm:
+    needs: [check, build, github-release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+    steps:
+      - name: Skip without NPM_TOKEN
+        if: env.NPM_TOKEN == ''
+        run: echo "NPM_TOKEN is not set; npm packages are not published."
+      - uses: actions/checkout@v4
+        if: env.NPM_TOKEN != ''
+      - uses: actions/setup-node@v4
+        if: env.NPM_TOKEN != ''
+        with:
+          node-version: 20
+          registry-url: https://registry.npmjs.org
+      - uses: pnpm/action-setup@v4
+        if: env.NPM_TOKEN != ''
+      - uses: oven-sh/setup-bun@v2
+        if: env.NPM_TOKEN != ''
+      - uses: actions/download-artifact@v4
+        if: env.NPM_TOKEN != ''
+        with:
+          pattern: openez-*
+          path: executables
+          merge-multiple: true
+      - name: Build the bundled CLI (fallback when no platform package fits)
+        if: env.NPM_TOKEN != ''
+        env:
+          HUSKY: "0"
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build:web
+          pnpm build:cli
+      - name: Write platform packages
+        if: env.NPM_TOKEN != ''
+        run: bun apps/cli/scripts/release/packaging.ts npm "${{ needs.check.outputs.version }}" executables npm-packages
+      - name: Publish
+        if: env.NPM_TOKEN != ''
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          for dir in npm-packages/cli-*; do
+            npm publish "$dir" --access public
+          done
+          cd apps/cli && npm publish --access public

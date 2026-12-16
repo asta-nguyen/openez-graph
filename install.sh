@@ -1,8 +1,17 @@
 #!/bin/sh
-# OpenEZ Graph — install script (macOS / Linux)
-# Usage: curl -fsSL https://raw.githubusercontent.com/asta-nguyen/openez-graph/main/install.sh | sh
+# OpenEZ Graph install script (macOS, Linux): downloads the standalone openez executable from
+# the latest GitHub release, checks its SHA-256 and puts it in ~/.local/bin. No Bun or Node needed.
+#   curl -fsSL https://raw.githubusercontent.com/asta-nguyen/openez-graph/main/install.sh | sh
+#   curl -fsSL .../install.sh | sh -s -- claude      # also run `openez setup claude`
+# Environment: OPENEZ_VERSION=1.8.0 (default: latest release), OPENEZ_INSTALL_DIR=<dir>,
+# OPENEZ_DOWNLOAD_BASE=<url of a directory with the archives and SHA256SUMS> (a mirror).
+# Files fetched with curl carry no macOS quarantine flag, so Gatekeeper does not block the
+# (ad-hoc signed) executable.
 
-set -e
+set -eu
+
+REPO="asta-nguyen/openez-graph"
+INSTALL_DIR="${OPENEZ_INSTALL_DIR:-$HOME/.local/bin}"
 
 BOLD="\033[1m"
 GREEN="\033[32m"
@@ -14,81 +23,98 @@ info() { printf "${BOLD}${GREEN}✓${RESET} %s\n" "$1"; }
 warn() { printf "${BOLD}${YELLOW}⚠${RESET} %s\n" "$1"; }
 error() { printf "${BOLD}${RED}✗${RESET} %s\n" "$1" >&2; }
 
-# ── Check Node.js ──
-if ! command -v node >/dev/null 2>&1; then
-  error "Node.js is not installed."
-  echo "  Install from: https://nodejs.org/ (requires Node.js 20+)"
-  exit 1
-fi
-
-NODE_VERSION=$(node -v | sed 's/v//' | cut -d. -f1)
-if [ "$NODE_VERSION" -lt 20 ]; then
-  error "Node.js 20+ is required. Current: $(node -v)"
-  exit 1
-fi
-info "Node.js $(node -v) detected"
-
-# ── Install CLI globally ──
-echo ""
-echo "Installing @openez-graph/cli globally..."
-if command -v npm >/dev/null 2>&1; then
-  npm install -g @openez-graph/cli
-elif command -v pnpm >/dev/null 2>&1; then
-  pnpm install -g @openez-graph/cli
-else
-  error "Neither npm nor pnpm found. Install Node.js from https://nodejs.org/"
-  exit 1
-fi
-
-# ── Verify install ──
-if ! command -v openez >/dev/null 2>&1; then
-  # npm global bin might not be in PATH
-  NPM_BIN=$(npm config get prefix 2>/dev/null)/bin
-  if [ -f "$NPM_BIN/openez" ]; then
-    warn "openez installed at $NPM_BIN/openez but not in PATH"
-    echo "  Add to PATH: export PATH=\"$NPM_BIN:\$PATH\""
-  else
-    error "Installation failed — openez command not found"
+# ── Platform ──
+case "$(uname -s)" in
+  Darwin) os="darwin" ;;
+  Linux) os="linux" ;;
+  *)
+    error "Unsupported system $(uname -s). On Windows, use install.ps1."
     exit 1
-  fi
+    ;;
+esac
+case "$(uname -m)" in
+  arm64 | aarch64) arch="arm64" ;;
+  x86_64 | amd64) arch="x64" ;;
+  *)
+    error "Unsupported CPU $(uname -m)."
+    exit 1
+    ;;
+esac
+# Rosetta reports x86_64 on Apple Silicon; prefer the native build there.
+if [ "$os" = "darwin" ] && [ "$arch" = "x64" ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = "1" ]; then
+  arch="arm64"
 fi
-info "openez CLI installed"
+target="$os-$arch"
+archive="openez-$target.tar.gz"
 
-# ── Auto-setup agents ──
-echo ""
-echo "Configuring agent integrations..."
-
-SETUP_ARGS=""
-if [ -n "$1" ]; then
-  SETUP_ARGS="$1"
+if [ -n "${OPENEZ_DOWNLOAD_BASE:-}" ]; then
+  base="$OPENEZ_DOWNLOAD_BASE"
+elif [ -n "${OPENEZ_VERSION:-}" ]; then
+  base="https://github.com/$REPO/releases/download/v${OPENEZ_VERSION#v}"
 else
-  # Auto-detect installed agents
+  base="https://github.com/$REPO/releases/latest/download"
+fi
+
+# ── Download and verify ──
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+echo "Downloading $archive..."
+if ! curl -fsSL "$base/$archive" -o "$work/$archive"; then
+  error "Download failed: $base/$archive"
+  echo "  Check that a release exists for $target, or install with npm: npm install -g @openez-graph/cli"
+  exit 1
+fi
+curl -fsSL "$base/SHA256SUMS" -o "$work/SHA256SUMS"
+
+expected=$(grep " $archive\$" "$work/SHA256SUMS" | cut -d' ' -f1)
+if command -v sha256sum >/dev/null 2>&1; then
+  actual=$(sha256sum "$work/$archive" | cut -d' ' -f1)
+else
+  actual=$(shasum -a 256 "$work/$archive" | cut -d' ' -f1)
+fi
+if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+  error "SHA-256 mismatch for $archive; not installing."
+  exit 1
+fi
+info "Checksum verified"
+
+tar -xzf "$work/$archive" -C "$work"
+mkdir -p "$INSTALL_DIR"
+mv "$work/openez" "$INSTALL_DIR/openez"
+chmod 755 "$INSTALL_DIR/openez"
+info "Installed $("$INSTALL_DIR/openez" --version 2>/dev/null || echo openez) to $INSTALL_DIR/openez"
+
+case ":$PATH:" in
+  *":$INSTALL_DIR:"*) ;;
+  *)
+    warn "$INSTALL_DIR is not in your PATH"
+    echo "  Add it: echo 'export PATH=\"$INSTALL_DIR:\$PATH\"' >> ~/.profile"
+    ;;
+esac
+
+# ── Agent setup ──
+echo ""
+agent="${1:-}"
+if [ -z "$agent" ]; then
   if [ -d "$HOME/.claude" ]; then
-    SETUP_ARGS="claude"
+    agent="claude"
   elif [ -d "$HOME/.codex" ]; then
-    SETUP_ARGS="codex"
+    agent="codex"
   elif [ -d "$HOME/.config/opencode" ]; then
-    SETUP_ARGS="opencode"
+    agent="opencode"
   fi
 fi
 
-if [ -n "$SETUP_ARGS" ]; then
-  openez setup "$SETUP_ARGS" || warn "Setup for $SETUP_ARGS failed — you can run 'openez setup claude' manually later"
+if [ -n "$agent" ]; then
+  echo "Configuring $agent..."
+  "$INSTALL_DIR/openez" setup "$agent" || warn "Setup for $agent failed; run 'openez setup $agent' later"
 else
-  echo "No agent detected. Run manually when ready:"
-  echo "  openez setup claude    # for Claude Code"
-  echo "  openez setup codex     # for Codex"
-  echo "  openez setup opencode  # for OpenCode"
+  echo "No agent detected. Run when ready:"
+  echo "  openez setup claude    # Claude Code"
+  echo "  openez setup codex     # Codex"
+  echo "  openez setup opencode  # OpenCode"
 fi
 
-# ── Done ──
 echo ""
-info "OpenEZ Graph installed successfully!"
-echo ""
-echo "  Restart your agent to activate the MCP server."
-echo "  The server will auto-register, auto-index, and auto-sync your workspace."
-echo ""
-echo "  Manual commands:"
-echo "    openez init .        # register + index current directory"
-echo "    openez serve --mcp   # start MCP server"
-echo "    openez list          # list registered workspaces"
+info "OpenEZ Graph installed. Restart your agent to load the MCP server."

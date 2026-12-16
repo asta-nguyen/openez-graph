@@ -1,47 +1,66 @@
-# OpenEZ Graph — install script (Windows PowerShell)
-# Usage: irm https://raw.githubusercontent.com/asta-nguyen/openez-graph/main/install.ps1 | iex
+# OpenEZ Graph install script (Windows PowerShell): downloads the standalone openez.exe from the
+# latest GitHub release, checks its SHA-256 and puts it in %LOCALAPPDATA%\openez\bin. No Bun or
+# Node needed.
+#   irm https://raw.githubusercontent.com/asta-nguyen/openez-graph/main/install.ps1 | iex
+# Environment: OPENEZ_VERSION=1.8.0 (default: latest release), OPENEZ_INSTALL_DIR=<dir>.
 
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
 
 function Info($msg) { Write-Host "✓ $msg" -ForegroundColor Green }
 function Warn($msg) { Write-Host "⚠ $msg" -ForegroundColor Yellow }
 function Err($msg) { Write-Host "✗ $msg" -ForegroundColor Red; exit 1 }
 
-# ── Check Node.js ──
+$repo = "asta-nguyen/openez-graph"
+$installDir = if ($env:OPENEZ_INSTALL_DIR) { $env:OPENEZ_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "openez\bin" }
+
+if ([System.Environment]::Is64BitOperatingSystem -ne $true -or $env:PROCESSOR_ARCHITECTURE -eq "ARM64") {
+    Warn "Only Windows x64 has a build; on ARM64 it runs under emulation."
+}
+$archive = "openez-win32-x64.zip"
+$base = if ($env:OPENEZ_VERSION) {
+    "https://github.com/$repo/releases/download/v$($env:OPENEZ_VERSION.TrimStart('v'))"
+} else {
+    "https://github.com/$repo/releases/latest/download"
+}
+
+# ── Download and verify ──
+$work = Join-Path ([System.IO.Path]::GetTempPath()) ("openez-" + [System.Guid]::NewGuid())
+New-Item -ItemType Directory -Path $work | Out-Null
 try {
-    $nodeVersion = (node -v) -replace 'v','' -split '\.' | Select-Object -First 1
-    if ([int]$nodeVersion -lt 20) {
-        Err "Node.js 20+ is required. Current: $(node -v)"
+    Write-Host "Downloading $archive..."
+    try {
+        Invoke-WebRequest -Uri "$base/$archive" -OutFile (Join-Path $work $archive) -UseBasicParsing
+        Invoke-WebRequest -Uri "$base/SHA256SUMS" -OutFile (Join-Path $work "SHA256SUMS") -UseBasicParsing
+    } catch {
+        Err "Download failed: $base/$archive. Or install with npm: npm install -g @openez-graph/cli"
     }
-    Info "Node.js $(node -v) detected"
-} catch {
-    Err "Node.js is not installed. Get it from: https://nodejs.org/"
+
+    $line = Get-Content (Join-Path $work "SHA256SUMS") | Where-Object { $_ -match "\s\*?$([regex]::Escape($archive))$" } | Select-Object -First 1
+    $expected = if ($line) { ($line -split "\s+")[0].ToLower() } else { "" }
+    $actual = (Get-FileHash (Join-Path $work $archive) -Algorithm SHA256).Hash.ToLower()
+    if (-not $expected -or $expected -ne $actual) { Err "SHA-256 mismatch for $archive; not installing." }
+    Info "Checksum verified"
+
+    Expand-Archive -Path (Join-Path $work $archive) -DestinationPath $work -Force
+    New-Item -ItemType Directory -Path $installDir -Force | Out-Null
+    Move-Item -Path (Join-Path $work "openez.exe") -Destination (Join-Path $installDir "openez.exe") -Force
+} finally {
+    Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }
 
-# ── Install CLI globally ──
-Write-Host ""
-Write-Host "Installing @openez-graph/cli globally..."
-npm install -g @openez-graph/cli
-if ($LASTEXITCODE -ne 0) { Err "npm install failed" }
+$exe = Join-Path $installDir "openez.exe"
+Info "Installed $(& $exe --version) to $exe"
 
-# ── Verify install ──
-$openezPath = (Get-Command openez -ErrorAction SilentlyContinue).Source
-if (-not $openezPath) {
-    $npmPrefix = (npm config get prefix)
-    $candidate = Join-Path $npmPrefix "openez.cmd"
-    if (Test-Path $candidate) {
-        Warn "openez installed at $candidate but not in PATH"
-        Write-Host "  Add to PATH: $npmPrefix"
-    } else {
-        Err "Installation failed — openez command not found"
-    }
+$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+if (-not (($userPath -split ";") -contains $installDir)) {
+    [Environment]::SetEnvironmentVariable("Path", "$installDir;$userPath", "User")
+    $env:Path = "$installDir;$env:Path"
+    Info "Added $installDir to your user PATH (new terminals pick it up)"
 }
-Info "openez CLI installed"
 
-# ── Auto-setup agents ──
+# ── Agent setup ──
 Write-Host ""
-Write-Host "Configuring agent integrations..."
-
 $setupAgent = $null
 if (Test-Path "$env:USERPROFILE\.claude") {
     $setupAgent = "claude"
@@ -52,23 +71,15 @@ if (Test-Path "$env:USERPROFILE\.claude") {
 }
 
 if ($setupAgent) {
-    openez setup $setupAgent
-    if ($LASTEXITCODE -ne 0) { Warn "Setup for $setupAgent failed — run 'openez setup $setupAgent' manually later" }
+    Write-Host "Configuring $setupAgent..."
+    & $exe setup $setupAgent
+    if ($LASTEXITCODE -ne 0) { Warn "Setup for $setupAgent failed; run 'openez setup $setupAgent' later" }
 } else {
-    Write-Host "No agent detected. Run manually when ready:"
-    Write-Host "  openez setup claude    # for Claude Code"
-    Write-Host "  openez setup codex     # for Codex"
-    Write-Host "  openez setup opencode  # for OpenCode"
+    Write-Host "No agent detected. Run when ready:"
+    Write-Host "  openez setup claude    # Claude Code"
+    Write-Host "  openez setup codex     # Codex"
+    Write-Host "  openez setup opencode  # OpenCode"
 }
 
-# ── Done ──
 Write-Host ""
-Info "OpenEZ Graph installed successfully!"
-Write-Host ""
-Write-Host "  Restart your agent to activate the MCP server."
-Write-Host "  The server will auto-register, auto-index, and auto-sync your workspace."
-Write-Host ""
-Write-Host "  Manual commands:"
-Write-Host "    openez init .        # register + index current directory"
-Write-Host "    openez serve --mcp   # start MCP server"
-Write-Host "    openez list          # list registered workspaces"
+Info "OpenEZ Graph installed. Restart your agent to load the MCP server."
