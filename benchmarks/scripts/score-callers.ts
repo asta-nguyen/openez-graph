@@ -1,6 +1,7 @@
 // Scores a tool's caller lists against a ground-truth file from ts-callers.ts or
 // py-callers.py. Usage:
 //   bun benchmarks/scripts/score-callers.ts <repoRoot> <truth.json> openez|codegraph|graphify [toolBin]
+// Set SHOW_MISSED=1 to print every missed call site to stderr.
 // A true call site counts as found when the tool reports a caller in the same
 // file whose range contains the call (an openez function caller), or lists the
 // call's exact line (openez top-level code, CodeGraph, Graphify). A reported caller is
@@ -122,6 +123,10 @@ for (const [key, entry] of Object.entries(truth)) {
   const reported = await lookup(key);
   const ms = Math.round(performance.now() - started);
   const found = calls.filter((call) => reported.some((r) => contains(r, call))).length;
+  if (process.env.SHOW_MISSED)
+    for (const call of calls)
+      if (!reported.some((r) => contains(r, call)))
+        console.error(`missed ${key} <- ${call.path}:${call.line}`);
   const correct = reported.filter((r) => calls.some((call) => contains(r, call))).length;
   truthTotal += calls.length;
   foundTotal += found;

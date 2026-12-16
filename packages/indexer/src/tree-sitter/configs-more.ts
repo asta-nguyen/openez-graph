@@ -294,7 +294,12 @@ function stripCallArguments(text: string): string {
 
 /** Kotlin and Swift calls have no `function` field: the callee is the first named child. */
 function extractLeadingCallee(node: Node): string | null {
-  const callee = node.namedChildren[0];
+  let callee: Node | null | undefined = node.namedChildren[0];
+  // tree-sitter-swift binds `n * fact(x)` as `(n * fact)(x)`: the call's
+  // callee is the right-most operand of the binary expression.
+  while (callee && /_expression$/.test(callee.type) && callee.childForFieldName("rhs")) {
+    callee = callee.childForFieldName("rhs");
+  }
   if (!callee) return null;
   if (
     callee.type !== "identifier" &&

@@ -603,8 +603,7 @@ export function createRustResolver(
       // items.functions > 1 → ambiguous → drop.
     }
 
-    // Self-edges stay out (matches the parsers' recursion filter).
-    if (target && target.filePath === filePath && target.name === callerName) return null;
+    // Self-edges are kept only for syntactic self calls (see index-workspace.ts).
     return target;
   }
 

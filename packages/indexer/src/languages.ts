@@ -318,7 +318,6 @@ export function parsePython(
           if (
             !PYTHON_CALL_IGNORES.has(rawCalledName) &&
             !PYTHON_CALL_IGNORES.has(calledName) &&
-            rawCalledName !== name &&
             !(lineIdx === i && rawCalledName === rawName)
           ) {
             calledIdentifiers.add(calledName);
@@ -468,6 +467,7 @@ export function parseGo(
     symbolName: string;
     receiverName?: string;
     receiverType?: string;
+    startLine: number;
     endLine: number;
   }> = [];
 
@@ -510,7 +510,14 @@ export function parseGo(
         ...(receiver ? { receiver: receiver.trim() } : {}),
       });
       if (endLine > currentLineNum) {
-        activeFunctions.push({ name, symbolName, receiverName, receiverType, endLine });
+        activeFunctions.push({
+          name,
+          symbolName,
+          receiverName,
+          receiverType,
+          startLine: currentLineNum,
+          endLine,
+        });
       }
     }
 
@@ -584,13 +591,15 @@ export function parseGo(
         const calleeName =
           active.receiverName &&
           rawCalledName.startsWith(`${active.receiverName}.`) &&
+          !rawCalledName.slice(active.receiverName.length + 1).includes(".") &&
           active.receiverType
             ? `${active.receiverType}::${calledName.split(".").pop()}`
             : calledName;
         if (
           !GO_CALL_IGNORES.has(rawCalledName) &&
           !GO_CALL_IGNORES.has(calledName) &&
-          calleeName !== active.symbolName
+          // The declaration line itself is not a call.
+          !(currentLineNum === active.startLine && rawCalledName === active.name)
         ) {
           calledIdentifiers.add(calleeName);
           callExpressions.push({ callerName: active.symbolName, calleeName });
@@ -967,7 +976,12 @@ export function parseRust(
   let traitContext: string | null = null;
   let traitBraceDepth = 0;
 
-  const activeFunctions: Array<{ name: string; symbolName: string; endLine: number }> = [];
+  const activeFunctions: Array<{
+    name: string;
+    symbolName: string;
+    startLine: number;
+    endLine: number;
+  }> = [];
 
   for (let i = 0; i < codeLines.length; i++) {
     const currentLineNum = i + 1;
@@ -1059,7 +1073,7 @@ export function parseRust(
           endLine,
         });
         if (endLine > currentLineNum) {
-          activeFunctions.push({ name, symbolName, endLine });
+          activeFunctions.push({ name, symbolName, startLine: currentLineNum, endLine });
         }
       }
 
@@ -1175,8 +1189,8 @@ export function parseRust(
           !RUST_CALL_IGNORES.has(rawCalledName) &&
           !RUST_CALL_IGNORES.has(calledName) &&
           !RUST_CALL_IGNORES.has(calledIdentifier) &&
-          calledName !== active.name &&
-          calledName !== active.symbolName
+          // The declaration line itself is not a call.
+          !(currentLineNum === active.startLine && rawCalledName === active.name)
         ) {
           calledIdentifiers.add(calledIdentifier);
           callExpressions.push({ callerName: active.symbolName, calleeName: calledName });
