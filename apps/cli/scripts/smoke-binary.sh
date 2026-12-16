@@ -90,4 +90,22 @@ mcp_out=$(printf '%s\n' \
   oz serve --mcp 2>/dev/null | head -n 1)
 echo "$mcp_out" | grep -q '"serverInfo"' || fail "MCP initialize: $mcp_out"
 
-echo "OK: init, callers (TypeScript and Python), setup claude, hook and MCP all work"
+# The web dashboard is served from files embedded in the executable.
+port=$((20000 + RANDOM % 20000))
+oz serve --web --port "$port" >"$work/web.log" 2>&1 &
+web_pid=$!
+page=""
+for _ in $(seq 1 30); do
+  page=$(curl -fsS "http://127.0.0.1:$port/" 2>/dev/null) && break
+  sleep 1
+done
+api=$(curl -fsS "http://127.0.0.1:$port/api/workspaces" 2>/dev/null || true)
+script=$(echo "$page" | grep -o '/assets/[^"]*\.js' | head -n 1)
+script_status=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:$port$script" || true)
+kill "$web_pid" 2>/dev/null || true
+wait "$web_pid" 2>/dev/null || true
+echo "$page" | grep -q '<div id="root">' || fail "web page: $page $(cat "$work/web.log")"
+[ -n "$script" ] && [ "$script_status" = 200 ] || fail "web script $script: $script_status"
+echo "$api" | grep -q '"ok":true' || fail "web API: $api"
+
+echo "OK: init, callers (TypeScript and Python), setup claude, hook, MCP and web dashboard all work"

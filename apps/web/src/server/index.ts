@@ -4,6 +4,8 @@ import { cors } from "hono/cors";
 import { existsSync, promises as fs, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 
+import { getEmbeddedAssets } from "@openez-graph/config";
+
 function getDirname(): string {
   try {
     if (typeof import.meta !== "undefined" && import.meta.url) {
@@ -847,7 +849,45 @@ function resolveWebDist(): string | null {
   return null;
 }
 
+const CONTENT_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+};
+
+/** Dashboard files embedded in a standalone executable, keyed by URL path ("/assets/x.js"). */
+function embeddedWebFiles(): Map<string, string> | null {
+  const files = getEmbeddedAssets()?.files;
+  if (!files) return null;
+  const web = new Map<string, string>();
+  for (const [name, file] of Object.entries(files)) {
+    if (name.startsWith("web/")) web.set(name.slice("web".length), file);
+  }
+  return web.has("/index.html") ? web : null;
+}
+
 export function createWebServer() {
+  const embedded = embeddedWebFiles();
+  if (embedded) {
+    app.get("*", (c) => {
+      const requestPath = c.req.path;
+      if (requestPath.startsWith("/api/")) return c.notFound();
+      // Unknown paths are client-side routes: answer with index.html.
+      const file = embedded.get(requestPath) ?? embedded.get("/index.html")!;
+      const type =
+        CONTENT_TYPES[path.extname(file).toLowerCase()] ??
+        CONTENT_TYPES[path.extname(requestPath).toLowerCase()] ??
+        "application/octet-stream";
+      return c.body(readFileSync(file), 200, { "Content-Type": type });
+    });
+    return app;
+  }
+
   const webDist = resolveWebDist();
 
   if (webDist) {

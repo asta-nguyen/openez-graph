@@ -8,6 +8,7 @@ on:
     branches: [beta]
     paths:
       - "apps/cli/**"
+      - "apps/web/**"
       - "packages/**"
       - ".github/workflows/binary.yml"
 
