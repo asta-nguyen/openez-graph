@@ -53,7 +53,7 @@ Change candidates: packages/core/src/retrieval.ts (codeQuery, graphExpand, new
 Verification: bun test tests/retrieval-eval.test.ts tests/fts-retrieval.test.ts
   tests/hybrid-retrieval.test.ts tests/e2e-search.test.ts tests/graph-lifecycle.test.ts
   tests/mcp-tools.test.ts; pnpm benchmark:retrieval; pnpm typecheck; bun test
-Verified at: aa317e087dcafde080e0536f65a561360cc8dbb0
+Verified at: 191768f40db5ab8f748340037898ac2193c3b019
 ```
 
 Web search (`skipGraphExpand: true`) gains the exact-symbol stage whenever the

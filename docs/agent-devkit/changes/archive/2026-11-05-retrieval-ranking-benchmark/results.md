@@ -2,7 +2,7 @@
 
 ## Baseline (before ranking changes)
 
-- Commit: `aa317e087dcafde080e0536f65a561360cc8dbb0` plus uncommitted Task 1 changes (benchmark wiring and fixtures only; no `packages/core/src/retrieval.ts` edit)
+- Commit: `191768f40db5ab8f748340037898ac2193c3b019` plus uncommitted Task 1 changes (benchmark wiring and fixtures only; no `packages/core/src/retrieval.ts` edit)
 - Date: 2026-11-05
 - Workspace: 317 files, 1847 chunks; suites: concept 17, identifiers 19, relations 7 cases
 - `lexical`, `lexical+graph` from `pnpm benchmark:retrieval`; `hybrid`, `hybrid+graph` from `pnpm benchmark:retrieval:embeddings` (local embedding provider)
