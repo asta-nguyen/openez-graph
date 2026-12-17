@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Python indexing is faster: each file's comments and string literals are scanned once instead of three times, and the binding, shadow-marking, and base passes reuse the blanked source and its logical statements. On sqlalchemy (681 Python files), the parse phase is about 40% faster (13.6 s to 7.4–8.6 s); index output is unchanged.
+
 ## [1.9.1] - 2026-12-17
 
 ### Changed

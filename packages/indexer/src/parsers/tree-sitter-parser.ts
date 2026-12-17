@@ -14,6 +14,7 @@ import {
   attachPythonBases,
   extractPythonBindings,
   markPythonCallShadowing,
+  preparePythonSource,
 } from "../python-resolver";
 import {
   cConfig,
@@ -127,9 +128,15 @@ export class TreeSitterParser implements CodeParser {
     // docs/agent-devkit/changes/2026-10-20-39-python-index-accuracy.
     const isPython = language === "python";
     const callExpressions = result.callExpressions ?? [];
-    if (isPython) {
-      markPythonCallShadowing(input.content, result.definedSymbols ?? [], callExpressions);
-      attachPythonBases(input.content, result.definedSymbols ?? []);
+    const pythonSource = isPython ? preparePythonSource(input.content) : undefined;
+    if (pythonSource) {
+      markPythonCallShadowing(
+        input.content,
+        result.definedSymbols ?? [],
+        callExpressions,
+        pythonSource,
+      );
+      attachPythonBases(input.content, result.definedSymbols ?? [], pythonSource);
     }
 
     return {
@@ -142,8 +149,8 @@ export class TreeSitterParser implements CodeParser {
       definedSymbols: result.definedSymbols,
       calledIdentifiers: result.calledIdentifiers,
       callExpressions,
-      importBindings: isPython
-        ? extractPythonBindings(input.content, result.definedSymbols ?? [])
+      importBindings: pythonSource
+        ? extractPythonBindings(input.content, result.definedSymbols ?? [], pythonSource)
         : undefined,
     };
   }
