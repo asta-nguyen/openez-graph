@@ -1054,7 +1054,7 @@ program.parseAsync(process.argv).catch((error) => {
   // lines of the bundled source before it. OPENEZ_DEBUG=1 prints the stack as well.
   if (error instanceof Error) {
     console.error(`Error: ${error.message}`);
-    if (process.env.OPENEZ_DEBUG === "1" && error.name !== "ConfigFileError") {
+    if (process.env.OPENEZ_DEBUG === "1") {
       console.error(error.stack);
     }
   } else {

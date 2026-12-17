@@ -62,6 +62,12 @@ version_gt() {
   }'
 }
 
+# Succeeds for a plain release version (1.8.0, or 1.9.0-rc.1). Any other version string is checked
+# for build provenance like a new release, never skipped as an old one.
+is_release_version() {
+  printf '%s\n' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+}
+
 # Resolve "latest" to a version once, so the archive, SHA256SUMS and the provenance check all
 # refer to the same release. With a mirror and no OPENEZ_VERSION the version stays unknown.
 version="${OPENEZ_VERSION:-}"
@@ -119,7 +125,7 @@ info "Checksum verified"
 # relies on the SHA-256.
 if ! command -v gh >/dev/null 2>&1; then
   warn "GitHub CLI (gh) not found; build provenance not checked (SHA-256 only)."
-elif [ -n "$version" ] && ! version_gt "$version" "$LAST_UNATTESTED_VERSION"; then
+elif [ -n "$version" ] && is_release_version "$version" && ! version_gt "$version" "$LAST_UNATTESTED_VERSION"; then
   warn "v$version predates build attestations; checked SHA-256 only."
 elif ! gh auth status --hostname github.com >/dev/null 2>&1; then
   warn "gh is not signed in to github.com; build provenance not checked (SHA-256 only)."

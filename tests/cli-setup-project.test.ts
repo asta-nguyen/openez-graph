@@ -99,12 +99,18 @@ describe("openez setup registers the Git project", () => {
     expect(again.stdout).not.toContain("Registered workspace");
   });
 
-  const run = (args: string[], cwd: string) =>
-    spawnSync(process.execPath, [CLI, ...args], {
-      cwd,
-      encoding: "utf8",
-      env: { ...process.env, HOME: home, AI_MEMORY_REGISTRY_DB_PATH: registryPath },
-    });
+  const run = (args: string[], cwd: string) => {
+    // Variables that would print a stack or move an agent's config out of the temporary HOME.
+    const env: Record<string, string | undefined> = {
+      ...process.env,
+      HOME: home,
+      AI_MEMORY_REGISTRY_DB_PATH: registryPath,
+    };
+    for (const name of ["OPENEZ_DEBUG", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME"]) {
+      delete env[name];
+    }
+    return spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8", env });
+  };
 
   test("writes the agent's project files at the Git root when run from a subdirectory", () => {
     const repo = path.join(tempRoot, "repo");
@@ -119,6 +125,19 @@ describe("openez setup registers the Git project", () => {
     expect(fs.existsSync(path.join(repo, ".claude", "settings.local.json"))).toBe(true);
     expect(fs.existsSync(path.join(subdir, "CLAUDE.md"))).toBe(false);
     expect(fs.existsSync(path.join(subdir, ".claude"))).toBe(false);
+  });
+
+  test("finds the Git root through a symlinked subdirectory", async () => {
+    const repo = path.join(tempRoot, "repo");
+    fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "pkg"));
+    const link = path.join(tempRoot, "pkg-link");
+    fs.symlinkSync(path.join(repo, "pkg"), link);
+
+    const result = run(["setup", "kiro", link], link);
+    expect(result.status).toBe(0);
+    expect(await workspaceAt(repo)).not.toBeNull();
+    expect(fs.existsSync(path.join(repo, ".openezignore"))).toBe(true);
   });
 
   test("says nothing was registered outside a Git repository", async () => {
@@ -141,8 +160,10 @@ describe("openez setup registers the Git project", () => {
     for (const command of ["init", "index"]) {
       const result = run([command, project], project);
       expect(result.status).toBe(1);
-      expect(result.stderr.trim().startsWith("Error: Refusing to use")).toBe(true);
-      expect(result.stderr).not.toContain("    at ");
+      expect(result.stderr.trim()).toBe(
+        `Error: Refusing to use "${path.join(project, ".openez")}": it must be a real directory, ` +
+          "not a symlink or file. Delete it and run 'openez init' again.",
+      );
     }
     expect(await workspaceAt(project)).toBeNull();
     expect(fs.readdirSync(elsewhere)).toEqual([]);

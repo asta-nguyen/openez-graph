@@ -23,9 +23,28 @@ export class ConfigFileError extends Error {
   override name = "ConfigFileError";
 }
 
+/** Whether two paths name the same directory: resolved, and through symlinks when they exist. */
+function isSamePath(a: string, b: string): boolean {
+  const real = (p: string) => {
+    try {
+      return fs.realpathSync.native(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  return real(a) === real(b);
+}
+
 /** Nearest ancestor (or self) holding `.git`: a directory, or a file in a linked worktree. */
 export function findGitRoot(startPath: string): string | null {
-  for (let dir = path.resolve(startPath); ; dir = path.dirname(dir)) {
+  // Walk up from the real path, so a symlinked subdirectory of a checkout finds that checkout.
+  let start = path.resolve(startPath);
+  try {
+    start = fs.realpathSync.native(start);
+  } catch {
+    // A path that does not exist is walked as given.
+  }
+  for (let dir = start; ; dir = path.dirname(dir)) {
     if (fs.existsSync(path.join(dir, ".git"))) return dir;
     if (path.dirname(dir) === dir) return null;
   }
@@ -34,7 +53,9 @@ export function findGitRoot(startPath: string): string | null {
 /** The Git root `openez setup` registers for `targetPath`, or null (no Git, or home / filesystem root). */
 export function setupProjectRoot(targetPath: string): string | null {
   const projectRoot = findGitRoot(targetPath);
-  if (!projectRoot || isFilesystemRoot(projectRoot) || projectRoot === os.homedir()) return null;
+  if (!projectRoot || isFilesystemRoot(projectRoot) || isSamePath(projectRoot, os.homedir())) {
+    return null;
+  }
   return projectRoot;
 }
 

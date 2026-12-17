@@ -43,8 +43,7 @@ if (-not $version) {
 $base = "https://github.com/$repo/releases/download/v$version"
 
 # Succeeds when the version is newer than $lastUnattestedVersion (a -prerelease suffix is ignored).
-# A version that does not parse is treated as attested, so its build provenance is still checked
-# (the same as install.sh).
+# A version that does not parse is treated as attested, so its build provenance is still checked.
 function Test-AttestedVersion($v) {
     try { return [version](($v -split '-')[0]) -gt $lastUnattestedVersion } catch { return $true }
 }
