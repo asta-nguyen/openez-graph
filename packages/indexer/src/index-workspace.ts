@@ -187,6 +187,9 @@ export interface NativeParser {
   } | null>;
 }
 
+/** One file's result from `NativeParser.parseCodeBatch`. */
+export type NativeParseResult = NonNullable<ReturnType<NativeParser["parseCodeBatch"]>[number]>;
+
 let _nativeParser: NativeParser | null | undefined;
 
 /**
@@ -541,6 +544,8 @@ export interface ParseWorkerTask {
    * replies, so the next large file starts on a worker heap that is back to its normal size.
    */
   large?: boolean;
+  /** The native parse of this file: the worker runs `finishNativeParse` on it instead of parsing. */
+  native?: NativeParseResult;
 }
 
 export interface ParseTask extends ParseWorkerTask {
@@ -574,7 +579,85 @@ export async function chunkAndBound(
   return indexed;
 }
 
-/** Below this many non-native tasks a worker pool costs more than it saves. */
+/**
+ * The per-file work after the native parse: chunks, token bounds and the per-language passes
+ * (Python shadowing, bases and bindings; Rust macro calls and shadowing). Shared by the main
+ * thread and the parse worker so both produce identical results.
+ */
+export function finishNativeParse(
+  task: ParseWorkerTask,
+  nr: NativeParseResult,
+  counter: TokenCounter = fastTokenCounter,
+): ParseResult {
+  const lang = inferDocumentKind(task.relativePath).language ?? "text";
+  const lines = task.content.split("\n");
+  // Build symbol-aware chunks so code_context can match symbol names
+  // to chunks via metadata.symbolName. Fall back to line-based chunks
+  // only when no symbols were extracted.
+  const symbols: ExtractedSymbol[] = nr.symbols.map((s) => ({
+    name: s.name,
+    symbolType: s.symbolType,
+    type: s.symbolType,
+    exported: s.exported,
+    startLine: s.startLine,
+    endLine: s.endLine,
+    ...(s.receiver ? { receiver: s.receiver } : {}),
+  }));
+  let chunks: any[];
+  if (symbols.length > 0) {
+    chunks = createSymbolChunks(symbols, lines, lang, counter);
+  } else {
+    chunks = makeFallbackChunks(task.content, lines, counter).chunks;
+  }
+  // Bound chunks to configured token limits
+  chunks = boundChunks(chunks, task.targetTokens, task.overlapTokens, counter);
+  // Python keeps qualified call names + all calls (graph caps are
+  // lifted for Python only) and gets bindings + shadow marks here —
+  // the native result shape is unchanged. Ruby, Rust, and C# are also
+  // uncapped; Rust calls carry the same shadow marker.
+  const isPython = lang === "python";
+  const isRuby = lang === "ruby";
+  const isRust = lang === "rust";
+  const isCpp = lang === "cpp";
+  const isJava = lang === "java";
+  const callExpressions =
+    lang === "go" || isPython || isRuby || isRust || lang === "csharp" || isCpp || isJava
+      ? nr.callExpressions
+      : nr.callExpressions.slice(0, 20);
+  const pythonSource = isPython ? preparePythonSource(task.content) : undefined;
+  if (pythonSource) {
+    markPythonCallShadowing(task.content, symbols, callExpressions, pythonSource);
+    attachPythonBases(task.content, symbols, pythonSource);
+  }
+  if (isRust) {
+    addRustMacroCalls(task.content, symbols, callExpressions);
+    markRustCallShadowing(task.content, symbols, callExpressions);
+  }
+  return {
+    kind: "code",
+    language: lang,
+    parser: "tree-sitter-native",
+    chunks,
+    importPaths: nr.importPaths,
+    wikilinks: [],
+    definedSymbols: symbols,
+    calledIdentifiers: nr.calledIdentifiers,
+    callExpressions,
+    importBindings: pythonSource
+      ? extractPythonBindings(task.content, symbols, pythonSource)
+      : undefined,
+    exportBindings: undefined,
+  };
+}
+
+/**
+ * Native languages whose per-file work after the native parse runs in the worker pool. Python's
+ * passes cost milliseconds per file; for the others (Go, Rust, ...) starting workers and copying
+ * the results costs more than the work saved (measured on hugo and tokio).
+ */
+const POOLED_NATIVE_LANGUAGES = new Set(["python"]);
+
+/** Below this many tasks a worker pool costs more than it saves. */
 export const PARSE_WORKER_MIN_TASKS = 64;
 
 export interface ParseTasksOptions {
@@ -648,7 +731,8 @@ function runParseWorkerPool(
   serialParseBytes: number = DEFAULT_SERIAL_PARSE_BYTES,
 ): Promise<void> {
   const queue = [...tasks].sort((a, b) => b.sizeBytes - a.sizeBytes);
-  const isLarge = (task: ParseTask) => task.sizeBytes > serialParseBytes;
+  // The slot guards oxc AST memory; finishing a native parse builds no AST.
+  const isLarge = (task: ParseTask) => !task.native && task.sizeBytes > serialParseBytes;
 
   // Parsing a large file builds an AST of a few hundred times its size, so at most one worker
   // parses a large file at a time. The others take small files meanwhile, or wait for the slot
@@ -738,6 +822,7 @@ function runParseWorkerPool(
               targetTokens: next.targetTokens,
               overlapTokens: next.overlapTokens,
               large: isLarge(next),
+              native: next.native,
             };
             worker.postMessage(message);
           } catch {
@@ -768,6 +853,8 @@ export async function parseTaskBatch(
   options: ParseTasksOptions = {},
 ): Promise<Map<string, ParseResult>> {
   const results = new Map<string, ParseResult>();
+  const completed = new Map<string, ParseResult>();
+  const nativeJobs: ParseTask[] = [];
 
   // ── Batch native tree-sitter parse for Python/Go/Rust/Ruby/C++/C#/Java files ──
   const TS_LANGS = new Set(["python", "go", "rust", "ruby", "csharp", "cpp", "java"]);
@@ -803,66 +890,10 @@ export async function parseTaskBatch(
     for (let i = 0; i < batchTasks.length; i++) {
       const task = batchTasks[i];
       const nr = nativeResults[i];
-      if (nr) {
-        const lang = inferDocumentKind(task.relativePath).language ?? "text";
-        const lines = task.content.split("\n");
-        // Build symbol-aware chunks so code_context can match symbol names
-        // to chunks via metadata.symbolName. Fall back to line-based chunks
-        // only when no symbols were extracted.
-        const symbols: ExtractedSymbol[] = nr.symbols.map((s) => ({
-          name: s.name,
-          symbolType: s.symbolType,
-          type: s.symbolType,
-          exported: s.exported,
-          startLine: s.startLine,
-          endLine: s.endLine,
-          ...(s.receiver ? { receiver: s.receiver } : {}),
-        }));
-        let chunks: any[];
-        if (symbols.length > 0) {
-          chunks = createSymbolChunks(symbols, lines, lang, task.counter);
-        } else {
-          chunks = makeFallbackChunks(task.content, lines, task.counter).chunks;
-        }
-        // Bound chunks to configured token limits
-        chunks = boundChunks(chunks, task.targetTokens, task.overlapTokens, task.counter);
-        // Python keeps qualified call names + all calls (graph caps are
-        // lifted for Python only) and gets bindings + shadow marks here —
-        // the native result shape is unchanged. Ruby, Rust, and C# are also
-        // uncapped; Rust calls carry the same shadow marker.
-        const isPython = lang === "python";
-        const isRuby = lang === "ruby";
-        const isRust = lang === "rust";
-        const isCpp = lang === "cpp";
-        const isJava = lang === "java";
-        const callExpressions =
-          lang === "go" || isPython || isRuby || isRust || lang === "csharp" || isCpp || isJava
-            ? nr.callExpressions
-            : nr.callExpressions.slice(0, 20);
-        const pythonSource = isPython ? preparePythonSource(task.content) : undefined;
-        if (pythonSource) {
-          markPythonCallShadowing(task.content, symbols, callExpressions, pythonSource);
-          attachPythonBases(task.content, symbols, pythonSource);
-        }
-        if (isRust) {
-          addRustMacroCalls(task.content, symbols, callExpressions);
-          markRustCallShadowing(task.content, symbols, callExpressions);
-        }
-        results.set(task.id, {
-          kind: "code",
-          language: lang,
-          parser: "tree-sitter-native",
-          chunks,
-          importPaths: nr.importPaths,
-          wikilinks: [],
-          definedSymbols: symbols,
-          calledIdentifiers: nr.calledIdentifiers,
-          callExpressions,
-          importBindings: pythonSource
-            ? extractPythonBindings(task.content, symbols, pythonSource)
-            : undefined,
-          exportBindings: undefined,
-        });
+      if (nr && POOLED_NATIVE_LANGUAGES.has(inferDocumentKind(task.relativePath).language!)) {
+        nativeJobs.push({ ...task, native: nr });
+      } else if (nr) {
+        completed.set(task.id, finishNativeParse(task, nr, task.counter));
       } else {
         // Native returned null — fall back to individual parse
         const indexed = await chunkDocument({
@@ -879,55 +910,60 @@ export async function parseTaskBatch(
           task.overlapTokens,
           task.counter,
         );
-        results.set(task.id, indexed);
+        completed.set(task.id, indexed);
       }
-      onProgress?.(results.size, tasks.length);
     }
   }
 
-  // Parse remaining files (TS/JS, markdown, config) in a worker pool when the
-  // batch is large enough. A custom token counter cannot cross the worker
-  // boundary, so such tasks always stay inline.
+  // The per-file work after the native parse and the parsing of the remaining files (TS/JS,
+  // markdown, config) share one worker pool when there is enough work. A custom token counter
+  // cannot cross the worker boundary, so such tasks always stay inline.
+  // Only expensive work goes to the pool: an oxc parse of TS/JS, or a pooled native language's
+  // passes. Markdown, config and other cheap files cost less than starting workers for them.
+  const poolTasks = [
+    ...nativeJobs,
+    ...otherTasks.filter((task) =>
+      OXC_GRAPH_LANGUAGES.has(inferDocumentKind(task.relativePath).language ?? ""),
+    ),
+  ];
+  const inlineTasks = otherTasks.filter((task) => !poolTasks.includes(task));
+  const finishInline = (task: ParseTask) =>
+    task.native
+      ? finishNativeParse(task, task.native, task.counter)
+      : chunkAndBound(task, task.counter);
   const workerEntry =
     options.workerEntry === undefined ? resolveParseWorkerEntry() : options.workerEntry;
   const workerCount = workerEntry
-    ? resolveParseWorkerCount(otherTasks.length, options.workerThreshold ?? PARSE_WORKER_MIN_TASKS)
+    ? resolveParseWorkerCount(poolTasks.length, options.workerThreshold ?? PARSE_WORKER_MIN_TASKS)
     : 0;
   const useWorkers =
-    workerCount > 0 && otherTasks.every((task) => task.counter === fastTokenCounter);
+    workerCount > 0 && poolTasks.every((task) => task.counter === fastTokenCounter);
 
   if (useWorkers) {
     process.stderr.write(
-      `[t]   parse-workers: ${workerCount} workers (${otherTasks.length} files)\n`,
+      `[t]   parse-workers: ${workerCount} workers (${poolTasks.length} files)\n`,
     );
-    // Completion order is not deterministic, so results are inserted into the
-    // returned Map in the original task order once the pool is done.
-    const completed = new Map<string, ParseResult>();
     await runParseWorkerPool(
-      otherTasks,
+      poolTasks,
       workerCount,
       workerEntry!,
       (id, result) => {
         completed.set(id, result);
-        onProgress?.(results.size + completed.size, tasks.length);
+        onProgress?.(completed.size, tasks.length);
       },
       options.serialParseBytes,
     );
-    // Tasks a worker failed to parse, or left behind by crashing or not loading,
-    // run inline with the exact same parsing code.
-    for (const task of otherTasks) {
-      if (completed.has(task.id)) continue;
-      completed.set(task.id, await chunkAndBound(task, task.counter));
-      onProgress?.(results.size + completed.size, tasks.length);
-    }
-    for (const task of otherTasks) {
-      results.set(task.id, completed.get(task.id)!);
-    }
-  } else {
-    for (const task of otherTasks) {
-      results.set(task.id, await chunkAndBound(task, task.counter));
-      onProgress?.(results.size, tasks.length);
-    }
+  }
+  // Cheap tasks, and tasks a worker failed to parse or left behind by crashing or not loading
+  // (all of them without workers), run inline with the exact same code.
+  for (const task of [...poolTasks, ...inlineTasks]) {
+    if (completed.has(task.id)) continue;
+    completed.set(task.id, await finishInline(task));
+    onProgress?.(completed.size, tasks.length);
+  }
+  // Completion order is not deterministic: return results in task order, native files first.
+  for (const task of [...batchTasks, ...otherTasks]) {
+    results.set(task.id, completed.get(task.id)!);
   }
 
   return results;

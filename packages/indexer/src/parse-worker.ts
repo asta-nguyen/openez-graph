@@ -2,10 +2,10 @@ import { parentPort } from "node:worker_threads";
 
 import { fastTokenCounter } from "@openez-graph/core";
 
-import { chunkAndBound, type ParseWorkerTask } from "./index-workspace";
+import { chunkAndBound, finishNativeParse, type ParseWorkerTask } from "./index-workspace";
 
-// Worker entry for parseTaskBatch: parse files with the same chunkDocument +
-// boundChunks logic as the main thread and send results back. A failed parse is
+// Worker entry for parseTaskBatch: parse files (or finish a native parse) with the same
+// code as the main thread and send results back. A failed parse is
 // reported as `ok: false`; the main thread retries that file inline.
 /** Run a full, synchronous garbage collection when the runtime offers one (Bun does). */
 function collectGarbage(): void {
@@ -18,7 +18,10 @@ if (parentPort) {
   port.on("message", async (task: ParseWorkerTask) => {
     let reply: { id: string; ok: boolean; result?: unknown };
     try {
-      reply = { id: task.id, ok: true, result: await chunkAndBound(task, fastTokenCounter) };
+      const result = task.native
+        ? finishNativeParse(task, task.native, fastTokenCounter)
+        : await chunkAndBound(task, fastTokenCounter);
+      reply = { id: task.id, ok: true, result };
     } catch {
       reply = { id: task.id, ok: false };
     }
