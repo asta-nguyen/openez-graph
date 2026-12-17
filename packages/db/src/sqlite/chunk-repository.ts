@@ -57,6 +57,21 @@ export function createChunkOps(
       return rows.map(mapChunkRow);
     },
 
+    listSymbolChunkIds(): Array<{ documentId: string; chunkId: string; symbolName: string }> {
+      // In chunk order per document, so a later chunk with the same symbol name wins when the
+      // caller builds a map, as with getChunksByDocument.
+      return native
+        .prepare(
+          `SELECT document_id AS documentId, id AS chunkId,
+             json_extract(metadata, '$.symbolName') AS symbolName
+           FROM chunks
+           WHERE json_valid(metadata) AND json_type(metadata, '$.symbolName') = 'text'
+             AND json_extract(metadata, '$.symbolName') != ''
+           ORDER BY document_id, chunk_index`,
+        )
+        .all() as Array<{ documentId: string; chunkId: string; symbolName: string }>;
+    },
+
     async insertChunks(
       inputs: Array<{
         documentId: string;

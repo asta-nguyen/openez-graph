@@ -2218,6 +2218,13 @@ export async function buildGraphGeneration(
   }> = [];
 
   const docByPath = new Map(graphDocs.map((doc) => [doc.path, doc]));
+  // symbolName -> chunkId per document, from one query instead of one per file.
+  const chunkIdsByDocument = new Map<string, Map<string, string>>();
+  for (const row of repo.listSymbolChunkIds()) {
+    let byName = chunkIdsByDocument.get(row.documentId);
+    if (!byName) chunkIdsByDocument.set(row.documentId, (byName = new Map()));
+    byName.set(row.symbolName, row.chunkId);
+  }
 
   for (const [filePath, parsed] of parsedFiles) {
     const doc = docByPath.get(filePath);
@@ -2225,19 +2232,7 @@ export async function buildGraphGeneration(
     const language = parsed.language ?? doc.language ?? "text";
     if (language === "go" && isGoVendorPath(filePath)) continue;
 
-    // Load chunks for this document to map symbolName -> chunkId
-    const chunks = await repo.getChunksByDocument(doc.id);
-    const chunkIdBySymbolName = new Map<string, string>();
-    for (const chunk of chunks) {
-      try {
-        const meta = JSON.parse(chunk.metadata);
-        if (meta.symbolName) {
-          chunkIdBySymbolName.set(meta.symbolName, chunk.id);
-        }
-      } catch {
-        /* ignore malformed metadata */
-      }
-    }
+    const chunkIdBySymbolName = chunkIdsByDocument.get(doc.id) ?? new Map<string, string>();
 
     // File node
     const fileNodeIdx = allNodeInputs.length;

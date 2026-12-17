@@ -256,6 +256,9 @@ export interface WorkspaceRepository {
     }>
   >;
 
+  /** Chunk ids by symbol name (`metadata.symbolName`) for every document, in chunk order. */
+  listSymbolChunkIds(): Array<{ documentId: string; chunkId: string; symbolName: string }>;
+
   insertChunks(
     inputs: Array<{
       documentId: string;
