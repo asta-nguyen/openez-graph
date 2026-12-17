@@ -363,6 +363,8 @@ OpenEZ has no per-project config file. A `brain.config.*` file is never read or 
 
 The web UI provides workspace status, query telemetry, document and memory inspection, benchmarks, and a graph explorer.
 
+The UI server only accepts requests from its own page: it listens on 127.0.0.1, checks the Host and Origin headers, and requires a per-process token embedded in the page, so other websites cannot read or change your workspaces.
+
 ```bash
 openez serve --web
 ```

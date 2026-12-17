@@ -1,13 +1,21 @@
 const API_BASE = "/api";
 
+/** Per-process token the server injects into index.html; every /api request must send it back. */
+function pageToken(): string {
+  return document.querySelector<HTMLMetaElement>('meta[name="openez-token"]')?.content ?? "";
+}
+
+/** fetch() for an /api path that carries the dashboard token. */
+export function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+  const headers = new Headers(init?.headers);
+  headers.set("X-Openez-Token", pageToken());
+  return fetch(`${API_BASE}${path}`, { ...init, headers });
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...init?.headers,
-    },
-  });
+  const headers = new Headers(init?.headers);
+  if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  const res = await apiFetch(path, { ...init, headers });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     throw new Error(body.error ?? `API error: ${res.status}`);
