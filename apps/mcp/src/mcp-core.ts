@@ -753,7 +753,7 @@ async function awaitIndexRun(
 
 async function catchUpWorkspaceIndex(
   workspaceId: string,
-  options: { untilProgress?: boolean } = {},
+  options: { untilProgress?: boolean; force?: boolean } = {},
 ): Promise<void> {
   const now = Date.now();
   const current = catchupState.get(workspaceId);
@@ -763,7 +763,9 @@ async function catchUpWorkspaceIndex(
     return;
   }
 
+  // force: the startup index, which no earlier catch-up may skip.
   if (
+    !options.force &&
     current &&
     current.lastError === undefined &&
     now - current.lastRunAt < MCP_CATCHUP_INTERVAL_MS
@@ -1592,13 +1594,19 @@ export function createMcpServer(options?: McpServerOptions) {
 }
 
 export async function createAndStartMcpServer(options?: McpServerOptions) {
-  // ── Auto-index + optional auto-sync watcher ──
   const searchRoot = options?.defaultPath ?? process.cwd();
-  await autoIndexAndSync(searchRoot);
-
   const server = createMcpServer(options);
   const transport = new StdioServerTransport();
   await server.connect(transport);
+
+  // ── Auto-index + optional auto-sync watcher ──
+  // After connecting: a first index can take minutes, and the client must not wait for it to
+  // initialize. Tools that need the index wait for it (code_query answers meanwhile).
+  autoIndexAndSync(searchRoot).catch((error) => {
+    console.error(
+      `OpenEZ MCP auto-index failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  });
 }
 
 // ── Watcher state (module-scoped so remove_workspace can close it) ──
@@ -1639,12 +1647,11 @@ export async function autoIndexAndSync(searchRoot: string): Promise<void> {
   }
 
   // Auto-index workspaces that have never completed an index, including legacy pending rows.
+  // Through the catch-up state, so a code_query sent meanwhile answers from the files committed
+  // so far instead of starting a second run. Failures are logged there and are non-fatal.
   if (workspace.indexingStatus === "pending" || !workspace.lastIndexedAt) {
-    try {
-      await indexWorkspaceWithGraph({ workspaceId: workspace.id, mode: "incremental" });
-    } catch {
-      // Indexing failure is non-fatal — MCP server still starts
-    }
+    await catchUpWorkspaceIndex(workspace.id, { force: true });
+    await ensureGraphReadySafely(workspace.id);
   }
 
   // The stdio MCP server must stay cheap to start and robust on large repos.

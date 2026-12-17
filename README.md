@@ -245,7 +245,7 @@ exists.
 
 ### First index
 
-A first index (or a full reindex, which empties the index first) commits files in batches of 32 as they are parsed, so search works from the first batch. A `code_query` sent to the MCP server while its own first index runs does not wait: it answers from the files committed so far, adds a plain-text scan (300 ms at most) of the files not written yet, reading first those whose path matches the query, then the most recently modified, and reports `indexing: [{ workspaceId, filesIndexed, filesTotal, percent }]`. Graph results (callers, callees) are left out until the index finishes. An index that already has files is updated in one transaction, as before.
+A first index (or a full reindex, which empties the index first) commits files in batches of 32 as they are parsed, so search works from the first batch. The MCP server starts answering before the first index of a registered workspace that has none (`openez setup`, `openez init --no-index`), and runs that index in the background. A `code_query` sent while it runs does not wait: it answers from the files committed so far, adds a plain-text scan (300 ms at most) of the files not written yet, reading first those whose path matches the query, then the most recently modified, and reports `indexing: [{ workspaceId, filesIndexed, filesTotal, percent }]`. Graph results (callers, callees) are left out until the index finishes. An index that already has files is updated in one transaction, as before.
 
 ### Indexing ownership and lease fencing
 
