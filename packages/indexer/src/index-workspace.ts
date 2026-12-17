@@ -6,7 +6,7 @@ import path from "node:path";
 import { Worker } from "node:worker_threads";
 
 import { getDefaultSettings, isStandaloneExecutable } from "@openez-graph/config";
-import { fastTokenCounter, type TokenCounter } from "@openez-graph/core";
+import { DEFAULT_MAX_FILE_BYTES, fastTokenCounter, type TokenCounter } from "@openez-graph/core";
 import {
   createRegistryRepository,
   createWorkspaceRepository,
@@ -870,6 +870,43 @@ function warnLegacyBrainConfig(rootPath: string): void {
   }
 }
 
+/** Registry setting that overrides DEFAULT_MAX_FILE_BYTES; invalid values are ignored. */
+export const MAX_FILE_BYTES_SETTING = "index.max_file_bytes";
+
+export async function resolveMaxFileBytes(
+  registry: Pick<
+    ReturnType<typeof createRegistryRepository>,
+    "getSetting"
+  > = createRegistryRepository(),
+): Promise<number> {
+  try {
+    const raw = (await registry.getSetting(MAX_FILE_BYTES_SETTING))?.trim();
+    if (raw && /^\d+$/.test(raw)) {
+      const value = Number(raw);
+      if (Number.isSafeInteger(value) && value > 0) return value;
+    }
+  } catch {
+    // Fall back to the default when the registry cannot be read.
+  }
+  return DEFAULT_MAX_FILE_BYTES;
+}
+
+class FileTooLargeError extends Error {
+  constructor(
+    readonly filePath: string,
+    readonly bytes: number,
+  ) {
+    super(`File is larger than the indexing limit: ${filePath} (${bytes} bytes)`);
+  }
+}
+
+/** Reads a text file after checking its size, so one huge file cannot exhaust memory. */
+async function readFileWithinLimit(absolutePath: string, maxBytes: number): Promise<string> {
+  const stat = await fs.stat(absolutePath);
+  if (stat.size > maxBytes) throw new FileTooLargeError(absolutePath, stat.size);
+  return fs.readFile(absolutePath, "utf8");
+}
+
 export async function indexWorkspace(input: {
   workspaceId?: string;
   rootPath?: string;
@@ -995,12 +1032,21 @@ export async function indexWorkspace(input: {
 
     await reportProgress("Scanning workspace files...", 5);
 
-    const files = await scanWorkspaceFiles({
+    const scannedFiles = await scanWorkspaceFiles({
       rootPath: workspace.rootPath,
       include: includeGlobs,
       exclude: excludeGlobs,
     });
     await assertIndexingLease();
+
+    // Files over the size limit are left out like ignored files, so an earlier copy is removed.
+    const maxFileBytes = await resolveMaxFileBytes(activeRegistry);
+    const skippedLargeFiles: Array<{ path: string; bytes: number }> = [];
+    const files = scannedFiles.filter((file) => {
+      if (file.sizeBytes <= maxFileBytes) return true;
+      skippedLargeFiles.push({ path: file.relativePath, bytes: file.sizeBytes });
+      return false;
+    });
 
     const existingDocuments = await repo.listDocuments();
     const existingDocumentsByPath = new Map(
@@ -1091,11 +1137,17 @@ export async function indexWorkspace(input: {
       let readIndex = 0;
       async function readWorker() {
         while (readIndex < filesToRead.length) {
-          const i = readIndex++;
-          fileContents.set(
-            filesToRead[i].relativePath,
-            await fs.readFile(filesToRead[i].absolutePath, "utf8"),
-          );
+          const file = filesToRead[readIndex++]!;
+          try {
+            fileContents.set(
+              file.relativePath,
+              await readFileWithinLimit(file.absolutePath, maxFileBytes),
+            );
+          } catch (error) {
+            // Grew past the limit since the scan: skip it like the scan would have.
+            if (!(error instanceof FileTooLargeError)) throw error;
+            skippedLargeFiles.push({ path: file.relativePath, bytes: error.bytes });
+          }
         }
       }
       await Promise.all(
@@ -1106,7 +1158,8 @@ export async function indexWorkspace(input: {
       process.stderr.write(`[t] phase2 file-read: ${Date.now() - _T1}ms\n`);
       const _T2 = Date.now();
       for (const file of filesToRead) {
-        const content = fileContents.get(file.relativePath)!;
+        const content = fileContents.get(file.relativePath);
+        if (content === undefined) continue;
         const contentHash = hashContent(content);
         const existingDocument = existingDocumentsByPath.get(
           normalizeRelativePath(file.relativePath),
@@ -1416,6 +1469,10 @@ export async function indexWorkspace(input: {
       chunksWritten,
       embeddingsWritten: 0,
       embeddingFailures: 0,
+      maxFileBytes,
+      skippedLargeFiles: skippedLargeFiles.sort((left, right) =>
+        left.path.localeCompare(right.path),
+      ),
     };
   } catch (error) {
     if (registry && claimedWorkspaceId && indexingOwnerToken) {
@@ -1497,7 +1554,7 @@ export async function buildGraphGeneration(
   }
 
   // Read file contents
-  const fs = await import("node:fs/promises");
+  const maxFileBytes = await resolveMaxFileBytes();
 
   // Split documents: native-parseable (python/go/rust/ruby/csharp/cpp/java) vs registry-parseable
   const NATIVE_LANGS = new Set(["python", "go", "rust", "ruby", "csharp", "cpp", "java"]);
@@ -1569,7 +1626,7 @@ export async function buildGraphGeneration(
     }
 
     try {
-      const content = await fs.readFile(doc.absolutePath, "utf8");
+      const content = await readFileWithinLimit(doc.absolutePath, maxFileBytes);
       const parsed = await parseDocument({
         relativePath: doc.path,
         absolutePath: doc.absolutePath,
@@ -1651,7 +1708,7 @@ export async function buildGraphGeneration(
       const batchDocPaths: string[] = [];
       for (const doc of nativeToParse) {
         try {
-          const content = await fs.readFile(doc.absolutePath, "utf8");
+          const content = await readFileWithinLimit(doc.absolutePath, maxFileBytes);
           const lang = doc.language ?? inferDocumentKind(doc.path).language ?? "text";
           batchItems.push({ language: nativeBatchLanguage(lang, doc.path), content });
           batchDocPaths.push(doc.path);
@@ -1731,7 +1788,7 @@ export async function buildGraphGeneration(
     for (const doc of nativeToParse) {
       if (parsedFiles.has(doc.path)) continue;
       try {
-        const content = await fs.readFile(doc.absolutePath, "utf8");
+        const content = await readFileWithinLimit(doc.absolutePath, maxFileBytes);
         const parsed = await parseDocument({
           relativePath: doc.path,
           absolutePath: doc.absolutePath,
@@ -1862,7 +1919,10 @@ export async function buildGraphGeneration(
               if (parsedFiles.get(file)?.language === "dart") {
                 let source = "";
                 try {
-                  source = fsSync.readFileSync(path.join(rootPath, file), "utf8");
+                  const absolute = path.join(rootPath, file);
+                  if (fsSync.statSync(absolute).size <= maxFileBytes) {
+                    source = fsSync.readFileSync(absolute, "utf8");
+                  }
                 } catch {
                   // Unreadable files re-export nothing.
                 }
