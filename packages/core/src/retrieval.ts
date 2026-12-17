@@ -358,7 +358,7 @@ async function loadFileNameIndex(rootPath: string, generation: number | undefine
   const cached = fileNameIndexes.get(rootPath);
   if (cached && cached.generation === generation) return cached;
   const repo = createWorkspaceRepository(rootPath);
-  const files = (await repo.queryRaw("SELECT path FROM documents")).map((row) => {
+  const files = (await repo.queryRaw("SELECT path FROM documents ORDER BY path")).map((row) => {
     const filePath = String(row.path);
     const segments = filePath.split("/");
     const name = segments[segments.length - 1]!.replace(/\..*$/, "");

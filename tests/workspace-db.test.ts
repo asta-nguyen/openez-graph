@@ -9,7 +9,8 @@ import {
   closeRegistryDb,
   createWorkspaceRepository,
 } from "../packages/db/src/sqlite/index";
-import { composeFtsSearchText } from "../packages/db/src/sqlite/fts-repository";
+import { composeFtsSearchText, FTS_SCHEMA_VERSION } from "../packages/db/src/sqlite/fts-repository";
+import { indexedSearchTerms, termsOf } from "./helpers/fts";
 
 let tempRoot: string;
 
@@ -38,6 +39,59 @@ describe("createWorkspaceRepository", () => {
     await repo.queryRaw("DROP INDEX idx_memories_supersedes_id");
     closeAllWorkspaceDbs();
     expect(await indexRows(createWorkspaceRepository(tempRoot))).toHaveLength(1);
+  });
+
+  it("drops the redundant idx_graph_edges_from index on new and existing databases", async () => {
+    const legacyRows = (repo: ReturnType<typeof createWorkspaceRepository>) =>
+      repo.queryRaw(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_graph_edges_from'",
+      );
+    const repo = createWorkspaceRepository(tempRoot);
+    expect(await legacyRows(repo)).toHaveLength(0);
+
+    await repo.queryRaw("CREATE INDEX idx_graph_edges_from ON graph_edges(from_node_id)");
+    closeAllWorkspaceDbs();
+    expect(await legacyRows(createWorkspaceRepository(tempRoot))).toHaveLength(0);
+  });
+
+  it("restores dropped graph indexes when a large graph replace fails", async () => {
+    const repo = createWorkspaceRepository(tempRoot);
+    const graphIndexes = [
+      "idx_graph_edges_to",
+      "idx_graph_edges_type",
+      "idx_graph_nodes_label",
+      "idx_graph_nodes_type",
+    ];
+    const indexNames = async () =>
+      (
+        await repo.queryRaw(
+          `SELECT name FROM sqlite_master WHERE type = 'index'
+             AND name IN ('idx_graph_nodes_type', 'idx_graph_nodes_label',
+                          'idx_graph_edges_to', 'idx_graph_edges_type')
+           ORDER BY name`,
+        )
+      ).map((row) => String(row.name));
+    const largeNodes = Array.from({ length: 2000 }, (_, i) => ({
+      id: `n${i}`,
+      type: "symbol",
+      label: `sym${i}`,
+      metadata: "{}",
+    }));
+    expect(await indexNames()).toEqual(graphIndexes);
+
+    expect(() =>
+      repo.replaceGraphArtifacts({
+        buildEpoch: 1,
+        nodes: largeNodes,
+        edges: [{ id: "e1", fromNodeId: "n0", toNodeId: "missing", type: "calls" }],
+      }),
+    ).toThrow("1 edges to missing nodes");
+    expect(await indexNames()).toEqual(graphIndexes);
+    expect(await repo.getNodeCount()).toBe(0);
+
+    expect(repo.replaceGraphArtifacts({ buildEpoch: 2, nodes: largeNodes, edges: [] })).toBe(true);
+    expect(await indexNames()).toEqual(graphIndexes);
+    expect(await repo.getNodeCount()).toBe(2000);
   });
 
   it("inserts and retrieves documents", async () => {
@@ -330,7 +384,7 @@ describe("createWorkspaceRepository", () => {
     expect(await reopened.fullTextSearch("searchable", 5)).toHaveLength(1);
   });
 
-  it("repairs FTS rows when counts match but chunk IDs are stale", async () => {
+  it("repairs FTS rows when counts match but chunk keys are stale", async () => {
     const repo = createWorkspaceRepository(tempRoot);
     const documents = await Promise.all(
       ["old-a.ts", "old-b.ts", "new-c.ts"].map((documentPath) =>
@@ -381,11 +435,12 @@ describe("createWorkspaceRepository", () => {
 
     closeAllWorkspaceDbs();
     const reopened = createWorkspaceRepository(tempRoot);
-    const ftsRows = await reopened.queryRaw("SELECT chunk_id FROM chunks_fts ORDER BY chunk_id");
-    expect(ftsRows.map((row) => String(row.chunk_id))).toEqual(
-      expect.arrayContaining([newChunkId]),
+    const ftsChunks = await reopened.queryRaw(
+      "SELECT c.id AS chunk_id FROM chunks_fts f LEFT JOIN chunks c ON c.fts_key = f.rowid",
     );
-    expect(ftsRows.map((row) => String(row.chunk_id))).not.toContain(oldChunkId);
+    expect(ftsChunks.map((row) => row.chunk_id)).toEqual(expect.arrayContaining([newChunkId]));
+    expect(ftsChunks.map((row) => row.chunk_id)).not.toContain(oldChunkId);
+    expect(ftsChunks.map((row) => row.chunk_id)).not.toContain(null);
   });
 
   it("repairs one missing FTS row among 6,000 chunks in under five seconds", async () => {
@@ -418,7 +473,7 @@ describe("createWorkspaceRepository", () => {
     const reopened = createWorkspaceRepository(tempRoot);
     const elapsedMs = performance.now() - startedAt;
     const rows = await reopened.queryRaw(
-      "SELECT count(*) AS rows, count(DISTINCT chunk_id) AS ids FROM chunks_fts",
+      "SELECT count(*) AS rows, count(DISTINCT rowid) AS ids FROM chunks_fts",
     );
 
     expect(Number(rows[0]?.rows)).toBe(6_000);
@@ -426,7 +481,29 @@ describe("createWorkspaceRepository", () => {
     expect(elapsedMs).toBeLessThan(1_000);
   }, 60_000);
 
-  it("converges duplicate and missing FTS rows without writing on the next open", async () => {
+  it("marks FTS dirty while its triggers are down and clean once they are restored", async () => {
+    const ftsState = async (repo: ReturnType<typeof createWorkspaceRepository>) =>
+      (await repo.queryRaw("SELECT value FROM index_meta WHERE key = 'fts_state'"))[0]?.value;
+    const repo = createWorkspaceRepository(tempRoot);
+    expect(await ftsState(repo)).toBe("clean");
+
+    repo.dropFtsTriggers();
+    expect(await ftsState(repo)).toBe("dirty");
+    repo.restoreFtsTriggersOnly();
+    expect(await ftsState(repo)).toBe("clean");
+
+    // Triggers left down (an interrupted write): the next open checks, repairs and marks clean.
+    repo.dropFtsTriggers();
+    closeAllWorkspaceDbs();
+    const reopened = createWorkspaceRepository(tempRoot);
+    expect(await ftsState(reopened)).toBe("clean");
+    const triggers = await reopened.queryRaw(
+      "SELECT count(*) AS c FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'chunks'",
+    );
+    expect(Number(triggers[0]?.c)).toBe(3);
+  });
+
+  it("converges orphan and missing FTS rows without writing on the next open", async () => {
     const repo = createWorkspaceRepository(tempRoot);
     const docId = await repo.insertDocument({
       path: "duplicate-repair.md",
@@ -447,20 +524,25 @@ describe("createWorkspaceRepository", () => {
         metadata: "{}",
       })),
     );
+    // A row for a key no chunk has, and a chunk without its row.
     await repo.executeRaw(
-      `INSERT INTO chunks_fts (chunk_id, path, heading, language, search_text)
-       SELECT chunk_id, path, heading, language, search_text FROM chunks_fts WHERE chunk_id = ?`,
-      [chunkIds[0]],
+      "INSERT INTO chunks_fts (rowid, path, heading, language, search_text) VALUES (999999, 'gone.md', '', '', 'orphan row')",
     );
-    await repo.executeRaw("DELETE FROM chunks_fts WHERE chunk_id = ?", [chunkIds[1]]);
+    await repo.executeRaw(
+      "DELETE FROM chunks_fts WHERE rowid = (SELECT fts_key FROM chunks WHERE id = ?)",
+      [chunkIds[1]],
+    );
+    // A write that can leave FTS like this drops the triggers first, which marks it dirty.
+    repo.dropFtsTriggers();
 
     closeAllWorkspaceDbs();
     const firstOpen = createWorkspaceRepository(tempRoot);
     const firstRows = await firstOpen.queryRaw(
-      "SELECT count(*) AS rows, count(DISTINCT chunk_id) AS ids, max(rowid) AS max_rowid FROM chunks_fts",
+      `SELECT count(*) AS rows, sum(rowid NOT IN (SELECT fts_key FROM chunks)) AS orphans,
+        max(rowid) AS max_rowid FROM chunks_fts`,
     );
     expect(Number(firstRows[0]?.rows)).toBe(500);
-    expect(Number(firstRows[0]?.ids)).toBe(500);
+    expect(Number(firstRows[0]?.orphans)).toBe(0);
 
     const firstMaxRowId = Number(firstRows[0]?.max_rowid);
     closeAllWorkspaceDbs();
@@ -473,7 +555,7 @@ describe("createWorkspaceRepository", () => {
     expect(elapsedMs).toBeLessThan(500);
   }, 60_000);
 
-  it("removes orphan and NULL FTS rows while backfilling missing chunks", async () => {
+  it("removes the FTS rows of chunks deleted with the triggers down while backfilling missing chunks", async () => {
     const repo = createWorkspaceRepository(tempRoot);
     const docId = await repo.insertDocument({
       path: "null-repair.md",
@@ -494,29 +576,71 @@ describe("createWorkspaceRepository", () => {
         metadata: "{}",
       })),
     );
-    await repo.executeRaw("DELETE FROM chunks_fts WHERE chunk_id = ?", [chunkIds[0]]);
+    await repo.executeRaw(
+      "DELETE FROM chunks_fts WHERE rowid = (SELECT fts_key FROM chunks WHERE id = ?)",
+      [chunkIds[0]],
+    );
     repo.dropFtsTriggers();
     await repo.executeRaw("DELETE FROM chunks WHERE id = ?", [chunkIds[1]]);
-    await repo.executeRaw(
-      "INSERT INTO chunks_fts (chunk_id, path, heading, language, search_text) VALUES (NULL, '', '', '', 'null row')",
-    );
 
     closeAllWorkspaceDbs();
     const reopened = createWorkspaceRepository(tempRoot);
     const rows = await reopened.queryRaw(
-      `SELECT count(*) AS rows,
-        count(DISTINCT chunk_id) AS ids,
-        sum(chunk_id IS NULL) AS nulls,
-        sum(chunk_id NOT IN (SELECT id FROM chunks)) AS orphans
+      `SELECT count(*) AS rows, sum(rowid NOT IN (SELECT fts_key FROM chunks)) AS orphans
        FROM chunks_fts`,
     );
 
     expect(Number(rows[0]?.rows)).toBe(2);
-    expect(Number(rows[0]?.ids)).toBe(2);
-    expect(Number(rows[0]?.nulls)).toBe(0);
     expect(Number(rows[0]?.orphans)).toBe(0);
-    const ftsRows = await reopened.queryRaw("SELECT chunk_id FROM chunks_fts ORDER BY chunk_id");
-    expect(ftsRows.map((row) => String(row.chunk_id))).toEqual([chunkIds[0], chunkIds[2]].sort());
+    const ftsRows = await reopened.queryRaw(
+      "SELECT c.id AS chunk_id FROM chunks_fts f JOIN chunks c ON c.fts_key = f.rowid",
+    );
+    expect(ftsRows.map((row) => String(row.chunk_id)).sort()).toEqual(
+      [chunkIds[0], chunkIds[2]].sort(),
+    );
+  });
+
+  it("moves an index from before the contentless FTS table to fts_key, keeping chunks and embeddings", async () => {
+    // A current index with only chunks and chunks_fts put back the way they were.
+    createWorkspaceRepository(tempRoot);
+    closeAllWorkspaceDbs();
+    const legacy = new Database(path.join(tempRoot, ".openez", "index.sqlite"));
+    legacy.exec(`
+      PRAGMA foreign_keys = OFF;
+      DROP TRIGGER chunks_fts_insert;
+      DROP TRIGGER chunks_fts_delete;
+      DROP TRIGGER chunks_fts_update;
+      DROP TABLE chunks_fts;
+      DROP TABLE chunks;
+      CREATE TABLE chunks (id TEXT PRIMARY KEY,
+        document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+        chunk_index INTEGER NOT NULL, heading TEXT, content TEXT NOT NULL, token_count INTEGER NOT NULL,
+        content_hash TEXT NOT NULL, metadata TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+      CREATE VIRTUAL TABLE chunks_fts USING fts5(chunk_id UNINDEXED, path, heading, language, search_text, tokenize = 'unicode61');
+      INSERT INTO documents (id, path, absolute_path, kind, language, content_hash, size_bytes, mtime_ms)
+        VALUES ('d1', 'a.ts', '/x/a.ts', 'code', 'typescript', 'h', 1, 1);
+      INSERT INTO chunks (id, document_id, chunk_index, content, token_count, content_hash)
+        VALUES ('c1', 'd1', 0, 'legacy alpha needle', 3, 'h1'), ('c2', 'd1', 1, 'legacy bravo needle', 3, 'h2');
+      INSERT INTO embeddings (id, chunk_id, provider, model, dimensions, embedding)
+        VALUES ('e1', 'c2', 'p', 'm', 1, x'00000000');
+      INSERT INTO chunks_fts (chunk_id, path, heading, language, search_text)
+        SELECT id, 'a.ts', '', 'typescript', content FROM chunks;
+    `);
+    legacy.close();
+
+    const repo = createWorkspaceRepository(tempRoot);
+    const chunks = await repo.queryRaw("SELECT id, fts_key FROM chunks ORDER BY fts_key");
+    expect(chunks.map((row) => row.id)).toEqual(["c1", "c2"]);
+    expect(chunks.every((row) => typeof row.fts_key === "number")).toBe(true);
+    expect(await repo.queryRaw("SELECT id, chunk_id FROM embeddings")).toEqual([
+      { id: "e1", chunk_id: "c2" },
+    ]);
+    expect((await repo.fullTextSearch("bravo", 5)).map((hit) => hit.id)).toEqual(["c2"]);
+    expect(await repo.queryRaw("PRAGMA foreign_key_check")).toEqual([]);
+    // Deleting a chunk still cascades to its embeddings.
+    await repo.executeRaw("DELETE FROM chunks WHERE id = 'c2'");
+    expect(await repo.queryRaw("SELECT id FROM embeddings")).toEqual([]);
   });
 
   it("opens a database with zero chunks without error", async () => {
@@ -595,32 +719,27 @@ describe("createWorkspaceRepository", () => {
 
     await repo.executeRaw("DELETE FROM chunks_fts");
     await repo.executeRaw(
-      "INSERT INTO chunks_fts (chunk_id, path, heading, language, search_text) VALUES (?, ?, ?, ?, ?)",
-      [chunkIds[0], "stale-text.ts", "", "typescript", "v1"],
+      "INSERT INTO chunks_fts (rowid, path, heading, language, search_text) SELECT fts_key, ?, ?, ?, ? FROM chunks WHERE id = ?",
+      ["stale-text.ts", "", "typescript", "v1", chunkIds[0]],
     );
     repo.setMeta("fts_schema_version", "1");
 
     closeAllWorkspaceDbs();
     const reopened = createWorkspaceRepository(tempRoot);
     await reopened.fullTextSearch("stale", 10);
-    const rows = await reopened.queryRaw(
-      `SELECT chunk_id, search_text FROM chunks_fts WHERE chunk_id IN (${chunkIds.map(() => "?").join(", ")})`,
-      chunkIds,
+    const indexed = await indexedSearchTerms(reopened);
+    const expected = await termsOf(
+      reopened,
+      inputs.map((input) => composeFtsSearchText(input.content, input.metadata)),
     );
-    expect(
-      Object.fromEntries(rows.map((row) => [String(row.chunk_id), String(row.search_text)])),
-    ).toEqual(
-      Object.fromEntries(
-        inputs.map((input, index) => [
-          chunkIds[index],
-          composeFtsSearchText(input.content, input.metadata),
-        ]),
-      ),
+    expect(Object.fromEntries(chunkIds.map((id) => [id, indexed[id]]))).toEqual(
+      Object.fromEntries(chunkIds.map((id, index) => [id, expected[index]])),
     );
     const unicodeIndex = cases.findIndex((testCase) => testCase.name === "unicode");
-    expect(rows.find((row) => String(row.chunk_id) === chunkIds[unicodeIndex])?.search_text).toBe(
+    const [unicodeTerms] = await termsOf(reopened, [
       `unicode needle\n${inputs[unicodeIndex].content}`,
-    );
+    ]);
+    expect(indexed[chunkIds[unicodeIndex]]).toEqual(unicodeTerms);
   });
 
   it("rebuilds legacy FTS rows when the schema version is stale", async () => {
@@ -648,8 +767,8 @@ describe("createWorkspaceRepository", () => {
 
     await repo.executeRaw("DELETE FROM chunks_fts");
     await repo.executeRaw(
-      "INSERT INTO chunks_fts (chunk_id, path, heading, language, search_text) VALUES (?, ?, ?, ?, ?)",
-      [chunkId, "legacy-long.ts", "", "typescript", content.slice(0, 400)],
+      "INSERT INTO chunks_fts (rowid, path, heading, language, search_text) SELECT fts_key, ?, ?, ?, ? FROM chunks WHERE id = ?",
+      ["legacy-long.ts", "", "typescript", content.slice(0, 400), chunkId],
     );
     repo.setMeta("fts_schema_version", "1");
 
@@ -657,7 +776,7 @@ describe("createWorkspaceRepository", () => {
     const reopened = createWorkspaceRepository(tempRoot);
     expect(await reopened.getMeta("fts_schema_version")).toBe("1");
     expect(await reopened.fullTextSearch("endNeedle", 5)).toHaveLength(1);
-    expect(await reopened.getMeta("fts_schema_version")).toBe("2");
+    expect(await reopened.getMeta("fts_schema_version")).toBe(FTS_SCHEMA_VERSION);
 
     const postRebuildDocumentId = await reopened.insertDocument({
       path: "post-rebuild.ts",

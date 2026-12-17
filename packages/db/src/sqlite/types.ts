@@ -256,6 +256,9 @@ export interface WorkspaceRepository {
     }>
   >;
 
+  /** Chunk ids by symbol name (`metadata.symbolName`) for every document, in chunk order. */
+  listSymbolChunkIds(): Array<{ documentId: string; chunkId: string; symbolName: string }>;
+
   insertChunks(
     inputs: Array<{
       documentId: string;
@@ -496,8 +499,10 @@ export interface WorkspaceRepository {
   ): void;
   /** Recreate FTS triggers and backfill any missing FTS rows. */
   restoreFtsTriggers(): void;
-  /** Delete FTS rows without a matching chunk, including NULL chunk IDs. */
+  /** Delete FTS rows without a matching chunk (a scan of the whole FTS table). */
   deleteStaleFtsRows(): void;
+  /** Delete the FTS rows of a document's chunks, for a write with the FTS triggers down. */
+  deleteFtsRowsOfDocument(documentId: string): void;
   /** Recreate FTS triggers only (no backfill — use when FTS rows were inserted inline). */
   restoreFtsTriggersOnly(options?: { withinTransaction?: boolean }): void;
 

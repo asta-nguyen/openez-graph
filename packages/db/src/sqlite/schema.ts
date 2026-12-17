@@ -77,7 +77,8 @@ export const documents = sqliteTable(
 );
 
 export const chunks = sqliteTable("chunks", {
-  id: text("id").primaryKey(),
+  ftsKey: integer("fts_key").primaryKey({ autoIncrement: true }),
+  id: text("id").notNull().unique(),
   documentId: text("document_id")
     .notNull()
     .references(() => documents.id, { onDelete: "cascade" }),

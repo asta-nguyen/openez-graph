@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The MCP server answers the client right away instead of after the first index of a registered workspace that has none (sqlalchemy: 10.8 s to 0.3 s), and `code_query` answers while that index is still running: from the files committed so far plus a plain-text scan (at most 300 ms) of the rest, and the response reports `indexing` progress (`filesIndexed`, `filesTotal`, `percent`). Callers and callees come back once the index finishes. From server start in an unindexed repository, the first `code_query` answered after 0.9 s on sqlalchemy (11.1 s before) and 0.8 s on hugo (5.4 s before).
+- `openez status` shows `Progress: N/M files (P%)` while a first index runs, whichever process runs it.
+- Indexing a new checkout of a repository (a Git worktree) starts from a copy of another checkout's index, so only the files that differ are parsed. `openez reindex` does not copy.
+- `benchmarks/scripts/run-perf-all.sh` times the cold index, the first answer, the edit loop and seeding a new worktree on one pinned public repository per supported language (`benchmarks/perf-repos.json`).
+
+### Changed
+
+- `openez init` returns as soon as the index is searchable; the call graph builds in a background process, and graph queries wait for it.
+- A first index (or `openez reindex`) commits files in batches while the rest are still being parsed, so writing overlaps parsing and search works from the first batch. An index that already has files is still updated in one transaction.
+- The full-text index no longer keeps a second copy of every chunk's text, and its rows are updated by key: indexes are about 30% smaller, and re-indexing a changed file no longer scans the whole table. An index from an earlier version is converted the first time it is opened; chunks and embeddings are kept.
+- Graph builds write only the nodes and edges that changed (node ids now come from each node's identity), reuse cached parse results, and look up Python and Go symbols through indexes instead of scanning.
+- Opening an index skips the full-text consistency scan unless the last write was interrupted.
+- Go and Rust parsing is faster: Go function bodies are scanned once for external method calls, and Go trivia blanking and Rust post-processing no longer build per-character arrays.
+- Python indexing is faster: each file's comments and string literals are scanned once instead of three times, and the binding, shadow-marking, and base passes reuse the blanked source and its logical statements. On sqlalchemy (681 Python files), the parse phase is about 40% faster (13.6 s to 7.4–8.6 s); index output is unchanged.
+
 ## [1.9.1] - 2026-12-17
 
 ### Changed

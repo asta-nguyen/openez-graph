@@ -194,7 +194,7 @@ The server also sends MCP server instructions that tell agents to call `code_que
 ## CLI
 
 ```bash
-openez init [path]          # register and index a workspace
+openez init [path]          # register and index a workspace (the call graph builds in the background)
 openez index [path]         # update changed files (registered workspace only)
 openez embed [path]         # create configured provider vectors
 openez reindex [path]       # rebuild the index (removes vectors; run embed after)
@@ -242,6 +242,10 @@ written to the workspace DB. Caller/callee edges for historical symbols use
 the current graph only (a historical graph is not reconstructed); a historical
 symbol appears with caller/callee data only when a matching current graph node
 exists.
+
+### First index
+
+A first index (or a full reindex, which empties the index first) commits files in batches of 32 as they are parsed, so search works from the first batch. The MCP server starts answering before the first index of a registered workspace that has none (`openez setup`, `openez init --no-index`), and runs that index in the background. A `code_query` sent while it runs does not wait: it answers from the files committed so far, adds a plain-text scan (300 ms at most) of the files not written yet, reading first those whose path matches the query, then the most recently modified, and reports `indexing: [{ workspaceId, filesIndexed, filesTotal, percent }]`. Graph results (callers, callees) are left out until the index finishes. Each batch also stores its progress, so `openez status` in another process shows `Progress: N/M files (P%)` while the index runs. An index that already has files is updated in one transaction, as before.
 
 ### Indexing ownership and lease fencing
 

@@ -5,7 +5,9 @@ import readline from "node:readline";
 import chokidar from "chokidar";
 import { Command } from "commander";
 
-import { getEmbeddedAssets } from "@openez-graph/config";
+import { spawn } from "node:child_process";
+
+import { getEmbeddedAssets, isStandaloneExecutable } from "@openez-graph/config";
 
 import {
   assertSafeLocalDataDir,
@@ -30,6 +32,7 @@ import {
   ensureOpenezIgnore,
   indexWorkspace,
   indexWorkspaceWithGraph,
+  readIndexProgress,
   resolveFileSizeLimits,
   resolveMaxFileBytes,
   resolveSerialParseBytes,
@@ -161,12 +164,10 @@ program
       );
       if (options.index !== false) {
         console.log("Running initial index...");
-        const summary = await indexWorkspaceWithGraph({
-          rootPath: resolvedPath,
-          mode: "incremental",
-        });
+        const summary = await indexWorkspace({ workspaceId: existing.id, mode: "incremental" });
         console.log(JSON.stringify(summary, null, 2));
         warnSkippedLargeFiles(summary);
+        buildGraphInBackground(existing.id);
       }
       return;
     }
@@ -182,13 +183,37 @@ program
 
     if (options.index !== false) {
       console.log("Running initial index...");
-      const summary = await indexWorkspaceWithGraph({
-        rootPath: resolvedPath,
-        mode: "incremental",
-      });
+      const summary = await indexWorkspace({ workspaceId: workspace.id, mode: "incremental" });
       console.log(JSON.stringify(summary, null, 2));
       warnSkippedLargeFiles(summary);
+      buildGraphInBackground(workspace.id);
     }
+  });
+
+/**
+ * `init` returns once the workspace is searchable; a detached process builds the call graph.
+ * A graph query that comes first waits for that build (the registry's build lease), as it waits
+ * for any other process's.
+ */
+function buildGraphInBackground(workspaceId: string): void {
+  // A standalone executable is the CLI itself; otherwise argv[1] is the script Bun runs.
+  const script = isStandaloneExecutable() ? [] : [process.argv[1]!];
+  try {
+    spawn(process.execPath, [...script, "build-graph", workspaceId], {
+      detached: true,
+      stdio: "ignore",
+    }).unref();
+    console.log("Building the call graph in the background; graph queries wait for it.");
+  } catch {
+    // The first graph query builds it instead.
+  }
+}
+
+program
+  .command("build-graph", { hidden: true })
+  .argument("<workspaceId>")
+  .action(async (workspaceId: string) => {
+    await ensureGraphReady(workspaceId);
   });
 
 /**
@@ -440,6 +465,12 @@ program
     console.log(`  Path:      ${workspace.rootPath}`);
     console.log(`  Status:    ${workspace.status}`);
     console.log(`  Index:     ${workspace.indexingStatus}`);
+    const progress = workspace.indexingStatus === "running" ? readIndexProgress(repo) : null;
+    if (progress) {
+      console.log(
+        `  Progress:  ${progress.done}/${progress.total} files (${Math.floor((100 * progress.done) / Math.max(progress.total, 1))}%)`,
+      );
+    }
     console.log(`  Documents: ${docCount}`);
     console.log(`  Chunks:    ${chunkCountResult}`);
     console.log(`  Nodes:     ${nodeCount}`);

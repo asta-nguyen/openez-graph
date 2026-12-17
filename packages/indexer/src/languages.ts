@@ -7,11 +7,14 @@ import { hashContent } from "./hash";
 import { extractPythonBindings, pythonImpliedImportPaths } from "./python-resolver";
 import type { IndexedChunk } from "./types";
 
+const searchTermPattern = /[A-Z]?[a-z0-9]+|[A-Z]+(?=[A-Z][a-z]|\b)/g;
+
 export function codeSearchText(text: string): string {
-  const terms = text.match(/[A-Z]?[a-z0-9]+|[A-Z]+(?=[A-Z][a-z]|\b)/g) ?? [];
   const unique = new Set<string>();
-  for (let i = 0; i < terms.length && unique.size < 256; i++) {
-    const term = terms[i].toLowerCase();
+  searchTermPattern.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while (unique.size < 256 && (match = searchTermPattern.exec(text)) !== null) {
+    const term = match[0].toLowerCase();
     if (term.length > 1) unique.add(term);
   }
   return Array.from(unique).join(" ");
@@ -749,16 +752,19 @@ const RUST_SHADOW_KEYWORDS = new Set([
   "false",
 ]);
 
-function rustBoundNamesInRegion(region: string): string[] {
-  const names: string[] = [];
+function addRustBoundNamesInRegion(region: string, bound: Set<string>): void {
   const re = /[A-Za-z_]\w*/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(region)) !== null) {
     const w = m[0];
-    if (/^[A-Z]/.test(w) || RUST_SHADOW_KEYWORDS.has(w) || w === "_") continue;
-    names.push(w);
+    const first = w.charCodeAt(0);
+    if ((first >= 65 && first <= 90) || RUST_SHADOW_KEYWORDS.has(w) || w === "_") continue;
+    bound.add(w);
   }
-  return names;
+}
+
+function maskNonNewlines(text: string): string {
+  return text.replace(/[^\n]+/g, (line) => " ".repeat(line.length));
 }
 
 /**
@@ -767,42 +773,48 @@ function rustBoundNamesInRegion(region: string): string[] {
  * masks literals; elsewhere over-marking is safer than missing a local binding.
  */
 function rustLocalBindingsInRange(
-  codeLines: string[],
+  code: string,
+  lineStarts: number[],
   startLine: number,
   endLine: number,
 ): Set<string> {
-  const body = codeLines.slice(startLine - 1, endLine).join("\n");
-  const maskLiteral = (literal: string) => literal.replace(/[^\n]/g, " ");
+  const lineCount = lineStarts.length;
+  const startIndex = startLine - 1;
+  let body = "";
+  if (startIndex < lineCount) {
+    const start = lineStarts[startIndex]!;
+    const end = endLine < lineCount ? lineStarts[endLine]! - 1 : code.length;
+    if (end > start) body = code.slice(start, end);
+  }
   const scanBody = body
-    .replace(/(?:br|r)(#{0,})"[\s\S]*?"\1/g, maskLiteral)
-    .replace(/"(?:\\[\s\S]|[^"\\])*"/g, maskLiteral)
-    .replace(/b?'(?:\\[\s\S]|[^'\\])'/g, maskLiteral);
+    .replace(/(?:br|r)(#{0,})"[\s\S]*?"\1/g, maskNonNewlines)
+    .replace(/"(?:\\[\s\S]|[^"\\])*"/g, maskNonNewlines)
+    .replace(/b?'(?:\\[\s\S]|[^'\\])'/g, maskNonNewlines);
   const bound = new Set<string>();
-  const collect = (region: string) => rustBoundNamesInRegion(region).forEach((n) => bound.add(n));
+  const collect = (region: string) => addRustBoundNamesInRegion(region, bound);
   const collectPatternBindings = (region: string) => {
     let genericDepth = 0;
     let cursor = 0;
-    for (const m of region.matchAll(/[A-Za-z_]\w*/g)) {
-      const index = m.index ?? 0;
+    const re = /[A-Za-z_]\w*/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(region)) !== null) {
+      const index = m.index;
       while (cursor < index) {
-        if (region[cursor] === "<") genericDepth++;
-        else if (region[cursor] === ">" && genericDepth > 0) genericDepth--;
+        const c = region.charCodeAt(cursor);
+        if (c === 60) genericDepth++;
+        else if (c === 62 && genericDepth > 0) genericDepth--;
         cursor++;
       }
       const name = m[0];
-      const before = region.slice(0, index).trimEnd();
-      const after = region.slice(index + name.length).trimStart();
-      if (
-        genericDepth > 0 ||
-        RUST_SHADOW_KEYWORDS.has(name) ||
-        name === "_" ||
-        before.endsWith("::") ||
-        after.startsWith("::") ||
-        after.startsWith(":") ||
-        after.startsWith("(") ||
-        after.startsWith("{")
-      ) {
-        continue;
+      if (genericDepth > 0 || RUST_SHADOW_KEYWORDS.has(name) || name === "_") continue;
+      let k = index;
+      while (k > 0 && isJsWhitespaceCode(region.charCodeAt(k - 1))) k--;
+      if (k >= 2 && region.charCodeAt(k - 1) === 58 && region.charCodeAt(k - 2) === 58) continue;
+      let j = index + name.length;
+      while (j < region.length && isJsWhitespaceCode(region.charCodeAt(j))) j++;
+      if (j < region.length) {
+        const c = region.charCodeAt(j);
+        if (c === 58 || c === 40 || c === 123) continue;
       }
       bound.add(name);
     }
@@ -822,8 +834,7 @@ function rustLocalBindingsInRange(
     collectUppercaseTypedBindings(sig[1]);
   }
   for (const m of body.matchAll(/\blet\s+([^=;]+?)\s*(?:=|;|:)/g)) {
-    const index = m.index ?? 0;
-    if (/\b(?:if|while)\s+$/.test(body.slice(0, index))) continue;
+    if (prefixEndsWithIfOrWhileWhitespace(body, m.index ?? 0)) continue;
     collectPatternBindings(m[1]);
   }
   for (const m of body.matchAll(/\bfor\s+(.+?)\s+in\b/g)) collectPatternBindings(m[1]);
@@ -938,10 +949,13 @@ export function markRustCallShadowing(
   calls: Array<{ callerName: string; calleeName: string; shadowedLocal?: boolean }>,
 ): void {
   if (calls.length === 0) return;
-  const codeLines = content
-    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
-    .replace(/\/\/[^\n]*/g, (m) => " ".repeat(m.length))
-    .split("\n");
+  const code = content
+    .replace(/\/\*[\s\S]*?\*\//g, maskNonNewlines)
+    .replace(/\/\/[^\n]*/g, (m) => " ".repeat(m.length));
+  const lineStarts = [0];
+  for (let nl = code.indexOf("\n"); nl !== -1; nl = code.indexOf("\n", nl + 1)) {
+    lineStarts.push(nl + 1);
+  }
   const bindingsByCaller = new Map<string, Set<string>>();
   const symbolByName = new Map(symbols.map((s) => [s.name, s]));
 
@@ -952,11 +966,11 @@ export function markRustCallShadowing(
       bound = new Set<string>();
       const sym = symbolByName.get(call.callerName);
       if (sym?.startLine && sym.endLine && sym.endLine >= sym.startLine) {
-        bound = rustLocalBindingsInRange(codeLines, sym.startLine, sym.endLine);
+        bound = rustLocalBindingsInRange(code, lineStarts, sym.startLine, sym.endLine);
       }
       bindingsByCaller.set(call.callerName, bound);
     }
-    const root = call.calleeName.split(/[.:]/)[0];
+    const root = rustCallRoot(call.calleeName);
     if (root && bound.has(root)) call.shadowedLocal = true;
   }
 }
@@ -1003,7 +1017,9 @@ export function addRustMacroCalls(
   if (functions.length === 0 || !content.includes("!")) return;
   const code = blankRustNonCode(content);
   const lineStarts = [0];
-  for (let i = 0; i < code.length; i++) if (code[i] === "\n") lineStarts.push(i + 1);
+  for (let nl = code.indexOf("\n"); nl !== -1; nl = code.indexOf("\n", nl + 1)) {
+    lineStarts.push(nl + 1);
+  }
   const lineAt = (offset: number) => {
     let lo = 0;
     let hi = lineStarts.length - 1;
@@ -1051,15 +1067,13 @@ export function addRustMacroCalls(
     let inner: RegExpExecArray | null;
     while ((inner = callInArgs.exec(args))) {
       const path = inner[2]!;
-      const after = args.slice(inner.index + inner[0].length - 1);
-      if (RUST_MACRO_CALL_KEYWORDS.has(path) || /^\w+!/.test(after)) continue;
+      if (RUST_MACRO_CALL_KEYWORDS.has(path)) continue;
       // `fn name(` inside a macro body defines, it does not call.
-      if (/\bfn\s*$/.test(args.slice(0, inner.index))) continue;
+      if (prefixEndsWithFn(args, inner.index)) continue;
       // `.method(` after an expression: the receiver's type is unknown.
       let calleeName = path;
       if (inner[1]) {
-        const before = args.slice(0, inner.index).trimEnd();
-        calleeName = /\w$/.test(before) ? `${receiverPath(before)}.${path}` : `_.${path}`;
+        calleeName = `${rustReceiverPathBefore(args, inner.index)}.${path}`;
       }
       const key = `${callerName}\u0000${calleeName}`;
       if (seen.has(key)) continue;
@@ -1069,71 +1083,183 @@ export function addRustMacroCalls(
   }
 }
 
+// A char literal is `'x'` or `'\…'`; anything else is a lifetime.
+const RUST_CHAR_LITERAL = /'(?:\\(?:u\{[0-9a-fA-F]+\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])'/uy;
+
 /**
  * Replace Rust comments, strings and char literals with spaces, keeping
  * newlines and every offset. A single pass, so `"//"` inside a string and
  * lifetimes (`'a`) do not confuse it.
  */
 export function blankRustNonCode(content: string): string {
-  const out = content.split("");
-  const blank = (from: number, to: number) => {
-    for (let k = from; k < to && k < out.length; k++) if (out[k] !== "\n") out[k] = " ";
-  };
-  let i = 0;
   const n = content.length;
-  while (i < n) {
-    const ch = content[i]!;
-    const next = content[i + 1];
-    if (ch === "/" && next === "/") {
-      const end = content.indexOf("\n", i);
-      const stop = end === -1 ? n : end;
-      blank(i, stop);
-      i = stop;
-    } else if (ch === "/" && next === "*") {
-      let depth = 1;
-      let j = i + 2;
-      while (j < n && depth > 0) {
-        if (content[j] === "/" && content[j + 1] === "*") (depth++, (j += 2));
-        else if (content[j] === "*" && content[j + 1] === "/") (depth--, (j += 2));
-        else j++;
-      }
-      blank(i, j);
-      i = j;
-    } else if ((ch === "r" || (ch === "b" && next === "r")) && !/\w/.test(content[i - 1] ?? "")) {
-      const start = ch === "b" ? i + 1 : i;
-      const m = /^r(#*)"/.exec(content.slice(start, start + 260));
-      if (!m) {
-        i++;
+  const parts: string[] = [];
+  let copied = 0;
+  const blank = (from: number, to: number) => {
+    const end = to < n ? to : n;
+    if (end <= from) return;
+    if (from > copied) parts.push(content.slice(copied, from));
+    parts.push(maskNonNewlines(content.slice(from, end)));
+    copied = end;
+  };
+
+  const token = /[/"'rb]/g;
+  let match: RegExpExecArray | null;
+  while ((match = token.exec(content))) {
+    const i = match.index;
+    const ch = content.charCodeAt(i);
+    if (ch === 47) {
+      const next = content.charCodeAt(i + 1);
+      if (next === 47) {
+        const end = content.indexOf("\n", i);
+        const stop = end === -1 ? n : end;
+        blank(i, stop);
+        token.lastIndex = stop;
         continue;
       }
-      const close = `"${m[1]}`;
-      const end = content.indexOf(close, start + m[0].length);
-      const stop = end === -1 ? n : end + close.length;
-      blank(i, stop);
-      i = stop;
-    } else if (ch === '"') {
+      if (next === 42) {
+        let depth = 1;
+        let j = i + 2;
+        while (j < n && depth > 0) {
+          const c = content.charCodeAt(j);
+          if (c === 47 && content.charCodeAt(j + 1) === 42) {
+            depth++;
+            j += 2;
+          } else if (c === 42 && content.charCodeAt(j + 1) === 47) {
+            depth--;
+            j += 2;
+          } else j++;
+        }
+        blank(i, j);
+        token.lastIndex = j;
+        continue;
+      }
+      continue;
+    }
+    if (ch === 114 || (ch === 98 && content.charCodeAt(i + 1) === 114)) {
+      if (i !== 0 && isWordCode(content.charCodeAt(i - 1))) continue;
+      const start = ch === 98 ? i + 1 : i;
+      let j = start + 1;
+      while (j < n && content.charCodeAt(j) === 35) j++;
+      if (j - start < 260 && j < n && content.charCodeAt(j) === 34) {
+        const hashes = "#".repeat(j - start - 1);
+        const close = `"${hashes}`;
+        const end = content.indexOf(close, j + 1);
+        const stop = end === -1 ? n : end + close.length;
+        blank(i, stop);
+        token.lastIndex = stop;
+      }
+      continue;
+    }
+    if (ch === 34) {
       let j = i + 1;
-      while (j < n && content[j] !== '"') j += content[j] === "\\" ? 2 : 1;
-      blank(i, j + 1);
-      i = j + 1;
-    } else if (ch === "'") {
-      // A char literal is `'x'` or `'\…'`; anything else is a lifetime.
-      const m = /^'(?:\\(?:u\{[0-9a-fA-F]+\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])'/u.exec(
-        content.slice(i, i + 14),
-      );
-      if (m) {
-        blank(i, i + m[0].length);
-        i += m[0].length;
-      } else i++;
-    } else i++;
+      while (j < n && content.charCodeAt(j) !== 34) {
+        j += content.charCodeAt(j) === 92 ? 2 : 1;
+      }
+      const stop = j + 1;
+      blank(i, stop);
+      token.lastIndex = stop;
+      continue;
+    }
+    if (ch === 39) {
+      RUST_CHAR_LITERAL.lastIndex = i;
+      const literal = RUST_CHAR_LITERAL.exec(content);
+      if (literal && literal[0].length <= 14) {
+        blank(i, i + literal[0].length);
+        token.lastIndex = i + literal[0].length;
+      }
+    }
   }
-  return out.join("");
+  if (copied < n) parts.push(content.slice(copied));
+  return parts.join("");
 }
 
-/** The identifier path ending `text` (`self.items` in `foo(self.items`). */
-function receiverPath(text: string): string {
-  const m = /([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)$/.exec(text);
-  return m ? m[1]! : "_";
+function isWordCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95
+  );
+}
+
+function isJsWhitespaceCode(code: number): boolean {
+  return (
+    code === 32 ||
+    (code >= 9 && code <= 13) ||
+    code === 0xa0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+function isIdentStartCode(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95;
+}
+
+/** `\bfn\s*$` on `text.slice(0, end)`, without copying the prefix. */
+function prefixEndsWithFn(text: string, end: number): boolean {
+  let k = end;
+  while (k > 0 && isJsWhitespaceCode(text.charCodeAt(k - 1))) k--;
+  if (k < 2 || text.charCodeAt(k - 1) !== 110 || text.charCodeAt(k - 2) !== 102) return false;
+  return k === 2 || !isWordCode(text.charCodeAt(k - 3));
+}
+
+/** `\b(?:if|while)\s+$` on `text.slice(0, end)`, without copying the prefix. */
+function prefixEndsWithIfOrWhileWhitespace(text: string, end: number): boolean {
+  if (end === 0 || !isJsWhitespaceCode(text.charCodeAt(end - 1))) return false;
+  let k = end;
+  while (k > 0 && isJsWhitespaceCode(text.charCodeAt(k - 1))) k--;
+  if (k >= 2 && text.charCodeAt(k - 2) === 105 && text.charCodeAt(k - 1) === 102) {
+    if (k === 2 || !isWordCode(text.charCodeAt(k - 3))) return true;
+  }
+  if (
+    k >= 5 &&
+    text.charCodeAt(k - 5) === 119 &&
+    text.charCodeAt(k - 4) === 104 &&
+    text.charCodeAt(k - 3) === 105 &&
+    text.charCodeAt(k - 2) === 108 &&
+    text.charCodeAt(k - 1) === 101
+  ) {
+    return k === 5 || !isWordCode(text.charCodeAt(k - 6));
+  }
+  return false;
+}
+
+function rustCallRoot(calleeName: string): string {
+  const dot = calleeName.indexOf(".");
+  const colon = calleeName.indexOf(":");
+  if (dot < 0) return colon < 0 ? calleeName : calleeName.slice(0, colon);
+  if (colon < 0 || dot < colon) return calleeName.slice(0, dot);
+  return calleeName.slice(0, colon);
+}
+
+/** `receiverPath(text.slice(0, end).trimEnd())`, without copying the prefix. */
+function rustReceiverPathBefore(text: string, end: number): string {
+  let e = end;
+  while (e > 0 && isJsWhitespaceCode(text.charCodeAt(e - 1))) e--;
+  if (e === 0 || !isWordCode(text.charCodeAt(e - 1))) return "_";
+  let s = e;
+  while (s > 0 && isWordCode(text.charCodeAt(s - 1))) s--;
+  while (s < e && !isIdentStartCode(text.charCodeAt(s))) s++;
+  if (s === e) return "_";
+  while (s > 0 && text.charCodeAt(s - 1) === 46) {
+    const dot = s - 1;
+    let q = dot;
+    while (q > 0 && isWordCode(text.charCodeAt(q - 1))) q--;
+    if (q === dot) break;
+    let p = q;
+    while (p < dot && !isIdentStartCode(text.charCodeAt(p))) p++;
+    if (p === dot) break;
+    s = p;
+  }
+  return text.slice(s, e);
 }
 
 export function parseRust(

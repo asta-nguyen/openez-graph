@@ -11,6 +11,7 @@ import {
 } from "../packages/indexer/src/rust-resolver";
 import {
   addRustMacroCalls,
+  blankRustNonCode,
   markRustCallShadowing,
   normalizeRustCallName,
   parseRust,
@@ -1040,6 +1041,22 @@ macro_rules! define {
       "check_all->self_check",
       "check_all->v.len",
     ]);
+  });
+
+  test("blankRustNonCode preserves offsets and newlines", () => {
+    const content = [
+      'let path = "http://example.com//not-comment"; // trailing comment',
+      'let raw = r#"raw /* not comment */"#;',
+      "/* outer /* nested */ end */ let ch = '\\''; let life: &'static str = \"ok\";",
+      "let c = 'x'; let u = '\\u{1F600}'; let b = b'y';",
+    ].join("\n");
+    const expected = [
+      "let path =                                  ;                    ",
+      "let raw =                           ;",
+      "                             let ch =     ; let life: &'static str =     ;",
+      "let c =    ; let u =            ; let b = b   ;",
+    ].join("\n");
+    expect(blankRustNonCode(content)).toBe(expected);
   });
 
   test("a method on a call result normalizes to `_.method`", () => {

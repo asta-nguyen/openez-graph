@@ -232,4 +232,34 @@ describe("openez setup registers the Git project", () => {
     expect(notDir.status).toBe(1);
     expect(notDir.stderr.trim()).toBe(`Error: path is not a directory: ${file}`);
   });
+
+  test("init returns once the index is searchable and builds the graph in the background", async () => {
+    const project = path.join(tempRoot, "graph-later");
+    fs.mkdirSync(project);
+    fs.writeFileSync(
+      path.join(project, "a.ts"),
+      'import { b } from "./b";\nexport const a = () => b();\n',
+    );
+    fs.writeFileSync(path.join(project, "b.ts"), "export function b() {\n  return 1;\n}\n");
+
+    const result = run(["init", project], project);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("Building the call graph in the background");
+
+    let workspace = await workspaceAt(project);
+    expect(workspace?.documentCount).toBe(2);
+    const deadline = Date.now() + 30_000;
+    while (
+      !(
+        workspace?.graphStatus === "completed" &&
+        workspace.graphGeneration === workspace.indexGeneration
+      ) &&
+      Date.now() < deadline
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      workspace = await workspaceAt(project);
+    }
+    expect(workspace?.graphStatus).toBe("completed");
+    expect(workspace?.edgeCount).toBeGreaterThan(0);
+  });
 });
