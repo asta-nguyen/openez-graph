@@ -41,6 +41,8 @@ import {
   LOCAL_EMBEDDING_MODELS,
 } from "@openez-graph/core";
 
+import { registerMemoryCommands } from "./memory-command";
+
 let cliDir: string;
 try {
   cliDir = path.dirname(fs.realpathSync(process.argv[1]));
@@ -633,6 +635,10 @@ program
     for (const caller of callers)
       console.log(`${caller.path ?? "?"}:${caller.line ?? "?"} ${caller.label}`);
   });
+
+// ── openez memory list / rm ──
+
+registerMemoryCommands(program);
 
 // ── openez list ──
 
