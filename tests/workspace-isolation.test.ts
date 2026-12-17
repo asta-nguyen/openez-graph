@@ -128,6 +128,18 @@ describe("local workspace config", () => {
     expect(fs.existsSync(path.join(target, "stolen.sqlite"))).toBe(false);
   });
 
+  it("refuses any symlink inside .openez, including the template copy's temporary file", () => {
+    const target = makeDir("target");
+    const linkedTmp = makeDir("linked-tmp");
+    fs.mkdirSync(path.join(linkedTmp, ".openez"));
+    fs.symlinkSync(
+      path.join(target, "stolen.sqlite"),
+      path.join(linkedTmp, ".openez", `index.sqlite.${process.pid}.tmp`),
+    );
+    expect(() => getWorkspaceDb(linkedTmp)).toThrow(/symlink/);
+    expect(fs.existsSync(path.join(target, "stolen.sqlite"))).toBe(false);
+  });
+
   it("adds .openez/ to .git/info/exclude and leaves .gitignore alone", async () => {
     const repo = makeDir("repo");
     fs.mkdirSync(path.join(repo, ".git", "info"), { recursive: true });

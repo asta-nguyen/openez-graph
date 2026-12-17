@@ -101,18 +101,11 @@ export function publicSymbolKind(kind: string): string {
   return kind;
 }
 
-const LOCAL_DATA_FILES = [
-  "workspace.json",
-  "index.sqlite",
-  "index.sqlite-wal",
-  "index.sqlite-shm",
-  "index.sqlite-journal",
-];
-
 /**
  * Refuse a `.openez` data directory that a cloned repository could have planted to redirect
- * writes: the directory itself must be a real directory (not a symlink), and none of the files
- * openez writes inside it may be symlinks. A missing directory is fine; it is created later.
+ * writes: the directory itself must be a real directory (not a symlink), and no entry inside it
+ * may be a symlink (this covers every file openez writes there, including temporary copies).
+ * A missing directory is fine; it is created later.
  */
 export function assertSafeLocalDataDir(dataDir: string): void {
   let stat: fs.Stats;
@@ -127,17 +120,11 @@ export function assertSafeLocalDataDir(dataDir: string): void {
       `Refusing to use "${dataDir}": it must be a real directory, not a symlink or file. Delete it and run 'openez init' again.`,
     );
   }
-  for (const name of LOCAL_DATA_FILES) {
-    const filePath = path.join(dataDir, name);
-    try {
-      if (fs.lstatSync(filePath).isSymbolicLink()) {
-        throw new Error(
-          `Refusing to use "${filePath}": it is a symlink. Delete it and run 'openez init' again.`,
-        );
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-      throw error;
+  for (const entry of fs.readdirSync(dataDir, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) {
+      throw new Error(
+        `Refusing to use "${path.join(dataDir, entry.name)}": it is a symlink. Delete it and run 'openez init' again.`,
+      );
     }
   }
 }

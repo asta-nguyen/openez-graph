@@ -58,7 +58,8 @@ function getWorkspaceDbRaw(rootPath: string) {
     if (template) {
       const tmpPath = `${dbPath}.${process.pid}.tmp`;
       try {
-        fs.copyFileSync(template, tmpPath);
+        // EXCL: never write through an entry that appeared after the data directory check.
+        fs.copyFileSync(template, tmpPath, fs.constants.COPYFILE_EXCL);
         if (!fs.existsSync(dbPath)) fs.renameSync(tmpPath, dbPath);
         else fs.unlinkSync(tmpPath);
       } catch {
