@@ -772,6 +772,59 @@ describe("indexWorkspace", () => {
     expect(contextRenamed.callers).toContainEqual(expect.objectContaining({ symbol: "caller" }));
   });
 
+  it("removes deleted files from FTS in a deletion-only incremental run", async () => {
+    const fns = (prefix: string, n: number) =>
+      Array.from({ length: n }, (_, i) => `export function ${prefix}${i}() { return ${i}; }`).join(
+        "\n",
+      );
+    fs.writeFileSync(path.join(workspaceRoot, "keep.ts"), fns("keepFn", 30));
+    fs.writeFileSync(path.join(workspaceRoot, "gone.ts"), fns("goneFn", 30));
+    const workspace = await createRegistryRepository().ensureWorkspace({ rootPath: workspaceRoot });
+    await indexWorkspace({ workspaceId: workspace.id });
+    await waitForFts(workspace.id);
+    const repo = createWorkspaceRepository(workspaceRoot);
+    const goneIds = (
+      await repo.getChunksByDocument((await repo.getDocumentByPath("gone.ts"))!.id)
+    ).map((chunk) => chunk.id);
+
+    const triggers = () =>
+      repo.queryRaw(
+        "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_fts_*' ORDER BY name",
+      );
+    const before = await triggers();
+    expect(before).toHaveLength(3);
+    fs.unlinkSync(path.join(workspaceRoot, "gone.ts"));
+    await indexWorkspace({ workspaceId: workspace.id, mode: "incremental" });
+    expect(await triggers()).toEqual(before);
+
+    const count = async (sql: string, params: unknown[] = []) =>
+      Number((await repo.queryRaw(sql, params))[0]!.c);
+    const marks = goneIds.map(() => "?").join(",");
+    expect(
+      await count(`SELECT count(*) c FROM chunks_fts WHERE chunk_id IN (${marks})`, goneIds),
+    ).toBe(0);
+    expect(await count("SELECT count(*) c FROM chunks_fts")).toBe(
+      await count("SELECT count(*) c FROM chunks"),
+    );
+    expect(
+      await count(
+        "SELECT count(*) c FROM (SELECT chunk_id FROM chunks_fts GROUP BY chunk_id HAVING count(*) > 1)",
+      ),
+    ).toBe(0);
+    expect(
+      (await repo.fullTextSearch("keepFn7", 5)).some((hit) => hit.content.includes("keepFn7")),
+    ).toBe(true);
+
+    // A later bulk write must still keep FTS in step.
+    fs.writeFileSync(path.join(workspaceRoot, "added.ts"), "export function addedLater() {}\n");
+    await indexWorkspace({ workspaceId: workspace.id, mode: "incremental" });
+    await waitForFts(workspace.id);
+    expect((await repo.fullTextSearch("addedLater", 5)).length).toBeGreaterThan(0);
+    expect(await count("SELECT count(*) c FROM chunks_fts")).toBe(
+      await count("SELECT count(*) c FROM chunks"),
+    );
+  });
+
   it("resolves waitForFts for a registered workspace ID", async () => {
     fs.writeFileSync(path.join(workspaceRoot, "a.ts"), "export function a() { return 1; }\n");
     const workspace = await createRegistryRepository().ensureWorkspace({ rootPath: workspaceRoot });

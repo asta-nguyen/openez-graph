@@ -885,6 +885,21 @@ export async function indexWorkspace(input: {
   let indexingOwnerToken: string | undefined;
   let indexingHeartbeat: ReturnType<typeof setInterval> | undefined;
   let indexingLeaseLost = false;
+  let invalidation: "parser" | "artifacts" | undefined;
+
+  // A reader can build from the reset or partially written index, even on a failed run.
+  const invalidatePartialGraph = async () => {
+    if (invalidation !== "artifacts" || !registry || !claimedWorkspaceId) return;
+    const current = await registry.getWorkspace(claimedWorkspaceId);
+    if (!current || current.indexBuildOwner !== indexingOwnerToken) return;
+    if (
+      current.graphStatus === "running" ||
+      (current.graphStatus === "completed" && current.graphGeneration === current.indexGeneration)
+    ) {
+      await registry.invalidateWorkspaceGraph(claimedWorkspaceId);
+    }
+  };
+
   try {
     const activeRegistry = createRegistryRepository();
     registry = activeRegistry;
@@ -953,12 +968,10 @@ export async function indexWorkspace(input: {
     const chunkingFingerprint = hashContent(JSON.stringify(settings.chunking));
     const forceRechunk =
       runMode === "incremental" && repo.getMeta("chunking_fingerprint") !== chunkingFingerprint;
-    let graphInvalidated = false;
 
-    const invalidateGraph = async () => {
-      if (graphInvalidated) return;
-      await activeRegistry.invalidateWorkspaceGraph(workspace.id);
-      graphInvalidated = true;
+    const invalidateGraph = async (reason: "parser" | "artifacts") => {
+      if (!invalidation) await activeRegistry.invalidateWorkspaceGraph(workspace.id);
+      if (invalidation !== "artifacts") invalidation = reason;
     };
 
     const reportProgress = async (message: string, progress: number) => {
@@ -968,13 +981,13 @@ export async function indexWorkspace(input: {
     if (runMode === "full") {
       await assertIndexingLease();
       repo.resetIndexArtifacts();
-      await invalidateGraph();
+      await invalidateGraph("artifacts");
     }
 
     // A parser upgrade changes what the graph holds (new edge kinds, better
     // call extraction) even when no file changed: rebuild it once.
     if (repo.getMeta("graph_parser_versions") !== GRAPH_PARSER_VERSIONS) {
-      await invalidateGraph();
+      await invalidateGraph("parser");
       repo.setMeta("graph_parser_versions", GRAPH_PARSER_VERSIONS);
     }
 
@@ -996,16 +1009,23 @@ export async function indexWorkspace(input: {
 
     if (runMode === "incremental") {
       const scannedPaths = new Set(files.map((file) => normalizeRelativePath(file.relativePath)));
-      let deletedAny = false;
-      for (const document of existingDocuments) {
-        if (!scannedPaths.has(normalizeRelativePath(document.path))) {
-          await resetDocumentArtifacts(repo, document.id);
-          await repo.deleteDocument(document.id);
-          deletedAny = true;
-        }
-      }
-      if (deletedAny) {
-        await invalidateGraph();
+      const removed = existingDocuments.filter(
+        (document) => !scannedPaths.has(normalizeRelativePath(document.path)),
+      );
+      if (removed.length > 0) {
+        // The FTS delete trigger scans chunks_fts once per chunk (chunk_id is UNINDEXED):
+        // drop it, clear stale FTS rows once, restore it, all in one transaction so an
+        // interrupted run rolls back with chunks and FTS still in step.
+        await repo.transaction(async () => {
+          repo.dropFtsTriggers();
+          for (const document of removed) {
+            await resetDocumentArtifacts(repo, document.id);
+            await repo.deleteDocument(document.id);
+          }
+          repo.deleteStaleFtsRows();
+          repo.restoreFtsTriggersOnly({ withinTransaction: true });
+        });
+        await invalidateGraph("artifacts");
       }
     }
 
@@ -1138,7 +1158,7 @@ export async function indexWorkspace(input: {
       await assertIndexingLease();
       const _T4 = Date.now();
       if (parseTasks.length > 0) {
-        await invalidateGraph();
+        await invalidateGraph("artifacts");
         // ── Phase 4: Write all results to DB (main thread, transactioned) ──
         bulkWriteMode = true;
         repo.setOptimizedWriteMode(true);
@@ -1337,6 +1357,8 @@ export async function indexWorkspace(input: {
         embeddingsWritten: 0,
       });
 
+      await invalidatePartialGraph();
+
       const docCount = await repo.getDocumentCount();
       const chunkCountResult = await repo.getChunkCount();
       const nodeCount = await repo.getNodeCount();
@@ -1381,9 +1403,6 @@ export async function indexWorkspace(input: {
         errorMessage,
       });
 
-      if (indexingOwnerToken) {
-        await activeRegistry.failIndexing(workspace.id, indexingOwnerToken, errorMessage);
-      }
       throw error;
     }
 
@@ -1398,6 +1417,20 @@ export async function indexWorkspace(input: {
       embeddingsWritten: 0,
       embeddingFailures: 0,
     };
+  } catch (error) {
+    if (registry && claimedWorkspaceId && indexingOwnerToken) {
+      try {
+        await invalidatePartialGraph();
+        await registry.failIndexing(
+          claimedWorkspaceId,
+          indexingOwnerToken,
+          error instanceof Error ? error.message : String(error),
+        );
+      } catch {
+        // Preserve the original error; the finally block retries lease release.
+      }
+    }
+    throw error;
   } finally {
     if (indexingHeartbeat) clearInterval(indexingHeartbeat);
     if (registry && indexingClaimed && claimedWorkspaceId) {
@@ -1977,14 +2010,10 @@ export async function buildGraphGeneration(
     symCount: number;
   }> = [];
 
-  // Map: filePath -> doc.id (for chunk lookups)
-  const docIdByPath = new Map<string, string>();
-  for (const doc of graphDocs) {
-    docIdByPath.set(doc.path, doc.id);
-  }
+  const docByPath = new Map(graphDocs.map((doc) => [doc.path, doc]));
 
   for (const [filePath, parsed] of parsedFiles) {
-    const doc = graphDocs.find((d) => d.path === filePath);
+    const doc = docByPath.get(filePath);
     if (!doc) continue;
     const language = parsed.language ?? doc.language ?? "text";
     if (language === "go" && isGoVendorPath(filePath)) continue;

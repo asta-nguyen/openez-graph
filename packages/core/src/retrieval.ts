@@ -344,10 +344,18 @@ const namesWord = (term: string, word: string) =>
 // when it is nearly unique, so one shared by more than two files (types, index, page) counts only
 // when its directory is named too, and a partly covered name needs two matching words (one
 // generic word such as "core" does not pick out mcp-core.ts).
-async function fileNameSearch(rootPath: string, query: string): Promise<ChunkHit[]> {
-  const terms = queryTerms(query).map((term) => term.toLowerCase());
-  if (terms.length === 0) return [];
+interface FileNameIndex {
+  generation: number;
+  files: Array<{ path: string; name: string; nameWords: string[]; dirWords: string[] }>;
+  nameCounts: Map<string, number>;
+}
 
+// Indexing advances the generation before writing, so reads during a run must bypass the cache.
+const fileNameIndexes = new Map<string, FileNameIndex>();
+
+async function loadFileNameIndex(rootPath: string, generation: number | undefined) {
+  const cached = fileNameIndexes.get(rootPath);
+  if (cached && cached.generation === generation) return cached;
   const repo = createWorkspaceRepository(rootPath);
   const files = (await repo.queryRaw("SELECT path FROM documents")).map((row) => {
     const filePath = String(row.path);
@@ -362,6 +370,19 @@ async function fileNameSearch(rootPath: string, query: string): Promise<ChunkHit
   });
   const nameCounts = new Map<string, number>();
   for (const file of files) nameCounts.set(file.name, (nameCounts.get(file.name) ?? 0) + 1);
+  if (generation !== undefined) fileNameIndexes.set(rootPath, { generation, files, nameCounts });
+  return { files, nameCounts };
+}
+
+async function fileNameSearch(
+  rootPath: string,
+  generation: number | undefined,
+  query: string,
+): Promise<ChunkHit[]> {
+  const terms = queryTerms(query).map((term) => term.toLowerCase());
+  if (terms.length === 0) return [];
+
+  const { files, nameCounts } = await loadFileNameIndex(rootPath, generation);
 
   const named = (words: string[]) =>
     words.filter((word) => terms.some((term) => namesWord(term, word))).length;
@@ -385,7 +406,7 @@ async function fileNameSearch(rootPath: string, query: string): Promise<ChunkHit
   if (top.length === 0) return [];
 
   // Each file is represented by its first chunk.
-  const rows = await repo.queryRaw(
+  const rows = await createWorkspaceRepository(rootPath).queryRaw(
     `SELECT chunks.id, chunks.content, chunks.heading, chunks.metadata, documents.path
      FROM chunks
      INNER JOIN documents ON documents.id = chunks.document_id
@@ -604,6 +625,8 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
     );
   }
 
+  // Indexing can commit while the graph builds. Read the filename cache generation afterward.
+  if (!input.skipGraphExpand) await input.ensureGraph(input.workspaceId);
   const registry = createRegistryRepository();
   const workspace = await registry.getWorkspace(input.workspaceId);
   if (!workspace) {
@@ -621,15 +644,16 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
   console.error(
     `[retrieval] query: "${input.query}" | fts_limit=${retrieval.textLimit} vector_limit=${retrieval.vectorLimit}`,
   );
-  // The graph must be current before the exact-symbol lookup. The callback is injected
-  // by the caller (MCP/web) to avoid a core→indexer package cycle.
-  if (!input.skipGraphExpand) await input.ensureGraph(input.workspaceId);
   const [ftsResults, vectorResults, exactResults, fileNameResults, relationResults] =
     await Promise.all([
       repo.fullTextSearch(input.query, retrieval.textLimit),
       vectorSearch(workspace.rootPath, input.query, retrieval.vectorLimit),
       exactSymbolSearch(workspace.rootPath, input.query),
-      fileNameSearch(workspace.rootPath, input.query),
+      fileNameSearch(
+        workspace.rootPath,
+        workspace.indexingStatus === "running" ? undefined : workspace.indexGeneration,
+        input.query,
+      ),
       relationSearch(workspace.rootPath, input.query),
     ]);
   console.error(
