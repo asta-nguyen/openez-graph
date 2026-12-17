@@ -15,7 +15,7 @@ export function getAntigravityMcpConfigPath(homeDir = os.homedir()): string {
 
 export async function setupAntigravity(rootPath: string): Promise<void> {
   const resolvedPath = resolveProjectDir(rootPath);
-  const { command, args, repoRoot } = resolveCliInvocation();
+  const { command, args } = resolveCliInvocation();
   const label = MCP_SERVER_LABEL;
 
   const configPath = getAntigravityMcpConfigPath();
@@ -26,7 +26,8 @@ export async function setupAntigravity(rootPath: string): Promise<void> {
 
   console.log(`Antigravity MCP server configured: '${label}'`);
   console.log("  Mode:    shared multi-workspace MCP (global)");
-  console.log(`  Repo:    ${repoRoot}`);
+  console.log(`  Project: ${resolvedPath}`);
+  console.log(`  Server:  ${[command, ...args].join(" ")}`);
   console.log(`  Config:  ${configPath}`);
   console.log(`  Rules:   ${instructionsPath}`);
   console.log("");

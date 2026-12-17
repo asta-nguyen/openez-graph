@@ -82,7 +82,7 @@ export function getLegacyClaudeSettingsPath(homeDir = os.homedir()): string {
 
 export async function setupClaude(rootPath: string): Promise<void> {
   const resolvedPath = resolveProjectDir(rootPath);
-  const { command, args, repoRoot } = resolveCliInvocation();
+  const { command, args } = resolveCliInvocation();
   const label = MCP_SERVER_LABEL;
 
   // Same shape `claude mcp add --scope user` writes. Claude Code has no per-server startup
@@ -107,7 +107,8 @@ export async function setupClaude(rootPath: string): Promise<void> {
 
   console.log(`Claude Code MCP server configured: '${label}'`);
   console.log("  Mode:    shared multi-workspace MCP (user scope)");
-  console.log(`  Repo:    ${repoRoot}`);
+  console.log(`  Project: ${resolvedPath}`);
+  console.log(`  Server:  ${[command, ...args].join(" ")}`);
   console.log(`  Config:  ${configPath}`);
   if (removedLegacy) {
     console.log(`  Cleanup: removed the unused '${label}' entry from ${legacyPath}`);

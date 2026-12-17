@@ -50,7 +50,7 @@ export function addOpenCodeServer(
 
 export async function setupOpenCode(rootPath: string): Promise<void> {
   const resolvedPath = resolveProjectDir(rootPath);
-  const { command, args, repoRoot } = resolveCliInvocation();
+  const { command, args } = resolveCliInvocation();
   const label = MCP_SERVER_LABEL;
 
   const configPath = getOpenCodeConfigPath();
@@ -62,7 +62,8 @@ export async function setupOpenCode(rootPath: string): Promise<void> {
 
   console.log(`OpenCode MCP server configured: '${label}'`);
   console.log("  Mode:    shared multi-workspace MCP");
-  console.log(`  Repo:    ${repoRoot}`);
+  console.log(`  Project: ${resolvedPath}`);
+  console.log(`  Server:  ${[command, ...args].join(" ")}`);
   console.log(`  Config:  ${configPath} (${layout === "v2" ? "mcp.servers" : "mcp"})`);
   console.log(`  Rules:   ${instructionsPath}`);
   console.log("");

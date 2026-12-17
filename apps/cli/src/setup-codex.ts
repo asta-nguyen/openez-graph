@@ -137,7 +137,7 @@ export function upsertCodexMcpServerText(
 
 export async function setupCodex(rootPath: string): Promise<void> {
   const resolvedPath = resolveProjectDir(rootPath);
-  const { command, args, repoRoot } = resolveCliInvocation();
+  const { command, args } = resolveCliInvocation();
   const label = MCP_SERVER_LABEL;
 
   const codexHome = getCodexHome();
@@ -172,7 +172,8 @@ export async function setupCodex(rootPath: string): Promise<void> {
 
   console.log(`Codex MCP server configured: '${label}'`);
   console.log("  Mode:    shared multi-workspace MCP");
-  console.log(`  Repo:    ${repoRoot}`);
+  console.log(`  Project: ${resolvedPath}`);
+  console.log(`  Server:  ${[command, ...args].join(" ")}`);
   console.log(`  Config:  ${configPath}`);
   console.log(`  Rules:   ${instructionsPath}`);
   console.log(`  Hook:    ${hooksPath} (code_query reminder at session start)`);
