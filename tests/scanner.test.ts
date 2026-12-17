@@ -228,6 +228,7 @@ describe("scanWorkspaceFiles", () => {
         "gcp-key.json",
         "deploy/apiKey.yaml",
         "keys/api_key.toml",
+        "deploy/clientapikey.json",
         "notes/password.txt",
         "kubeconfig.yaml",
         "clusters/prod-kubeconfig.yml",

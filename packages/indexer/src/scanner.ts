@@ -193,7 +193,7 @@ function isSshPrivateKey(name: string): boolean {
 /**
  * Config files whose name says they hold a password, token, credential, secret or key, such as
  * db-password.yaml, apiToken.json or gcp-key.json. "token" and "key" must be the last word of
- * the name (or "apikey" anywhere), so tokenizer.json, tokens.json, semantic_token_rules.json,
+ * the name (or "apikey", "api_key", "api-key" anywhere), so tokenizer.json, tokens.json, semantic_token_rules.json,
  * keymap.json, keys.json and key-bindings.json stay searchable.
  */
 function isSecretNamedConfig(name: string): boolean {
@@ -204,7 +204,7 @@ function isSecretNamedConfig(name: string): boolean {
   if (/password|passwd|credential|secret|private[_-]?key/.test(lower)) return true;
   const words = stem.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
   if (/(?:^|[^a-z0-9])token$/.test(words)) return true;
-  if (/(?:^|[^a-z0-9])api[_ -]?key/.test(words)) return true;
+  if (/api[_ -]?key/.test(words)) return true;
   return /(?:^|[^a-z0-9])key$/.test(words);
 }
 
