@@ -7,11 +7,14 @@ import { hashContent } from "./hash";
 import { extractPythonBindings, pythonImpliedImportPaths } from "./python-resolver";
 import type { IndexedChunk } from "./types";
 
+const searchTermPattern = /[A-Z]?[a-z0-9]+|[A-Z]+(?=[A-Z][a-z]|\b)/g;
+
 export function codeSearchText(text: string): string {
-  const terms = text.match(/[A-Z]?[a-z0-9]+|[A-Z]+(?=[A-Z][a-z]|\b)/g) ?? [];
   const unique = new Set<string>();
-  for (let i = 0; i < terms.length && unique.size < 256; i++) {
-    const term = terms[i].toLowerCase();
+  searchTermPattern.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while (unique.size < 256 && (match = searchTermPattern.exec(text)) !== null) {
+    const term = match[0].toLowerCase();
     if (term.length > 1) unique.add(term);
   }
   return Array.from(unique).join(" ");
