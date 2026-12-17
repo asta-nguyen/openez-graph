@@ -111,51 +111,90 @@ const GO_BUILTIN_TYPES = new Set([
  *  boundary (first top-level keyword) already excludes import-like text in
  *  strings, which can only appear inside declarations. */
 function blankGo(source: string, blankStrings: boolean): string {
-  const out = source.split("");
+  const n = source.length;
+  const parts: string[] = [];
+  let anchor = 0;
+
+  /** Blank `[from, to)` with spaces, preserving newlines unless told not to
+   *  (escaped newlines in interpreted string literals). */
+  const blank = (from: number, to: number, keepNewlines: boolean): void => {
+    if (to <= from) return;
+    if (from > anchor) parts.push(source.slice(anchor, from));
+    if (!keepNewlines) {
+      parts.push(" ".repeat(to - from));
+    } else {
+      let run = from;
+      for (let k = from; k < to; k++) {
+        if (source.charCodeAt(k) === 10) {
+          if (k > run) parts.push(" ".repeat(k - run));
+          parts.push("\n");
+          run = k + 1;
+        }
+      }
+      if (to > run) parts.push(" ".repeat(to - run));
+    }
+    anchor = to;
+  };
+
   let i = 0;
-  while (i < out.length) {
-    const ch = out[i];
-    if (ch === "/" && out[i + 1] === "/") {
-      while (i < out.length && out[i] !== "\n") out[i++] = " ";
-      continue;
-    }
-    if (ch === "/" && out[i + 1] === "*") {
-      out[i] = " ";
-      out[i + 1] = " ";
-      i += 2;
-      while (i < out.length && !(out[i] === "*" && out[i + 1] === "/")) {
-        if (out[i] !== "\n") out[i] = " ";
-        i++;
+  while (i < n) {
+    const c = source.charCodeAt(i);
+    if (c === 47 && i + 1 < n) {
+      const next = source.charCodeAt(i + 1);
+      if (next === 47) {
+        let end = i + 1;
+        while (end < n && source.charCodeAt(end) !== 10) end++;
+        blank(i, end, true);
+        i = end;
+        continue;
       }
-      if (i < out.length) {
-        out[i] = " ";
-        out[i + 1] = " ";
-        i += 2;
+      if (next === 42) {
+        let end = i + 2;
+        while (
+          end < n &&
+          !(source.charCodeAt(end) === 42 && end + 1 < n && source.charCodeAt(end + 1) === 47)
+        ) {
+          end++;
+        }
+        if (end < n) end += 2;
+        blank(i, end, true);
+        i = end;
+        continue;
       }
-      continue;
     }
-    if (blankStrings && (ch === '"' || ch === "'" || ch === "`")) {
-      const quote = ch;
-      out[i++] = " ";
-      while (i < out.length) {
-        if (quote !== "`" && out[i] === "\\") {
-          out[i] = " ";
-          if (i + 1 < out.length) out[i + 1] = " ";
-          i += 2;
+    if (blankStrings && (c === 34 || c === 39 || c === 96)) {
+      const quote = c;
+      let end = i + 1;
+      if (quote === 96) {
+        while (end < n && source.charCodeAt(end) !== 96) end++;
+        if (end < n) end++;
+        blank(i, end, true);
+        i = end;
+        continue;
+      }
+      let segStart = i;
+      while (end < n) {
+        const cc = source.charCodeAt(end);
+        if (cc === 92) {
+          blank(segStart, end, true);
+          const escEnd = Math.min(end + 2, n);
+          blank(end, escEnd, false);
+          end = escEnd;
+          segStart = end;
           continue;
         }
-        if (out[i] === quote) {
-          out[i++] = " ";
-          break;
-        }
-        if (out[i] !== "\n") out[i] = " ";
-        i++;
+        end++;
+        if (cc === quote) break;
       }
+      blank(segStart, end, true);
+      i = end;
       continue;
     }
     i++;
   }
-  return out.join("");
+  if (parts.length === 0) return source;
+  if (anchor < n) parts.push(source.slice(anchor));
+  return parts.join("");
 }
 
 /** Comments and string/rune literal contents blanked. */
@@ -1045,6 +1084,12 @@ export function createGoResolver(options: {
     return packageTypes(type.dir).interfaces.has(type.name);
   }
 
+  const WS_RE = /\s/;
+  const isGoWordCode = (c: number): boolean =>
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || c === 95 || (c >= 97 && c <= 122);
+  const isGoIdentStart = (c: number): boolean =>
+    (c >= 65 && c <= 90) || c === 95 || (c >= 97 && c <= 122);
+
   let externalMethods: Set<string> | null = null;
   function externalMethodNames(): Set<string> {
     if (externalMethods) return externalMethods;
@@ -1057,29 +1102,52 @@ export function createGoResolver(options: {
         const caller = callerKey(sig);
         const names = new Set(sig.bindings.map((b) => b.name));
         const body = text.slice(sig.bodyStart, sig.bodyEnd);
-        for (const name of names) {
-          if (!body.includes(`${name}.`)) continue;
-          if (typeOfBinding(file, caller, name, 0)?.kind !== "external") continue;
-          collectCalls(body, new RegExp(`\\b${name}\\.([A-Za-z_]\\w*)\\s*\\(`, "g"));
-        }
-        for (const field of externalFields) {
-          if (!body.includes(`.${field}.`)) continue;
-          collectCalls(body, new RegExp(`\\.${field}\\.([A-Za-z_]\\w*)\\s*\\(`, "g"));
+        if (names.size === 0 && externalFields.size === 0) continue;
+        const externalBindings = new Map<string, boolean>();
+        const isExternalBinding = (name: string): boolean => {
+          let external = externalBindings.get(name);
+          if (external === undefined) {
+            external = typeOfBinding(file, caller, name, 0)?.kind === "external";
+            externalBindings.set(name, external);
+          }
+          return external;
+        };
+        let i = 0;
+        while (i < body.length) {
+          const c = body.charCodeAt(i);
+          if (!isGoWordCode(c)) {
+            i++;
+            continue;
+          }
+          const start = i;
+          i++;
+          while (i < body.length && isGoWordCode(body.charCodeAt(i))) i++;
+          if (body.charCodeAt(i) !== 46) continue;
+          const token = body.slice(start, i);
+          const isField =
+            start > 0 && body.charCodeAt(start - 1) === 46 && externalFields.has(token);
+          const isBinding = names.has(token);
+          if (!isField && !isBinding) continue;
+          const memberStart = i + 1;
+          if (!isGoIdentStart(body.charCodeAt(memberStart))) continue;
+          let memberEnd = memberStart + 1;
+          while (memberEnd < body.length && isGoWordCode(body.charCodeAt(memberEnd))) memberEnd++;
+          let p = memberEnd;
+          while (p < body.length && WS_RE.test(body[p]!)) p++;
+          if (body.charCodeAt(p) !== 40) continue;
+          if (isField || isExternalBinding(token)) {
+            externalMethods.add(body.slice(memberStart, memberEnd));
+          }
         }
       }
     }
     return externalMethods;
   }
 
-  function collectCalls(body: string, callRe: RegExp): void {
-    let m: RegExpExecArray | null;
-    while ((m = callRe.exec(body)) !== null) externalMethods!.add(m[1]);
-  }
-
-  const externalFieldCache = new Map<string, string[]>();
+  const externalFieldCache = new Map<string, Set<string>>();
   /** Struct fields in a package whose declared type comes from outside the
    *  workspace, by name. */
-  function externalFieldNames(dir: string): string[] {
+  function externalFieldNames(dir: string): Set<string> {
     let names = externalFieldCache.get(dir);
     if (!names) {
       const found = new Set<string>();
@@ -1088,7 +1156,7 @@ export function createGoResolver(options: {
           if (resolveTypeText(field.file, field.type)?.kind === "external") found.add(name);
         }
       }
-      names = [...found];
+      names = found;
       externalFieldCache.set(dir, names);
     }
     return names;
