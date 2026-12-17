@@ -1,9 +1,11 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import fsSync from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { Worker } from "node:worker_threads";
 
-import { getDefaultSettings } from "@openez-graph/config";
+import { getDefaultSettings, isStandaloneExecutable } from "@openez-graph/config";
 import { fastTokenCounter, type TokenCounter } from "@openez-graph/core";
 import {
   createRegistryRepository,
@@ -100,7 +102,7 @@ export function isSyntacticSelfCall(
   return SELF_RECEIVERS.has(receiver) && member === callerMember && caller.includes(".");
 }
 
-const PARSER_VERSION_OXC = "oxc-v7";
+const PARSER_VERSION_OXC = "oxc-v8";
 const PARSER_VERSION_NATIVE = "native-v12";
 const PARSER_VERSION_FALLBACK = "fallback-v13";
 /** Dart `export 'src/client.dart' show Client;` → the exported library. */
@@ -204,11 +206,11 @@ export function resetNativeParserCache(): void {
 }
 
 /**
- * Map a parser name (returned by `parseDocument`/`parseInline`) to the
+ * Map a parser name (returned by `parseDocument`/`parseTaskBatch`) to the
  * version tag stored in `parsed_documents.parser_version`. Native
  * tree-sitter results use `native-v9`, the fallback parser uses
  * `fallback-v9`, and every other parser (oxc, markdown, config, regex)
- * is grouped under `oxc-v6` since they share the same chunking/call-
+ * is grouped under `oxc-v8` since they share the same chunking/call-
  * extraction contract. Non-native tree-sitter/regex fallbacks for
  * Python/Go/Rust/Ruby/C++/C#/Java use `fallback-v9` so cache validation matches
  * the expected version when the native extension is unavailable.
@@ -518,23 +520,185 @@ function parseCachedImports(raw: string | null): {
   }
 }
 
-interface ParseTask {
+/** The part of a parse task a worker needs; `counter` is not cloneable. */
+export interface ParseWorkerTask {
   id: string;
   content: string;
   relativePath: string;
   absolutePath: string;
-  sizeBytes: number;
-  mtimeMs: number;
   targetTokens: number;
   overlapTokens: number;
+}
+
+export interface ParseTask extends ParseWorkerTask {
+  sizeBytes: number;
+  mtimeMs: number;
   counter: TokenCounter;
 }
 
 type ParseResult = Awaited<ReturnType<typeof chunkDocument>>;
 
-async function parseInline(
+/**
+ * Parse one non-native file and bound its chunks exactly as the inline path
+ * does. Shared by the main thread and the parse worker so both produce
+ * identical results.
+ */
+export async function chunkAndBound(
+  task: ParseWorkerTask,
+  counter: TokenCounter = fastTokenCounter,
+): Promise<ParseResult> {
+  const indexed = await chunkDocument({
+    relativePath: task.relativePath,
+    absolutePath: task.absolutePath,
+    content: task.content,
+    targetTokens: task.targetTokens,
+    overlapTokens: task.overlapTokens,
+    counter,
+  });
+  if (indexed.kind === "code") {
+    indexed.chunks = boundChunks(indexed.chunks, task.targetTokens, task.overlapTokens, counter);
+  }
+  return indexed;
+}
+
+/** Below this many non-native tasks a worker pool costs more than it saves. */
+export const PARSE_WORKER_MIN_TASKS = 64;
+
+export interface ParseTasksOptions {
+  /** Override `PARSE_WORKER_MIN_TASKS` (tests force the worker path with 1). */
+  workerThreshold?: number;
+  /** Override the worker entry path (tests inject a recording or failing worker). */
+  workerEntry?: string;
+}
+
+interface ParseWorkerReply {
+  id: string;
+  ok: boolean;
+  result?: ParseResult;
+}
+
+/** Marks a worker thread started by the parse pool (read by the standalone binary's entry). */
+export const PARSE_WORKER_DATA = { openezParseWorker: true } as const;
+
+/** Worker entry emitted next to the CLI bundle, the source file next to this module, or the binary itself. */
+function resolveParseWorkerEntry(): string | null {
+  // A compiled binary re-enters its own entry, which registers the embedded addons
+  // and then runs the parse worker when it sees PARSE_WORKER_DATA.
+  if (isStandaloneExecutable()) return Bun.main;
+  for (const name of ["parse-worker.cjs", "parse-worker.js", "parse-worker.ts"]) {
+    const candidate = path.join(__dirname, name);
+    if (fsSync.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+/** `OPENEZ_PARSE_WORKERS`: 0 or 1 disables workers; otherwise that many, capped at the task count. */
+function resolveParseWorkerCount(taskCount: number, threshold: number): number {
+  if (taskCount < threshold) return 0;
+  const raw = process.env.OPENEZ_PARSE_WORKERS;
+  if (raw !== undefined && raw !== "") {
+    const requested = Number(raw);
+    if (!Number.isFinite(requested) || requested <= 1) return 0;
+    return Math.min(Math.floor(requested), taskCount);
+  }
+  return Math.max(1, Math.min(os.availableParallelism() - 1, 8));
+}
+
+/**
+ * Run `tasks` through a pool of `workerCount` workers pulling from a shared
+ * queue (largest files first). A task whose parse fails in a worker, and the
+ * tasks left by a worker that cannot load or crashes, get no result here: the
+ * caller parses them inline, so an inline error surfaces exactly as before and
+ * no result is lost or duplicated.
+ */
+function runParseWorkerPool(
+  tasks: ParseTask[],
+  workerCount: number,
+  workerEntry: string,
+  onResult: (id: string, result: ParseResult) => void,
+): Promise<void> {
+  const queue = [...tasks].sort((a, b) => b.sizeBytes - a.sizeBytes);
+
+  const stopWorker = (worker: Worker) => {
+    try {
+      void worker.terminate()?.catch?.(() => {});
+    } catch {
+      // already gone
+    }
+  };
+
+  const loops = Array.from(
+    { length: workerCount },
+    () =>
+      new Promise<void>((resolve) => {
+        let worker: Worker;
+        try {
+          worker = new Worker(workerEntry, { workerData: PARSE_WORKER_DATA });
+        } catch {
+          resolve();
+          return;
+        }
+        let current: ParseTask | null = null;
+        let finished = false;
+
+        const finish = () => {
+          if (finished) return;
+          finished = true;
+          stopWorker(worker);
+          resolve();
+        };
+
+        const fail = () => {
+          if (current) queue.unshift(current);
+          current = null;
+          finish();
+        };
+
+        const pump = () => {
+          if (finished) return;
+          const next = queue.shift();
+          if (!next) {
+            finish();
+            return;
+          }
+          current = next;
+          try {
+            const message: ParseWorkerTask = {
+              id: next.id,
+              content: next.content,
+              relativePath: next.relativePath,
+              absolutePath: next.absolutePath,
+              targetTokens: next.targetTokens,
+              overlapTokens: next.overlapTokens,
+            };
+            worker.postMessage(message);
+          } catch {
+            queue.unshift(next);
+            current = null;
+            finish();
+          }
+        };
+
+        worker.on("error", fail);
+        worker.on("exit", fail);
+        worker.on("message", (reply: ParseWorkerReply) => {
+          current = null;
+          if (finished) return;
+          // A failed parse is left out and retried inline by the caller.
+          if (reply.ok) onResult(reply.id, reply.result!);
+          pump();
+        });
+        pump();
+      }),
+  );
+
+  return Promise.all(loops).then(() => {});
+}
+
+export async function parseTaskBatch(
   tasks: ParseTask[],
   onProgress?: (done: number, total: number) => void,
+  options: ParseTasksOptions = {},
 ): Promise<Map<string, ParseResult>> {
   const results = new Map<string, ParseResult>();
 
@@ -651,29 +815,43 @@ async function parseInline(
     }
   }
 
-  // Parse remaining files (TS/JS, markdown, config) sequentially
-  for (const task of otherTasks) {
-    const indexed = await chunkDocument({
-      relativePath: task.relativePath,
-      absolutePath: task.absolutePath,
-      content: task.content,
-      targetTokens: task.targetTokens,
-      overlapTokens: task.overlapTokens,
-      counter: task.counter,
+  // Parse remaining files (TS/JS, markdown, config) in a worker pool when the
+  // batch is large enough. A custom token counter cannot cross the worker
+  // boundary, so such tasks always stay inline.
+  const workerEntry =
+    options.workerEntry === undefined ? resolveParseWorkerEntry() : options.workerEntry;
+  const workerCount = workerEntry
+    ? resolveParseWorkerCount(otherTasks.length, options.workerThreshold ?? PARSE_WORKER_MIN_TASKS)
+    : 0;
+  const useWorkers =
+    workerCount > 0 && otherTasks.every((task) => task.counter === fastTokenCounter);
+
+  if (useWorkers) {
+    process.stderr.write(
+      `[t]   parse-workers: ${workerCount} workers (${otherTasks.length} files)\n`,
+    );
+    // Completion order is not deterministic, so results are inserted into the
+    // returned Map in the original task order once the pool is done.
+    const completed = new Map<string, ParseResult>();
+    await runParseWorkerPool(otherTasks, workerCount, workerEntry!, (id, result) => {
+      completed.set(id, result);
+      onProgress?.(results.size + completed.size, tasks.length);
     });
-    // Bound large symbol chunks (e.g. a 1000-line function) to the target
-    // token limit. The OxcParser creates one chunk per symbol, which can
-    // exceed the limit for very large functions.
-    if (indexed.kind === "code") {
-      indexed.chunks = boundChunks(
-        indexed.chunks,
-        task.targetTokens,
-        task.overlapTokens,
-        task.counter,
-      );
+    // Tasks a worker failed to parse, or left behind by crashing or not loading,
+    // run inline with the exact same parsing code.
+    for (const task of otherTasks) {
+      if (completed.has(task.id)) continue;
+      completed.set(task.id, await chunkAndBound(task, task.counter));
+      onProgress?.(results.size + completed.size, tasks.length);
     }
-    results.set(task.id, indexed);
-    onProgress?.(results.size, tasks.length);
+    for (const task of otherTasks) {
+      results.set(task.id, completed.get(task.id)!);
+    }
+  } else {
+    for (const task of otherTasks) {
+      results.set(task.id, await chunkAndBound(task, task.counter));
+      onProgress?.(results.size, tasks.length);
+    }
   }
 
   return results;
@@ -948,7 +1126,7 @@ export async function indexWorkspace(input: {
         `[t] phase2b hash-check: ${Date.now() - _T2}ms (${parseTasks.length} to parse)\n`,
       );
       const _T3 = Date.now();
-      const parseResults = await parseInline(parseTasks, (done, total) => {
+      const parseResults = await parseTaskBatch(parseTasks, (done, total) => {
         reportProgress(
           `Parsing ${done}/${total} files...`,
           Math.min(50, 10 + Math.round((done / Math.max(total, 1)) * 40)),

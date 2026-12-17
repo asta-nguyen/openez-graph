@@ -1,8 +1,8 @@
 import { getEmbeddedFile } from "@openez-graph/config";
-import { exactTokenCounter } from "@openez-graph/core";
+import { exactTokenCounter, type TokenCounter } from "@openez-graph/core";
 
 import { hashContent } from "../hash";
-import { createSymbolChunks, type ExtractedSymbol } from "../languages";
+import { codeSearchText, createSymbolChunks, type ExtractedSymbol } from "../languages";
 import type { IndexedChunk } from "../types";
 import type { CodeParser, ExportBinding, ImportBinding, ParseInput, ParsedDocument } from "./types";
 
@@ -10,6 +10,15 @@ const TS_LANGUAGES = new Set(["typescript", "tsx", "javascript", "jsx"]);
 // Type-only import/export specifiers (`import type`, `export type`) only exist
 // in TypeScript — the flag stays absent on JavaScript payloads.
 const TS_ONLY_LANGUAGES = new Set(["typescript", "tsx"]);
+
+/**
+ * A source line longer than this marks the file as generated/minified (base64
+ * WASM wrappers, bundled output). Such files skip the AST parse and get plain
+ * text chunks — they contain no useful symbols and parsing them dominates
+ * index time. Hand-written files stay well below it (excalidraw's longest
+ * hand-written line, an SVG path in ExcalidrawLogo.tsx, is ~16.6k chars).
+ */
+export const MAX_GENERATED_LINE_CHARS = 20_000;
 
 // Lazy-load oxc-parser
 let _oxc: any | null | undefined;
@@ -375,9 +384,9 @@ function walkNodes(
   if (typeof nodeType === "string") {
     visitor(node as unknown as OxcNode);
   }
-  for (const [key, child] of Object.entries(node)) {
+  for (const key in node) {
     if (key === "parent") continue;
-    walkNodes(child, visitor, visited, skippedScopes, false);
+    walkNodes(node[key], visitor, visited, skippedScopes, false);
   }
 }
 
@@ -481,9 +490,9 @@ function collectFunctionScopeNames(fnNode: OxcNode, visited: WeakSet<object>): S
         collectPatternBindings(decl.id as OxcNode | undefined, names);
       }
     }
-    for (const [key, child] of Object.entries(node)) {
+    for (const key in node) {
       if (key === "parent") continue;
-      collectVars(child);
+      collectVars(node[key]);
     }
   };
   collectVars(fnNode.body);
@@ -720,9 +729,9 @@ function extractCalls(
         };
         state.scopes.push(frame);
         state.fnScopeStack.push(state.scopes.length - 1);
-        for (const [key, child] of Object.entries(current)) {
+        for (const key in current) {
           if (key === "parent") continue;
-          visit(child);
+          visit(current[key]);
         }
         state.fnScopeStack.pop();
         state.scopes.pop();
@@ -733,9 +742,9 @@ function extractCalls(
         const frame: ScopeFrame = { names: new Set(), node: current };
         state.scopes.push(frame);
         collectBlockScopeNames((current.body ?? []) as OxcNode[], frame, state);
-        for (const [key, child] of Object.entries(current)) {
+        for (const key in current) {
           if (key === "parent") continue;
-          visit(child);
+          visit(current[key]);
         }
         state.scopes.pop();
         return;
@@ -776,9 +785,9 @@ function extractCalls(
           | OxcNode
           | undefined;
         if (decl?.type === "VariableDeclaration") collectDeclaratorNames(decl, frame, state);
-        for (const [key, child] of Object.entries(current)) {
+        for (const key in current) {
           if (key === "parent") continue;
-          visit(child);
+          visit(current[key]);
         }
         state.scopes.pop();
         return;
@@ -788,9 +797,9 @@ function extractCalls(
         const frame: ScopeFrame = { names: new Set(), node: current };
         state.scopes.push(frame);
         collectPatternBindings(current.param as OxcNode | undefined, frame.names);
-        for (const [key, child] of Object.entries(current)) {
+        for (const key in current) {
           if (key === "parent") continue;
-          visit(child);
+          visit(current[key]);
         }
         state.scopes.pop();
         return;
@@ -863,9 +872,9 @@ function extractCalls(
         }
       }
 
-      for (const [key, child] of Object.entries(current)) {
+      for (const key in current) {
         if (key === "parent") continue;
-        visit(child);
+        visit(current[key]);
       }
     };
 
@@ -1297,6 +1306,106 @@ function extractImports(body: OxcNode[]): string[] {
 }
 
 /**
+ * Plain text chunks for a generated file, bounded by character windows of
+ * `targetTokens * 4` (the same limit `boundChunks` applies to parsed chunks).
+ * Line numbers track the original source so snippets stay addressable.
+ */
+function makeGeneratedChunks(
+  content: string,
+  targetTokens: number,
+  counter: TokenCounter,
+): IndexedChunk[] {
+  const maxChars = Math.max(1, targetTokens * 4);
+  const chunks: IndexedChunk[] = [];
+  let startLine = 1;
+  for (let start = 0; start < content.length; start += maxChars) {
+    const text = content.slice(start, start + maxChars);
+    const endLine = startLine + text.split("\n").length - 1;
+    if (text.trim()) {
+      chunks.push({
+        content: text,
+        tokenCount: counter.count(text),
+        contentHash: hashContent(text),
+        metadata: {
+          kind: "code",
+          searchText: codeSearchText(text),
+          fallback: true,
+          startLine,
+          endLine,
+        },
+      });
+    }
+    startLine = endLine;
+  }
+  return chunks;
+}
+
+/**
+ * Chunks top-level code that no symbol covers — `describe`/`it` blocks,
+ * exported constants, top-level statements — in 80-line windows, like
+ * `makeFallbackChunks`. Top-level `import` declarations are already captured
+ * as import edges/bindings, so they are marked covered and never chunked
+ * (re-exports stay). Blank lines at either edge of a window are dropped and
+ * the chunk's line range shrinks to the first/last kept line; interior
+ * whitespace is preserved. Symbol chunks stay first and unchanged; gap chunks
+ * follow in source order.
+ */
+function makeGapChunks(
+  symbols: ExtractedSymbol[],
+  body: OxcNode[],
+  source: string,
+  lines: string[],
+  language: string,
+  counter: TokenCounter,
+): IndexedChunk[] {
+  const covered = new Uint8Array(lines.length + 1);
+  const cover = (startLine: number, endLine: number): void => {
+    const start = Math.max(1, startLine);
+    const end = Math.min(lines.length, endLine);
+    if (start <= end) covered.fill(1, start, end + 1);
+  };
+  for (const symbol of symbols) cover(symbol.startLine, symbol.endLine);
+  for (const node of body) {
+    if (node.type !== "ImportDeclaration") continue;
+    cover(
+      source.slice(0, node.start).split("\n").length,
+      source.slice(0, node.end).split("\n").length,
+    );
+  }
+  const chunks: IndexedChunk[] = [];
+  for (let line = 1; line <= lines.length; ) {
+    if (covered[line]) {
+      line++;
+      continue;
+    }
+    let end = line;
+    while (end <= lines.length && !covered[end]) end++;
+    for (let windowStart = line; windowStart < end; windowStart += 80) {
+      let first = windowStart;
+      let last = Math.min(windowStart + 80 - 1, end - 1);
+      while (first <= last && !(lines[first - 1] ?? "").trim()) first++;
+      while (last >= first && !(lines[last - 1] ?? "").trim()) last--;
+      if (first > last) continue;
+      const content = lines.slice(first - 1, last).join("\n");
+      chunks.push({
+        content,
+        tokenCount: counter.count(content),
+        contentHash: hashContent(content),
+        metadata: {
+          kind: "code",
+          searchText: codeSearchText(content),
+          language,
+          startLine: first,
+          endLine: last,
+        },
+      });
+    }
+    line = end;
+  }
+  return chunks;
+}
+
+/**
  * Fast TS/JS parser using oxc-parser (Rust-based, 13x faster than babel).
  * Replaces ts-morph for cold-start performance.
  */
@@ -1332,6 +1441,24 @@ export class OxcParser implements CodeParser {
         definedSymbols: [],
         calledIdentifiers: [],
         callExpressions: [],
+      };
+    }
+
+    const lines = input.content.split("\n");
+    // Generated/minified content has no useful AST symbols; skip the parse.
+    if (lines.some((line) => line.length > MAX_GENERATED_LINE_CHARS)) {
+      return {
+        parser: "fallback",
+        language,
+        kind: "code",
+        chunks: makeGeneratedChunks(input.content, input.targetTokens, counter),
+        importPaths: [],
+        wikilinks: [],
+        definedSymbols: [],
+        calledIdentifiers: [],
+        callExpressions: [],
+        importBindings: [],
+        exportBindings: [],
       };
     }
 
@@ -1377,9 +1504,11 @@ export class OxcParser implements CodeParser {
     for (const specifier of scopedRequirePaths) {
       if (!importPaths.includes(specifier)) importPaths.push(specifier);
     }
-    const lines = input.content.split("\n");
 
     const chunks = createSymbolChunks(allSymbols, lines, language ?? "typescript", counter);
+    chunks.push(
+      ...makeGapChunks(allSymbols, body, input.content, lines, language ?? "typescript", counter),
+    );
 
     return {
       parser: this.name,

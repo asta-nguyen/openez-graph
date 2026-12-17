@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- TS/JS/Markdown/config files are parsed in a pool of worker threads (largest files first) when an index run has at least 64 of them, in the CLI bundle and the standalone binary alike. `OPENEZ_PARSE_WORKERS=<n>` sets the pool size; `0` or `1` parses on the main thread.
+- The oxc AST walkers no longer allocate an `Object.entries` array per node (about 4.8x faster per walk).
+- TS/JS files with a line longer than 20,000 characters (generated or minified code such as base64 WASM wrappers) skip the AST parse and get plain text chunks.
+
+### Fixed
+
+- TS/JS code outside functions and classes (`describe`/`it` blocks, exported constants, top-level statements) is now chunked and searchable; import lines are left out. Run `openez reindex <path>` so `oxc-v8` rows rebuild.
+
 ### Removed
 
 - `openez setup windsurf`. Windsurf runs only inside its IDE, and OpenEZ setup now covers terminal agents only. An existing `~/.codeium/windsurf/mcp_config.json` entry is left as it is; delete the `openez` server there by hand if you no longer want it.

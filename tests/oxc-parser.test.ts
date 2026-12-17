@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
-import { OxcParser } from "../packages/indexer/src/parsers/oxc-parser";
+import { numberChunk } from "../packages/core/src/source-lines";
+import { MAX_GENERATED_LINE_CHARS, OxcParser } from "../packages/indexer/src/parsers/oxc-parser";
 
 describe("OxcParser", () => {
   it("extracts TS declarations, calls, and import bindings", () => {
@@ -813,5 +814,161 @@ describe("OxcParser", () => {
       calleeName: "helper",
       start: expect.any(Number),
     });
+  });
+});
+
+describe("OxcParser generated-file detection", () => {
+  const parseTs = (content: string, targetTokens = 500) =>
+    new OxcParser().parse(
+      {
+        relativePath: "generated.ts",
+        absolutePath: "/tmp/generated.ts",
+        content,
+        targetTokens,
+        overlapTokens: 50,
+      },
+      "typescript",
+      "code",
+    );
+
+  it("parses a hand-written file whose longest line is at the threshold", () => {
+    const line = `const blob = "${"a".repeat(MAX_GENERATED_LINE_CHARS - 16)}";`;
+    expect(line.length).toBe(MAX_GENERATED_LINE_CHARS);
+    const result = parseTs([line, "export function real() {}"].join("\n"));
+
+    expect(result.parser).toBe("oxc");
+    expect(result.definedSymbols.map((symbol) => symbol.name)).toContain("real");
+  });
+
+  it("falls back to bounded text chunks when any line exceeds the threshold", () => {
+    const content = [
+      `const blob = "${"a".repeat(MAX_GENERATED_LINE_CHARS)}";`,
+      "export function real() {}",
+    ].join("\n");
+    const result = parseTs(content, 100);
+
+    expect(result.parser).toBe("fallback");
+    expect(result.definedSymbols).toEqual([]);
+    expect(result.callExpressions).toEqual([]);
+    expect(result.importBindings).toEqual([]);
+    expect(result.chunks.length).toBeGreaterThan(1);
+    expect(result.chunks.every((chunk) => chunk.content.length <= 400)).toBe(true);
+    expect(result.chunks.every((chunk) => chunk.metadata.kind === "code")).toBe(true);
+    expect(result.chunks.every((chunk) => chunk.metadata.fallback === true)).toBe(true);
+    expect(result.chunks.every((chunk) => chunk.symbolName === undefined)).toBe(true);
+    expect(result.chunks[0]?.metadata).toMatchObject({ startLine: 1, endLine: 1 });
+  });
+});
+
+describe("OxcParser top-level gap chunks", () => {
+  const parseTs = (content: string, relativePath = "gap.ts") =>
+    new OxcParser().parse(
+      {
+        relativePath,
+        absolutePath: `/tmp/${relativePath}`,
+        content,
+        targetTokens: 500,
+        overlapTokens: 50,
+      },
+      "typescript",
+      "code",
+    );
+
+  it("chunks a test file that only has describe/it blocks", () => {
+    const content = [
+      'describe("elbow arrow routing", () => {',
+      '  it("routes around obstacles", () => {',
+      "    expect(1).toBe(1);",
+      "  });",
+      "});",
+    ].join("\n");
+    const result = parseTs(content, "tests/elbowArrow.test.tsx");
+
+    expect(result.definedSymbols).toEqual([]);
+    expect(result.chunks).toHaveLength(1);
+    expect(result.chunks[0]?.content).toContain("elbow arrow routing");
+    expect(result.chunks[0]?.symbolName).toBeUndefined();
+    expect(result.chunks[0]?.metadata).toMatchObject({ kind: "code", startLine: 1, endLine: 5 });
+  });
+
+  it("chunks a file that only exports a string constant", () => {
+    const content = 'export const SERVER_INSTRUCTIONS = "call code_query before grep";';
+    const result = parseTs(content, "server-instructions.ts");
+
+    expect(result.definedSymbols).toEqual([]);
+    expect(result.chunks).toHaveLength(1);
+    expect(result.chunks[0]?.content).toContain("call code_query before grep");
+    expect(result.chunks[0]?.symbolName).toBeUndefined();
+  });
+
+  it("keeps symbol chunks and adds gap chunks for top-level statements", () => {
+    const content = [
+      'import { helper } from "./helper";',
+      'const MESSAGE = "outside symbols";',
+      "function first() { helper(); }",
+      "topLevelSideEffect();",
+      "function second() {}",
+    ].join("\n");
+    const result = parseTs(content);
+    const symbolChunks = result.chunks.filter((chunk) => chunk.symbolName);
+    const gapChunks = result.chunks.filter((chunk) => !chunk.symbolName);
+
+    expect(symbolChunks.map((chunk) => chunk.symbolName)).toEqual(["first", "second"]);
+    expect(symbolChunks.map((chunk) => chunk.content)).toEqual([
+      "function first() { helper(); }",
+      "function second() {}",
+    ]);
+    const gapText = gapChunks.map((chunk) => chunk.content).join("\n");
+    expect(gapText).toContain("outside symbols");
+    expect(gapText).toContain("topLevelSideEffect();");
+    expect(gapText).not.toContain("import { helper }");
+    expect(gapChunks.map((chunk) => [chunk.metadata.startLine, chunk.metadata.endLine])).toEqual([
+      [2, 2],
+      [4, 4],
+    ]);
+    expect(gapChunks.every((chunk) => chunk.metadata.kind === "code")).toBe(true);
+    expect(gapChunks.every((chunk) => chunk.metadata.symbolName === undefined)).toBe(true);
+  });
+
+  it("drops blank edge lines and starts the chunk at the first kept line", () => {
+    const content = [
+      "function first() {}",
+      "",
+      'const afterBlank = "kept";',
+      "",
+      "function second() {}",
+    ].join("\n");
+    const result = parseTs(content);
+    const gapChunks = result.chunks.filter((chunk) => !chunk.symbolName);
+
+    expect(gapChunks).toHaveLength(1);
+    expect(gapChunks[0]?.content).toBe('const afterBlank = "kept";');
+    expect(gapChunks[0]?.metadata).toMatchObject({ startLine: 3, endLine: 3 });
+  });
+
+  it("keeps every chunk's line numbers renderable", () => {
+    const content = [
+      'import { readFile } from "node:fs";',
+      'import path from "node:path";',
+      "",
+      'const LABEL = "mixed";',
+      "",
+      "function first() {",
+      "  return readFile;",
+      "}",
+      "",
+      "topLevelStatement();",
+      "",
+      "class Second {}",
+      "",
+      "export { LABEL };",
+    ].join("\n");
+    const lines = content.split("\n");
+    const result = parseTs(content);
+
+    expect(result.chunks.length).toBeGreaterThan(0);
+    for (const chunk of result.chunks) {
+      expect(numberChunk(chunk.content, Number(chunk.metadata.startLine), lines)).not.toBeNull();
+    }
   });
 });
