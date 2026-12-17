@@ -400,8 +400,45 @@ type McpServerOptions = {
 /** Tools that change or delete workspace data and are hidden from agents by default. */
 export const ADMIN_TOOL_NAMES: ReadonlySet<string> = new Set(["remove_workspace"]);
 
+/** Every tool name the call handler answers, admin tools and the `memory_query` alias included. */
+const TOOL_NAMES: ReadonlySet<string> = new Set([
+  "code_query",
+  "memory_query",
+  "code_context",
+  "code_outline",
+  "graph_neighbors",
+  "diff_context",
+  "memory_recall",
+  "memory_write",
+  "list_workspaces",
+  "index_workspace",
+  ...ADMIN_TOOL_NAMES,
+]);
+
 function adminToolsEnabledByEnv(): boolean {
   return ["1", "true", "yes"].includes((process.env.OPENEZ_MCP_ADMIN_TOOLS ?? "").toLowerCase());
+}
+
+/**
+ * A failed tool call, returned as a tool result with `isError` set rather than thrown. A thrown
+ * error reaches the client as a JSON-RPC error, which many agents show only as "tool failed";
+ * a tool result puts the message, with its "run 'openez init'" style hint, in front of the model.
+ */
+export function toolErrorResponse(error: unknown) {
+  return {
+    content: [{ type: "text" as const, text: toolErrorMessage(error) }],
+    isError: true,
+  };
+}
+
+function toolErrorMessage(error: unknown): string {
+  if (error instanceof z.ZodError) {
+    const issues = error.issues.map((issue) =>
+      issue.path.length > 0 ? `${issue.path.join(".")}: ${issue.message}` : issue.message,
+    );
+    return `Invalid arguments: ${issues.join("; ")}`;
+  }
+  return error instanceof Error ? error.message : String(error);
 }
 
 function jsonResponse(result: unknown, maxTokens?: number) {
@@ -1013,6 +1050,18 @@ export function createMcpServer(options?: McpServerOptions) {
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest) => {
+    if (!TOOL_NAMES.has(request.params.name)) {
+      // An unknown tool is a protocol error; everything below is a tool result.
+      throw new Error(`Unknown tool: ${request.params.name}`);
+    }
+    try {
+      return await callTool(request);
+    } catch (error) {
+      return toolErrorResponse(error);
+    }
+  });
+
+  async function callTool(request: CallToolRequest) {
     if (!adminTools && ADMIN_TOOL_NAMES.has(request.params.name)) {
       return jsonResponse({
         error: `${request.params.name} is an admin tool and is disabled on this MCP server.`,
@@ -1451,7 +1500,7 @@ export function createMcpServer(options?: McpServerOptions) {
       default:
         throw new Error(`Unknown tool: ${request.params.name}`);
     }
-  });
+  }
 
   return server;
 }

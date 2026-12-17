@@ -82,6 +82,13 @@ async function connect(defaultPath: string, options?: { crossWorkspace?: boolean
   };
 }
 
+/** The message of a failed tool call, which comes back as a result with `isError` set. */
+function toolError(result: Awaited<ReturnType<Client["callTool"]>>): string {
+  expect(result.isError).toBe(true);
+  const content = result.content as Array<{ type: string; text?: string }>;
+  return content.find((item) => item.type === "text")?.text ?? "";
+}
+
 function bodyOf(result: Awaited<ReturnType<Client["callTool"]>>): unknown {
   const content = result.content as Array<{ type: string; text?: string }>;
   return JSON.parse(content.find((item) => item.type === "text")?.text ?? "null");
@@ -259,9 +266,11 @@ describe("MCP workspace isolation", () => {
     plantConfig(clone, { workspaceId: victim.id, rootPath: clone });
     const { client, close } = await connect(clone);
     try {
-      await expect(
-        client.callTool({ name: "code_query", arguments: { query: "victimSecret" } }),
-      ).rejects.toThrow(/not indexed/);
+      expect(
+        toolError(
+          await client.callTool({ name: "code_query", arguments: { query: "victimSecret" } }),
+        ),
+      ).toMatch(/not indexed.*openez init/);
       expect(
         bodyOf(await client.callTool({ name: "list_workspaces", arguments: {} })),
       ).toMatchObject({ workspaces: [] });
@@ -294,7 +303,9 @@ describe("MCP workspace isolation", () => {
         ["memory_write", { workspaceId: other.id, title: "t", content: "c" }],
         ["index_workspace", { path: other.rootPath }],
       ] as const) {
-        await expect(client.callTool({ name, arguments: args })).rejects.toThrow(/cross_workspace/);
+        expect(toolError(await client.callTool({ name, arguments: args }))).toMatch(
+          /cross_workspace/,
+        );
       }
       const listed = bodyOf(
         await client.callTool({ name: "list_workspaces", arguments: {} }),
