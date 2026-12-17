@@ -207,3 +207,25 @@ describe("dashboard page", () => {
     }
   });
 });
+
+describe("memory save limits", () => {
+  const save = (body: unknown) =>
+    webRequest(app, "/api/memories", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+  it("applies the memory_write limits to a note saved in the web UI", async () => {
+    const longTitle = await save({ title: "t".repeat(201), content: "ok" });
+    expect(longTitle.status).toBe(400);
+    expect((await longTitle.json()).error).toContain("title must be at most 200 characters");
+
+    const commaTag = await save({ title: "ok", content: "ok", tags: ["a,b"] });
+    expect(commaTag.status).toBe(400);
+    expect((await commaTag.json()).error).toContain("tags must not contain commas");
+
+    const notList = await save({ title: "ok", content: "ok", tags: "a,b" });
+    expect(notList.status).toBe(400);
+  });
+});

@@ -12,8 +12,18 @@ export const MEMORY_LIMITS = {
   tagMaxChars: 50,
 } as const;
 
-/** Throws with a readable message when a note is empty or over a size limit. */
-export function validateMemoryInput(input: { title: string; content: string; tags?: string[] }) {
+export interface MemoryNoteInput {
+  title: string;
+  content: string;
+  tags?: string[];
+}
+
+/**
+ * The note as it is stored: title, content and tags trimmed, empty tags dropped.
+ * Throws with a readable message when a note is empty, over a size limit, or has a tag
+ * with a comma (tags are stored comma-joined, so a comma would split one tag into many).
+ */
+export function normalizeMemoryInput(input: MemoryNoteInput): Required<MemoryNoteInput> {
   const title = input.title.trim();
   const content = input.content.trim();
   if (!title) throw new Error("title must not be empty");
@@ -28,15 +38,24 @@ export function validateMemoryInput(input: { title: string; content: string; tag
       `content must be at most ${MEMORY_LIMITS.contentMaxChars} characters (got ${content.length}); save a shorter summary`,
     );
   }
-  const tags = input.tags ?? [];
+  const tags = (input.tags ?? []).map((tag) => tag.trim()).filter(Boolean);
   if (tags.length > MEMORY_LIMITS.maxTags) {
     throw new Error(`at most ${MEMORY_LIMITS.maxTags} tags are allowed (got ${tags.length})`);
   }
   for (const tag of tags) {
-    if (tag.trim().length > MEMORY_LIMITS.tagMaxChars) {
+    if (tag.length > MEMORY_LIMITS.tagMaxChars) {
       throw new Error(`each tag must be at most ${MEMORY_LIMITS.tagMaxChars} characters`);
     }
+    if (tag.includes(",")) {
+      throw new Error("tags must not contain commas");
+    }
   }
+  return { title, content, tags };
+}
+
+/** Throws with a readable message when a note is empty, over a size limit, or has a bad tag. */
+export function validateMemoryInput(input: MemoryNoteInput): void {
+  normalizeMemoryInput(input);
 }
 
 function splitTags(tags: string): string[] {
@@ -63,20 +82,20 @@ export async function memoryWrite(input: {
   supersedesId?: string;
   source?: "user" | "agent" | "system";
 }) {
-  validateMemoryInput(input);
+  const note = normalizeMemoryInput(input);
   const repo = await workspaceRepository(input.workspaceId);
   if (input.supersedesId && !(await repo.getMemory(input.supersedesId))) {
     throw new Error(`Memory '${input.supersedesId}' not found`);
   }
   const id = await repo.insertMemory({
-    title: input.title,
-    content: input.content,
-    tags: (input.tags ?? []).join(","),
+    title: note.title,
+    content: note.content,
+    tags: note.tags.join(","),
     source: input.source ?? "agent",
     supersedesId: input.supersedesId,
   });
 
-  return { id, ...input };
+  return { id, ...input, ...note };
 }
 
 export async function memoryRecall(input: { workspaceId: string; query: string; limit?: number }) {

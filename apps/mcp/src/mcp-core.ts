@@ -106,7 +106,8 @@ const memoryWriteSchema = z.object({
         .max(
           MEMORY_LIMITS.tagMaxChars,
           `each tag must be at most ${MEMORY_LIMITS.tagMaxChars} characters`,
-        ),
+        )
+        .refine((tag) => !tag.includes(","), "tags must not contain commas"),
     )
     .max(MEMORY_LIMITS.maxTags, `at most ${MEMORY_LIMITS.maxTags} tags are allowed`)
     .optional(),
