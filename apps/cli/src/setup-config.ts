@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { isFilesystemRoot } from "@openez-graph/db";
+import { isFilesystemRoot, isSameRealPath } from "@openez-graph/db";
 
 import {
   applyEdits,
@@ -23,18 +23,6 @@ export class ConfigFileError extends Error {
   override name = "ConfigFileError";
 }
 
-/** Whether two paths name the same directory: resolved, and through symlinks when they exist. */
-function isSamePath(a: string, b: string): boolean {
-  const real = (p: string) => {
-    try {
-      return fs.realpathSync.native(p);
-    } catch {
-      return path.resolve(p);
-    }
-  };
-  return real(a) === real(b);
-}
-
 /** Nearest ancestor (or self) holding `.git`: a directory, or a file in a linked worktree. */
 export function findGitRoot(startPath: string): string | null {
   // Walk up from the real path, so a symlinked subdirectory of a checkout finds that checkout.
@@ -53,7 +41,7 @@ export function findGitRoot(startPath: string): string | null {
 /** The Git root `openez setup` registers for `targetPath`, or null (no Git, or home / filesystem root). */
 export function setupProjectRoot(targetPath: string): string | null {
   const projectRoot = findGitRoot(targetPath);
-  if (!projectRoot || isFilesystemRoot(projectRoot) || isSamePath(projectRoot, os.homedir())) {
+  if (!projectRoot || isFilesystemRoot(projectRoot) || isSameRealPath(projectRoot, os.homedir())) {
     return null;
   }
   return projectRoot;
