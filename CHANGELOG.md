@@ -25,7 +25,7 @@ Several defaults change for security: the MCP server only works on projects you 
 - `memory_recall` returns each note inside `untrustedNote` with a notice, so agents treat notes from earlier sessions as information, not instructions. `memory_write` limits a note to a 200-character title, 4000 characters of content and 20 tags of 50 characters.
 - Updated hono, @hono/node-server, the MCP SDK, zod (now 4.x), seroval and Next.js; `pnpm audit --prod` reports no known vulnerabilities. Removed the unused toml and js-yaml dependencies.
 - `install.sh` and `install.ps1` no longer set up every agent they find on the machine. Name the agent to set it up (`curl -fsSL … | sh -s -- claude`, a PowerShell argument, or `OPENEZ_AGENT`); otherwise they print the next step.
-- Release archives carry GitHub build provenance attestations and the npm packages are published with npm provenance. The install scripts check the attestation with `gh attestation verify` when the GitHub CLI is installed and signed in; versions after 1.8.0 must pass, 1.8.0 and older install with the SHA-256 check only.
+- Release archives carry GitHub build provenance attestations and the npm packages are published with npm provenance. When the GitHub CLI is installed and signed in, the install scripts check the attestation with `gh attestation verify` and refuse a version after 1.8.0 that fails it; without `gh`, or for 1.8.0 and older, they say so and install after the SHA-256 check only.
 - The release workflow gives each job only the permissions it needs, passes the npm token only to the publish steps, and pins every GitHub Action to a commit SHA, kept current by Dependabot.
 
 ### Added
