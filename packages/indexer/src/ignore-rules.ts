@@ -49,14 +49,54 @@ export function parseIgnoreLines(
     const isMatch = picomatch(glob, globOptions);
     // `dir/**` matches what is inside dir, not dir itself, so `!dir/keep.ts` can re-include.
     const isSelf = glob.endsWith("/**") ? picomatch(glob.slice(0, -3), globOptions) : null;
+    const matches: (p: string) => boolean = isSelf ? (p) => isMatch(p) && !isSelf(p) : isMatch;
+    // Most patterns end in literal text (`.pem`, `.env`, `id_rsa`), so a path that does not end
+    // with it cannot match: an end-of-string check skips the glob for nearly every path.
+    const literal = literalTail(glob);
+    // picomatch's `nocase` also folds letters outside ASCII (é and É), which the check below
+    // does not, so such a tail goes straight to the glob.
+    const tail = globOptions.nocase && /[^\x00-\x7f]/.test(literal) ? "" : literal;
     rules.push({
       negate,
       dirOnly,
       base,
-      test: isSelf ? (p) => isMatch(p) && !isSelf(p) : isMatch,
+      test: tail ? (p) => endsWithTail(p, tail, globOptions.nocase) && matches(p) : matches,
     });
   }
   return rules;
+}
+
+// Characters that can make a glob match more than their literal text.
+const GLOB_MAGIC = new Set(["*", "?", "[", "]", "{", "}", "(", ")", "!", "+", "@", "\\", "|"]);
+
+/**
+ * The literal text every match of `glob` ends with, or "" when the glob ends in a wildcard,
+ * class, brace or group. picomatch anchors its expression at the end of the path, allowing one
+ * trailing "/" after a final `*` segment, so a match always ends with this text, or with it
+ * followed by "/".
+ */
+export function literalTail(glob: string): string {
+  let start = glob.length;
+  while (start > 0 && !GLOB_MAGIC.has(glob[start - 1]!)) start--;
+  // `**/` also matches nothing, so in `**/.env` the "/" is not part of every match.
+  if (start > 0 && glob[start] === "/" && glob[start - 1] === "*") start++;
+  return glob.slice(start);
+}
+
+/** `path` ends with `tail`, or with `tail` and "/"; with `nocase`, A-Z and a-z compare equal (callers pass only ASCII tails then). */
+function endsWithTail(path: string, tail: string, nocase: boolean): boolean {
+  const end = path.endsWith("/") ? path.length - 1 : path.length;
+  const start = end - tail.length;
+  if (start < 0) return false;
+  if (!nocase) return path.startsWith(tail, start);
+  for (let index = 0; index < tail.length; index++) {
+    let a = path.charCodeAt(start + index);
+    let b = tail.charCodeAt(index);
+    if (a >= 65 && a <= 90) a += 32;
+    if (b >= 65 && b <= 90) b += 32;
+    if (a !== b) return false;
+  }
+  return true;
 }
 
 export function loadIgnoreRules(filePath: string, base = ""): IgnoreRule[] {
@@ -68,19 +108,26 @@ export function loadIgnoreRules(filePath: string, base = ""): IgnoreRule[] {
   }
 }
 
-/** Result of the last rule that matches, or undefined when none does. */
-function lastMatch(rules: IgnoreRule[], relativePath: string, isDir: boolean): boolean | undefined {
-  let result: boolean | undefined;
-  for (const rule of rules) {
+/**
+ * Result of the last rule that matches, or undefined when none does. Rules are tried from the
+ * last one back, so the search stops at the first match.
+ */
+export function lastMatch(
+  rules: IgnoreRule[],
+  relativePath: string,
+  isDir: boolean,
+): boolean | undefined {
+  for (let index = rules.length - 1; index >= 0; index--) {
+    const rule = rules[index]!;
     if (rule.dirOnly && !isDir) continue;
     let rel = relativePath;
     if (rule.base) {
       if (!relativePath.startsWith(`${rule.base}/`)) continue;
       rel = relativePath.slice(rule.base.length + 1);
     }
-    if (rule.test(rel)) result = !rule.negate;
+    if (rule.test(rel)) return !rule.negate;
   }
-  return result;
+  return undefined;
 }
 
 /**
