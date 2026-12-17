@@ -263,7 +263,7 @@ adds it to `.git/info/exclude`, which keeps it out of commits without changing t
 `.gitignore`.
 
 `workspace.json` is only a hint for finding the project. OpenEZ uses it only when `.openez` is a
-real directory (not a symlink), its `rootPath` is that same directory, and the registered workspace
+real directory (not a symlink), its `rootPath` is the project folder that holds `.openez`, and the registered workspace
 with that ID has the same root. A cloned repository that ships its own `.openez/workspace.json`
 therefore cannot point the agent at another project. A symlinked `.openez` directory, `index.sqlite`
 (with its `-wal`, `-shm` and `-journal` files) or `workspace.json` is refused instead of written

@@ -91,7 +91,7 @@ For questions about a codebase that has been indexed:
 6. Use `memory_recall` for previously stored technical decisions and agent notes.
 7. Only fall back to direct file reads when MCP results are insufficient or need verification.
 
-When no explicit workspace scope is provided, MCP defaults to the project found through `.openez/workspace.json` in the current directory or one of its parents. That file is only a hint: it counts only when `.openez` is a real directory (not a symlink), the file's `rootPath` is that same directory, and the registry entry for its `workspaceId` has that root. Otherwise MCP falls back to a registry entry at exactly the current directory.
+When no explicit workspace scope is provided, MCP defaults to the project found through `.openez/workspace.json` in the current directory or one of its parents. That file is only a hint: it counts only when `.openez` is a real directory (not a symlink), the file's `rootPath` is the project folder that holds `.openez`, and the registry entry for its `workspaceId` has that root. Otherwise MCP falls back to a registry entry at exactly the current directory.
 
 MCP startup never registers a directory. It indexes and watches only a workspace registered with `openez init` or `openez setup <agent>` (setup registers the Git repository root it runs in, except `$HOME` and `/`).
 
