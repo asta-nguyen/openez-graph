@@ -16,15 +16,17 @@ function collectGarbage(): void {
 if (parentPort) {
   const port = parentPort;
   port.on("message", async (task: ParseWorkerTask) => {
+    let reply: { id: string; ok: boolean; result?: unknown };
     try {
-      const result = await chunkAndBound(task, fastTokenCounter);
-      // A large file's AST is garbage now, but the garbage collector may leave it on this
-      // worker's heap for a while. The pool lets the next large file start as soon as this one
-      // replies, so collect first: otherwise the two ASTs still add up in memory.
-      if (task.large) collectGarbage();
-      port.postMessage({ id: task.id, ok: true, result });
+      reply = { id: task.id, ok: true, result: await chunkAndBound(task, fastTokenCounter) };
     } catch {
-      port.postMessage({ id: task.id, ok: false });
+      reply = { id: task.id, ok: false };
     }
+    // A large file's AST is garbage now, whether the parse worked or not, but the garbage
+    // collector may leave it on this worker's heap for a while. The pool lets the next large
+    // file start as soon as this one replies, so collect first: otherwise the two ASTs still
+    // add up in memory.
+    if (task.large) collectGarbage();
+    port.postMessage(reply);
   });
 }

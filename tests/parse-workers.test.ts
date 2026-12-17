@@ -203,8 +203,13 @@ describe("parseTaskBatch large files", () => {
     });
   }
 
-  /** A worker that logs when each parse starts and ends, holding each one for a while. */
-  function loggingWorkerEntry(log: string): string {
+  /**
+   * A worker that logs when each parse starts and ends. A small file waits for the first large
+   * file to start, and a large file is held until `waitFor` returns true for the log (each wait
+   * gives up after three seconds), so tests can check overlap without depending on how fast each
+   * worker thread starts.
+   */
+  function loggingWorkerEntry(log: string, waitFor: string): string {
     const entry = path.join(root, "logging-worker.ts");
     const indexer = pathToFileURL(
       path.resolve(import.meta.dir, "../packages/indexer/src/index-workspace.ts"),
@@ -214,9 +219,20 @@ describe("parseTaskBatch large files", () => {
       `import fs from "node:fs";
 import { parentPort } from "node:worker_threads";
 import { chunkAndBound } from ${JSON.stringify(indexer)};
+const read = () => fs.readFileSync(${JSON.stringify(log)}, "utf8").trim().split("\\n");
+const waitFor = ${waitFor};
+const hold = async (done: () => boolean) => {
+  const deadline = Date.now() + 3000;
+  while (!done() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+};
 parentPort!.on("message", async (task: any) => {
+  const large = task.relativePath.includes("large");
+  if (!large) await hold(() => fs.existsSync(${JSON.stringify(log)}) && read().some((line) => line.startsWith("start src/large")));
   fs.appendFileSync(${JSON.stringify(log)}, "start " + task.relativePath + "\\n");
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  if (large) {
+    const before = read();
+    await hold(() => waitFor(before, read()));
+  }
   const result = await chunkAndBound(task);
   fs.appendFileSync(${JSON.stringify(log)}, "end " + task.relativePath + "\\n");
   parentPort!.postMessage({ id: task.id, ok: true, result });
@@ -226,19 +242,8 @@ parentPort!.on("message", async (task: any) => {
     return entry;
   }
 
-  it("parses one large file at a time and keeps small files in parallel", async () => {
-    const tasks = mixedTasks();
-    const inline = await parseInline(tasks);
-    const log = path.join(root, "parse-log.txt");
-    process.env.OPENEZ_PARSE_WORKERS = "3";
-
-    const results = await parseTaskBatch(tasks, undefined, {
-      workerThreshold: 1,
-      workerEntry: loggingWorkerEntry(log),
-      serialParseBytes: 2000,
-    });
-
-    expect([...results.entries()]).toEqual([...inline.entries()]);
+  /** The most large-file parses that were open at once, and how many small parses started then. */
+  function overlap(log: string): { maxLargeOpen: number; smallDuringLarge: number; large: number } {
     const events = fs.readFileSync(log, "utf8").trim().split("\n");
     let largeOpen = 0;
     let maxLargeOpen = 0;
@@ -250,7 +255,32 @@ parentPort!.on("message", async (task: any) => {
       if (kind === "end" && large) largeOpen--;
       if (kind === "start" && !large && largeOpen > 0) smallDuringLarge++;
     }
-    expect(events.filter((event) => event.startsWith("start src/large"))).toHaveLength(3);
+    const large = events.filter((event) => event.startsWith("start src/large")).length;
+    return { maxLargeOpen, smallDuringLarge, large };
+  }
+
+  it("parses one large file at a time and keeps small files in parallel", async () => {
+    const tasks = mixedTasks();
+    const inline = await parseInline(tasks);
+    const log = path.join(root, "parse-log.txt");
+    process.env.OPENEZ_PARSE_WORKERS = "3";
+
+    const results = await parseTaskBatch(tasks, undefined, {
+      workerThreshold: 1,
+      // Hold each large file until a small file starts after it, or every small file has started.
+      workerEntry: loggingWorkerEntry(
+        log,
+        `(before, now) => {
+          const small = (lines) => lines.filter((line) => line.startsWith("start src/small")).length;
+          return small(now) > small(before) || small(now) === 6;
+        }`,
+      ),
+      serialParseBytes: 2000,
+    });
+
+    expect([...results.entries()]).toEqual([...inline.entries()]);
+    const { maxLargeOpen, smallDuringLarge, large } = overlap(log);
+    expect(large).toBe(3);
     expect(maxLargeOpen).toBe(1);
     expect(smallDuringLarge).toBeGreaterThan(0);
   });
@@ -262,13 +292,15 @@ parentPort!.on("message", async (task: any) => {
 
     await parseTaskBatch(tasks, undefined, {
       workerThreshold: 1,
-      workerEntry: loggingWorkerEntry(log),
+      // Hold each large file until all three have started.
+      workerEntry: loggingWorkerEntry(
+        log,
+        `(_before, now) => now.filter((line) => line.startsWith("start src/large")).length === 3`,
+      ),
       serialParseBytes: 1_000_000,
     });
 
-    const events = fs.readFileSync(log, "utf8").trim().split("\n");
-    // Largest first: the three large files start before any of them ends.
-    expect(events.slice(0, 3).every((event) => event.startsWith("start src/large"))).toBe(true);
+    expect(overlap(log).maxLargeOpen).toBe(3);
   });
 
   it("still finishes when a worker crashes while parsing a large file", async () => {
