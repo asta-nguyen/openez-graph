@@ -164,7 +164,7 @@ export function createFtsOps(native: NativeDatabase, stmts: FtsStmts, deps: FtsO
            INNER JOIN chunks ON chunks.fts_key = chunks_fts.rowid
            INNER JOIN documents ON documents.id = chunks.document_id
            WHERE chunks_fts MATCH ?
-           ORDER BY bm25_score ASC
+           ORDER BY bm25_score ASC, documents.path, chunks.chunk_index
            LIMIT ?`,
         )
         .all(ftsQuery, limit * 5) as Array<Record<string, unknown>>;

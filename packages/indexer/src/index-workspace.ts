@@ -676,6 +676,8 @@ export interface ParseTasksOptions {
    * every worker busy meanwhile.
    */
   serialParseBytes?: number;
+  /** Called with each file's result as soon as it is parsed, in completion order. */
+  onResult?: (task: ParseTask, result: ParseResult) => void;
 }
 
 interface ParseWorkerReply {
@@ -859,6 +861,11 @@ export async function parseTaskBatch(
 ): Promise<Map<string, ParseResult>> {
   const results = new Map<string, ParseResult>();
   const completed = new Map<string, ParseResult>();
+  const complete = (task: ParseTask, result: ParseResult) => {
+    completed.set(task.id, result);
+    options.onResult?.(task, result);
+  };
+  const taskById = new Map(tasks.map((task) => [task.id, task]));
   const nativeJobs: ParseTask[] = [];
 
   // ── Batch native tree-sitter parse for Python/Go/Rust/Ruby/C++/C#/Java files ──
@@ -898,7 +905,7 @@ export async function parseTaskBatch(
       if (nr && POOLED_NATIVE_LANGUAGES.has(inferDocumentKind(task.relativePath).language!)) {
         nativeJobs.push({ ...task, native: nr });
       } else if (nr) {
-        completed.set(task.id, finishNativeParse(task, nr, task.counter));
+        complete(task, finishNativeParse(task, nr, task.counter));
       } else {
         // Native returned null — fall back to individual parse
         const indexed = await chunkDocument({
@@ -915,7 +922,7 @@ export async function parseTaskBatch(
           task.overlapTokens,
           task.counter,
         );
-        completed.set(task.id, indexed);
+        complete(task, indexed);
       }
     }
   }
@@ -948,22 +955,32 @@ export async function parseTaskBatch(
     process.stderr.write(
       `[t]   parse-workers: ${workerCount} workers (${poolTasks.length} files)\n`,
     );
-    await runParseWorkerPool(
-      poolTasks,
-      workerCount,
-      workerEntry!,
-      (id, result) => {
-        completed.set(id, result);
-        onProgress?.(completed.size, tasks.length);
-      },
-      options.serialParseBytes,
-    );
   }
-  // Cheap tasks, and tasks a worker failed to parse or left behind by crashing or not loading
-  // (all of them without workers), run inline with the exact same code.
-  for (const task of [...poolTasks, ...inlineTasks]) {
+  const pool = useWorkers
+    ? runParseWorkerPool(
+        poolTasks,
+        workerCount,
+        workerEntry!,
+        (id, result) => {
+          complete(taskById.get(id)!, result);
+          onProgress?.(completed.size, tasks.length);
+        },
+        options.serialParseBytes,
+      )
+    : null;
+  // Cheap tasks run inline while the workers parse, yielding between files so worker replies are
+  // handled (and their next tasks handed out) without waiting for the whole list.
+  for (const task of inlineTasks) {
+    complete(task, await finishInline(task));
+    onProgress?.(completed.size, tasks.length);
+    if (pool) await new Promise((resolve) => setImmediate(resolve));
+  }
+  await pool;
+  // Tasks a worker failed to parse or left behind by crashing or not loading (all of them
+  // without workers) run inline with the exact same code.
+  for (const task of poolTasks) {
     if (completed.has(task.id)) continue;
-    completed.set(task.id, await finishInline(task));
+    complete(task, await finishInline(task));
     onProgress?.(completed.size, tasks.length);
   }
   // Completion order is not deterministic: return results in task order, native files first.
@@ -1385,36 +1402,12 @@ export async function indexWorkspace(input: {
         `[t] phase2b hash-check: ${Date.now() - _T2}ms (${parseTasks.length} to parse)\n`,
       );
       const _T3 = Date.now();
-      const parseResults = await parseTaskBatch(
-        parseTasks,
-        (done, total) => {
-          reportProgress(
-            `Parsing ${done}/${total} files...`,
-            Math.min(50, 10 + Math.round((done / Math.max(total, 1)) * 40)),
-          );
-        },
-        { serialParseBytes: await resolveSerialParseBytes(activeRegistry) },
-      );
-
-      // A true no-op never changes SQLite write pragmas or FTS triggers.
-      process.stderr.write(`[t] phase3 parse: ${Date.now() - _T3}ms\n`);
-      await assertIndexingLease();
-      const _T4 = Date.now();
-      if (parseTasks.length > 0) {
-        await invalidateGraph("artifacts");
-        // ── Phase 4: Write all results to DB (main thread, transactioned) ──
-        bulkWriteMode = true;
-        repo.setOptimizedWriteMode(true);
-      }
-
-      // ── Phase 4: Batch DB write — collect everything, insert in few big queries ──
-      const _dbSub: Record<string, number> = {};
-      let ftsRestoreTime = 0;
-      await assertIndexingLease();
-      await repo.transaction(async () => {
-        const _dbT0 = Date.now();
-        if (parseTasks.length > 0) repo.dropFtsTriggers();
-        // Step 1: Handle existing documents (reset artifacts + update) in bulk
+      // Writes one set of parsed files (document rows, chunks, cached parse results) and returns
+      // their FTS rows, for a caller that has the FTS triggers down.
+      const writeParsedFiles = async (
+        tasks: ParseTask[],
+        results: Map<string, ParseResult>,
+      ): Promise<typeof ftsInputsForBackground> => {
         const newDocs: Array<{
           path: string;
           absolutePath: string;
@@ -1425,14 +1418,12 @@ export async function indexWorkspace(input: {
           mtimeMs: number;
         }> = [];
         const docIdMap = new Map<string, string>(); // relativePath -> documentId
-
-        for (const file of parseTasks) {
-          const indexed = parseResults.get(file.id)!;
+        for (const file of tasks) {
+          const indexed = results.get(file.id)!;
           const contentHash = hashContent(file.content);
           const existingDocument = existingDocumentsByPath.get(
             normalizeRelativePath(file.relativePath),
           );
-
           if (existingDocument) {
             await resetChangedFileArtifacts(repo, existingDocument.id, file.relativePath);
             await repo.updateDocument(existingDocument.id, {
@@ -1456,19 +1447,12 @@ export async function indexWorkspace(input: {
             });
           }
         }
-
-        // Batch insert all new documents in one query
-        _dbSub["existing-update"] = Date.now() - _dbT0;
-        const _dbT1 = Date.now();
         if (newDocs.length > 0) {
           const newDocIds = await repo.insertDocumentsBatch(newDocs);
-          for (let i = 0; i < newDocs.length; i++) {
-            docIdMap.set(newDocs[i].path, newDocIds[i]);
-          }
+          for (let i = 0; i < newDocs.length; i++) docIdMap.set(newDocs[i].path, newDocIds[i]);
         }
 
-        // Step 2: Batch insert ALL chunks across all files in one call
-        const allChunkInputs: Array<{
+        const chunkInputs: Array<{
           documentId: string;
           chunkIndex: number;
           heading: string | null;
@@ -1477,13 +1461,12 @@ export async function indexWorkspace(input: {
           contentHash: string;
           metadata: string;
         }> = [];
-        const chunkFileMap: Array<{ fileRelativePath: string; chunkIndex: number }> = [];
-        for (const file of parseTasks) {
-          const indexed = parseResults.get(file.id)!;
+        for (const file of tasks) {
+          const indexed = results.get(file.id)!;
           const documentId = docIdMap.get(normalizeRelativePath(file.relativePath))!;
           for (let ci = 0; ci < indexed.chunks.length; ci++) {
             const chunk = indexed.chunks[ci];
-            allChunkInputs.push({
+            chunkInputs.push({
               documentId,
               chunkIndex: ci,
               heading: chunk.heading ?? null,
@@ -1492,60 +1475,34 @@ export async function indexWorkspace(input: {
               contentHash: chunk.contentHash,
               metadata: JSON.stringify(chunk.metadata),
             });
-            chunkFileMap.push({ fileRelativePath: file.relativePath, chunkIndex: ci });
           }
         }
-        const allChunkIds = await repo.insertChunks(allChunkInputs);
-        _dbSub["insert-chunks"] = Date.now() - _dbT1;
+        const chunkIds = await repo.insertChunks(chunkInputs);
 
-        // Precompute chunk offsets (prefix sum) for O(1) lookup
-        const chunkOffsets: number[] = new Array(parseTasks.length);
-        let totalChunks = 0;
-        for (let fi = 0; fi < parseTasks.length; fi++) {
-          chunkOffsets[fi] = totalChunks;
-          totalChunks += parseResults.get(parseTasks[fi].id)!.chunks.length;
-        }
-
-        // Collect FTS inputs for bulk insert after transaction (triggers down — no double-write)
-        const ftsInputs = ftsInputsForBackground;
-        for (let fi = 0; fi < parseTasks.length; fi++) {
-          const file = parseTasks[fi];
-          const indexed = parseResults.get(file.id)!;
-          const chunkOffset = chunkOffsets[fi];
+        const ftsInputs: typeof ftsInputsForBackground = [];
+        let chunkOffset = 0;
+        for (const file of tasks) {
+          const indexed = results.get(file.id)!;
           for (let ci = 0; ci < indexed.chunks.length; ci++) {
             const chunk = indexed.chunks[ci];
             ftsInputs.push({
-              chunkId: allChunkIds[chunkOffset + ci],
+              chunkId: chunkIds[chunkOffset + ci],
               path: file.relativePath,
               heading: chunk.heading ?? null,
               language: indexed.language ?? null,
               content: chunk.content,
-              metadata: JSON.stringify(chunk.metadata),
+              metadata: chunkInputs[chunkOffset + ci].metadata,
             });
           }
-        }
-        _dbSub["collect-fts"] = Date.now() - _dbT1;
-
-        // Step 3: Cache parse results — graph building remains lazy/on-demand.
-        for (let fi = 0; fi < parseTasks.length; fi++) {
-          const file = parseTasks[fi];
-          const indexed = parseResults.get(file.id)!;
-          const chunkOffset = chunkOffsets[fi];
-
+          chunkOffset += indexed.chunks.length;
           chunksWritten += indexed.chunks.length;
           filesUpdated += 1;
-        }
 
-        // Step 4: Cache parse results (symbols/imports/calls) so graph build
-        // can skip re-parsing. Keyed by document_id, invalidated on content change.
-        for (let fi = 0; fi < parseTasks.length; fi++) {
-          const file = parseTasks[fi];
-          const indexed = parseResults.get(file.id)!;
-          const documentId = docIdMap.get(normalizeRelativePath(file.relativePath))!;
-          const contentHash = hashContent(file.content);
+          // Parse results (symbols/imports/calls) cached for the graph build, keyed by
+          // document and invalidated on content change.
           repo.insertParsedDocument({
-            documentId,
-            contentHash,
+            documentId: docIdMap.get(normalizeRelativePath(file.relativePath))!,
+            contentHash: hashContent(file.content),
             symbols: JSON.stringify(indexed.definedSymbols ?? []),
             imports: serializeCachedImports(
               indexed.importPaths ?? [],
@@ -1557,33 +1514,116 @@ export async function indexWorkspace(input: {
             parserVersion: parserVersionFor(indexed.parser),
           });
         }
+        return ftsInputs;
+      };
 
-        // Graph (nodes + edges + call edges) is built lazily on first
-        // graph_neighbors/code_context query — see buildGraphFromIndexedFiles()
-
-        const _T5 = Date.now();
-        if (parseTasks.length > 0) {
-          if (ftsInputsForBackground.length > 0) {
-            _ftsBuildingWorkspaces.set(workspace.id, true);
-            const _ftsT = Date.now();
-            try {
-              await repo.bulkInsertFts(ftsInputsForBackground);
-              process.stderr.write(
-                `[t]   fts-insert: ${Date.now() - _ftsT}ms (${ftsInputsForBackground.length} entries)\n`,
-              );
-            } finally {
-              _ftsBuildingWorkspaces.delete(workspace.id);
+      // With nothing indexed yet (a first index, or a full reindex, which empties the index
+      // first), files are written in small batches as their parses finish, each committed on its
+      // own: writing overlaps parsing, and search answers from what is committed while the rest
+      // is parsed. The FTS triggers stay up, so every commit is consistent. An index that already
+      // has files is updated in one transaction instead, so a failed run leaves it as it was.
+      const progressive = parseTasks.length > 0 && existingDocumentsByPath.size === 0;
+      const progressiveResults = new Map<string, ParseResult>();
+      const writeQueue: ParseTask[] = [];
+      let writing: Promise<void> | null = null;
+      let writeError: unknown;
+      const drainWrites = async () => {
+        while (writeQueue.length > 0 && writeError === undefined) {
+          // Let pending worker replies hand out their next task before this batch's writes.
+          await new Promise((resolve) => setImmediate(resolve));
+          const group = writeQueue.splice(0, PROGRESSIVE_WRITE_FILES);
+          try {
+            if (indexingLeaseLost)
+              throw new Error(`Indexing lease lost for workspace '${workspace.id}'`);
+            await repo.transaction(async () => {
+              await writeParsedFiles(group, progressiveResults);
+            });
+            const progress = indexingProgress.get(workspace.id);
+            if (progress) {
+              for (const task of group) progress.pending.delete(task.relativePath);
+              progress.done += group.length;
             }
+          } catch (error) {
+            writeError = error;
           }
-          repo.restoreFtsTriggersOnly({ withinTransaction: true });
-          needsWriteModeRestore = true;
-          bulkWriteMode = false;
         }
-        ftsRestoreTime = Date.now() - _T5;
+        writing = null;
+      };
+      if (progressive) {
+        await invalidateGraph("artifacts");
+        bulkWriteMode = true;
+        needsWriteModeRestore = true;
+        repo.setOptimizedWriteMode(true);
+        indexingProgress.set(workspace.id, {
+          done: 0,
+          total: parseTasks.length,
+          pending: new Set(parseTasks.map((task) => task.relativePath)),
+        });
+      }
+      const parseResults = await parseTaskBatch(
+        parseTasks,
+        (done, total) => {
+          reportProgress(
+            `Parsing ${done}/${total} files...`,
+            Math.min(50, 10 + Math.round((done / Math.max(total, 1)) * 40)),
+          );
+        },
+        {
+          serialParseBytes: await resolveSerialParseBytes(activeRegistry),
+          onResult: progressive
+            ? (task, result) => {
+                progressiveResults.set(task.id, result);
+                writeQueue.push(task);
+                writing ??= drainWrites();
+              }
+            : undefined,
+        },
+      );
+      while (writing) await writing;
+      if (writeError !== undefined) throw writeError;
 
-        await reportProgress(`Writing ${parseTasks.length}/${parseTasks.length}...`, 95);
-      });
-      process.stderr.write(`[t]   db sub: ${JSON.stringify(_dbSub)}\n`);
+      // A true no-op never changes SQLite write pragmas or FTS triggers.
+      process.stderr.write(
+        `[t] phase3 parse${progressive ? " + write" : ""}: ${Date.now() - _T3}ms\n`,
+      );
+      await assertIndexingLease();
+      const _T4 = Date.now();
+      let ftsRestoreTime = 0;
+      if (progressive) {
+        bulkWriteMode = false;
+      } else {
+        if (parseTasks.length > 0) {
+          await invalidateGraph("artifacts");
+          // ── Phase 4: Write all results to DB (main thread, transactioned) ──
+          bulkWriteMode = true;
+          repo.setOptimizedWriteMode(true);
+        }
+        await assertIndexingLease();
+        await repo.transaction(async () => {
+          if (parseTasks.length > 0) repo.dropFtsTriggers();
+          ftsInputsForBackground = await writeParsedFiles(parseTasks, parseResults);
+          const _T5 = Date.now();
+          if (parseTasks.length > 0) {
+            if (ftsInputsForBackground.length > 0) {
+              _ftsBuildingWorkspaces.set(workspace.id, true);
+              const _ftsT = Date.now();
+              try {
+                await repo.bulkInsertFts(ftsInputsForBackground);
+                process.stderr.write(
+                  `[t]   fts-insert: ${Date.now() - _ftsT}ms (${ftsInputsForBackground.length} entries)\n`,
+                );
+              } finally {
+                _ftsBuildingWorkspaces.delete(workspace.id);
+              }
+            }
+            repo.restoreFtsTriggersOnly({ withinTransaction: true });
+            needsWriteModeRestore = true;
+            bulkWriteMode = false;
+          }
+          ftsRestoreTime = Date.now() - _T5;
+          await reportProgress(`Writing ${parseTasks.length}/${parseTasks.length}...`, 95);
+        });
+      }
 
       process.stderr.write(`[t] phase4 db-write: ${Date.now() - _T4}ms\n`);
       repo.setMeta("chunking_fingerprint", chunkingFingerprint);
@@ -1679,6 +1719,7 @@ export async function indexWorkspace(input: {
     }
     throw error;
   } finally {
+    if (claimedWorkspaceId) indexingProgress.delete(claimedWorkspaceId);
     if (indexingHeartbeat) clearInterval(indexingHeartbeat);
     if (registry && indexingClaimed && claimedWorkspaceId) {
       try {
@@ -1692,6 +1733,24 @@ export async function indexWorkspace(input: {
       }
     }
   }
+}
+
+// ── First-index progress ──
+
+/** Files of a first index (or full reindex) still being written, for answers given meanwhile. */
+export interface IndexingProgress {
+  done: number;
+  total: number;
+  /** Workspace-relative paths not committed yet. */
+  pending: Set<string>;
+}
+const indexingProgress = new Map<string, IndexingProgress>();
+/** Files written in each committed batch of a first index. */
+const PROGRESSIVE_WRITE_FILES = 32;
+
+/** The progress of a first index running in this process, or null when none is. */
+export function getIndexingProgress(workspaceId: string): IndexingProgress | null {
+  return indexingProgress.get(workspaceId) ?? null;
 }
 
 // ── Background FTS tracking ──
