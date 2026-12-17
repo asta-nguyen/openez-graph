@@ -205,7 +205,9 @@ export async function readLocalWorkspaceConfig(
     }
     return parsed as LocalWorkspaceConfig;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+    // A missing file, or one left half-written or edited by hand, is treated as no hint, so the
+    // caller falls back to the registry instead of failing.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" || error instanceof SyntaxError) {
       return null;
     }
     throw error;
