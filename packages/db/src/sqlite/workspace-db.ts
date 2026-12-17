@@ -122,6 +122,10 @@ export function closeAllWorkspaceDbs() {
   dbCache.clear();
 }
 
+// Active notes are listed with NOT EXISTS on supersedes_id; without an index that is quadratic.
+const MEMORIES_SUPERSEDES_INDEX =
+  "CREATE INDEX IF NOT EXISTS idx_memories_supersedes_id ON memories(supersedes_id)";
+
 export function getFullWorkspaceDdl(): string {
   return (
     [
@@ -138,6 +142,7 @@ export function getFullWorkspaceDdl(): string {
       "CREATE UNIQUE INDEX IF NOT EXISTS idx_embeddings_chunk_provider_model ON embeddings(chunk_id, provider, model)",
       "CREATE UNIQUE INDEX IF NOT EXISTS idx_graph_nodes_type_label ON graph_nodes(type, label) WHERE type != 'symbol'",
       "CREATE UNIQUE INDEX IF NOT EXISTS idx_graph_edges_from_to_type ON graph_edges(from_node_id, to_node_id, type)",
+      MEMORIES_SUPERSEDES_INDEX,
       "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(chunk_id UNINDEXED, path, heading, language, search_text, tokenize = 'unicode61')",
     ].join(";\n") + ";"
   );
@@ -270,6 +275,7 @@ export function initializeWorkspaceSchema(sqlite: ReturnType<typeof createNative
     migrateEmbeddingColumns(sqlite);
     migrateEmbeddingToBlob(sqlite);
     migrateEmbeddingDedup(sqlite);
+    sqlite.exec(MEMORIES_SUPERSEDES_INDEX);
 
     const hasParsedDocs =
       (
