@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Performance
+
+- Commands that check the project for changes (queries, `openez index`, the watcher) scan faster again: ignore rules are tested in merged groups instead of one pattern at a time. The 1.9.0 secret-file and nested `.gitignore` rules had made each scan 20–80 ms slower on mid-sized repositories. Which files are indexed does not change.
+
 ## [1.9.0] - 2026-12-17
 
 Several defaults change for security: the MCP server only works on projects you registered, tools stay inside the current project, and common secret files and very large files are skipped. Read the Security section before upgrading, then run `openez reindex <path>` on each project so skipped files leave the index and the `oxc-v8` rows rebuild.
