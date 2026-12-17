@@ -39,7 +39,8 @@ npx @openez-graph/cli setup claude    # or: codex, opencode, gemini, devin, copi
 
 Restart your agent. Done.
 
-Without Node, install the same executable with a script (it checks the SHA-256 of the download):
+Without Node, install the same executable with a script. It checks the SHA-256 of the download and
+configures no agent until you run `openez setup <agent>`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/asta-nguyen/openez-graph/main/install.sh | sh   # macOS, Linux

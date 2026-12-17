@@ -3,6 +3,7 @@
 # the latest GitHub release, checks its SHA-256 and puts it in ~/.local/bin. No Bun or Node needed.
 #   curl -fsSL https://raw.githubusercontent.com/asta-nguyen/openez-graph/main/install.sh | sh
 #   curl -fsSL .../install.sh | sh -s -- claude      # also run `openez setup claude`
+# Without an agent argument the script configures nothing and prints the `openez setup` command.
 # Environment: OPENEZ_VERSION=1.8.0 (default: latest release), OPENEZ_INSTALL_DIR=<dir>,
 # OPENEZ_DOWNLOAD_BASE=<url of a directory with the archives and SHA256SUMS> (a mirror).
 # Files fetched with curl carry no macOS quarantine flag, so Gatekeeper does not block the
@@ -12,6 +13,7 @@ set -eu
 
 REPO="asta-nguyen/openez-graph"
 INSTALL_DIR="${OPENEZ_INSTALL_DIR:-$HOME/.local/bin}"
+agent="${1:-}"
 
 BOLD="\033[1m"
 GREEN="\033[32m"
@@ -94,27 +96,19 @@ case ":$PATH:" in
 esac
 
 # ── Agent setup ──
+# Only the agent named on the command line is configured; nothing is detected or changed otherwise.
 echo ""
-agent="${1:-}"
-if [ -z "$agent" ]; then
-  if [ -d "$HOME/.claude" ]; then
-    agent="claude"
-  elif [ -d "$HOME/.codex" ]; then
-    agent="codex"
-  elif [ -d "$HOME/.config/opencode" ]; then
-    agent="opencode"
-  fi
-fi
-
 if [ -n "$agent" ]; then
   echo "Configuring $agent..."
-  "$INSTALL_DIR/openez" setup "$agent" || warn "Setup for $agent failed; run 'openez setup $agent' later"
+  if "$INSTALL_DIR/openez" setup "$agent"; then
+    echo ""
+    info "OpenEZ Graph installed. Restart $agent to load the MCP server."
+  else
+    warn "Setup for $agent failed; run 'openez setup $agent' later"
+  fi
 else
-  echo "No agent detected. Run when ready:"
-  echo "  openez setup claude    # Claude Code"
-  echo "  openez setup codex     # Codex"
-  echo "  openez setup opencode  # OpenCode"
+  info "OpenEZ Graph installed. Next, from the project you want indexed, run:"
+  echo "  openez setup <agent> ."
+  echo "  <agent>: claude, codex, opencode, gemini, devin, copilot, antigravity, cursor (Grok Build CLI), kiro"
+  echo "Then restart the agent to load the MCP server."
 fi
-
-echo ""
-info "OpenEZ Graph installed. Restart your agent to load the MCP server."

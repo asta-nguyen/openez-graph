@@ -30,6 +30,17 @@ The script downloads one self-contained executable for your platform from the la
 [GitHub release](https://github.com/asta-nguyen/openez-graph/releases), checks its SHA-256 and puts
 it in `~/.local/bin` (`%LOCALAPPDATA%\openez\bin` on Windows). It needs neither Bun nor Node.
 
+The script does not configure any agent by itself: run `openez setup <agent>` as shown, or name the
+agent when you install to have the script run setup for it:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/asta-nguyen/openez-graph/main/install.sh | sh -s -- codex
+```
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/asta-nguyen/openez-graph/main/install.ps1))) codex
+```
+
 Replace `codex` with your agent: see [Agent setup](#agent-setup) for every supported agent, what setup changes and how to check it. Restart the agent after setup.
 
 Other ways to install:

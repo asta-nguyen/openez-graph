@@ -2,7 +2,13 @@
 # latest GitHub release, checks its SHA-256 and puts it in %LOCALAPPDATA%\openez\bin. No Bun or
 # Node needed.
 #   irm https://raw.githubusercontent.com/asta-nguyen/openez-graph/main/install.ps1 | iex
-# Environment: OPENEZ_VERSION=1.8.0 (default: latest release), OPENEZ_INSTALL_DIR=<dir>.
+#   & ([scriptblock]::Create((irm .../install.ps1))) claude   # also run `openez setup claude`
+# Without an agent (argument or OPENEZ_AGENT) the script configures nothing and prints the
+# `openez setup` command.
+# Environment: OPENEZ_VERSION=1.8.0 (default: latest release), OPENEZ_INSTALL_DIR=<dir>,
+# OPENEZ_AGENT=<agent>.
+
+param([string]$Agent = $env:OPENEZ_AGENT)
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
@@ -60,26 +66,20 @@ if (-not (($userPath -split ";") -contains $installDir)) {
 }
 
 # ── Agent setup ──
+# Only the agent given explicitly is configured; nothing is detected or changed otherwise.
 Write-Host ""
-$setupAgent = $null
-if (Test-Path "$env:USERPROFILE\.claude") {
-    $setupAgent = "claude"
-} elseif (Test-Path "$env:USERPROFILE\.codex") {
-    $setupAgent = "codex"
-} elseif (Test-Path "$env:USERPROFILE\.config\opencode") {
-    $setupAgent = "opencode"
-}
-
-if ($setupAgent) {
-    Write-Host "Configuring $setupAgent..."
-    & $exe setup $setupAgent
-    if ($LASTEXITCODE -ne 0) { Warn "Setup for $setupAgent failed; run 'openez setup $setupAgent' later" }
+if ($Agent) {
+    Write-Host "Configuring $Agent..."
+    & $exe setup $Agent
+    if ($LASTEXITCODE -ne 0) {
+        Warn "Setup for $Agent failed; run 'openez setup $Agent' later"
+    } else {
+        Write-Host ""
+        Info "OpenEZ Graph installed. Restart $Agent to load the MCP server."
+    }
 } else {
-    Write-Host "No agent detected. Run when ready:"
-    Write-Host "  openez setup claude    # Claude Code"
-    Write-Host "  openez setup codex     # Codex"
-    Write-Host "  openez setup opencode  # OpenCode"
+    Info "OpenEZ Graph installed. Next, from the project you want indexed, run:"
+    Write-Host "  openez setup <agent> ."
+    Write-Host "  <agent>: claude, codex, opencode, gemini, devin, copilot, antigravity, cursor (Grok Build CLI), kiro"
+    Write-Host "Then restart the agent to load the MCP server."
 }
-
-Write-Host ""
-Info "OpenEZ Graph installed. Restart your agent to load the MCP server."
