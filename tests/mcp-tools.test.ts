@@ -631,6 +631,50 @@ describe("MCP agent contracts", () => {
     expect(await repo.queryRaw("SELECT id FROM index_runs")).toHaveLength(1);
   });
 
+  it("answers code_query during a first index with progress and a text scan of unindexed files", async () => {
+    fs.mkdirSync(path.join(tempRoot, "src"));
+    for (let index = 0; index < 300; index++) {
+      fs.writeFileSync(
+        path.join(tempRoot, "src", `f${index}.ts`),
+        `export function handler${index}() {\n  return ${index};\n}\n`,
+      );
+    }
+    fs.writeFileSync(
+      path.join(tempRoot, "src", "zz-late.ts"),
+      "export function quokkaBridge() {\n  return 'quokka';\n}\n",
+    );
+    const workspace = await createRegistryRepository().createWorkspace({
+      id: "first-index",
+      name: "first-index",
+      rootPath: tempRoot,
+    });
+    const { client, server } = await connectClient(tempRoot);
+    try {
+      const body = JSON.parse(
+        textResult(
+          await client.callTool({ name: "code_query", arguments: { query: "quokkaBridge" } }),
+        ),
+      ) as {
+        answerContext: string;
+        sources: Array<{ path: string; reason: string }>;
+        indexing?: Array<{ workspaceId: string; filesTotal: number; percent: number }>;
+      };
+      expect(body.indexing).toEqual([
+        expect.objectContaining({ workspaceId: workspace.id, filesTotal: 301 }),
+      ]);
+      expect(body.answerContext).toContain("call graph not built yet");
+      // Found either as an indexed chunk or by the scan of files not committed yet.
+      expect(body.sources.map((source) => source.path)).toContain("src/zz-late.ts");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+    // The index the query started still finishes.
+    while ((await createWorkspaceRepository(tempRoot).getDocumentCount()) < 301) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }, 60_000);
+
   it("rejects response budgets too small for a valid metrics envelope", async () => {
     await createIndexedWorkspace("minimum-budget", tempRoot);
     const { client, server } = await connectClient(tempRoot);

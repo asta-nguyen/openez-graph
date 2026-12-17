@@ -16,8 +16,10 @@ import {
   codeContext,
   codeQuery,
   countTokens,
+  gitChangedPaths,
   graphNeighbors,
   isValidGitRef,
+  liveTextScan,
   MEMORY_LIMITS,
   memoryRecall,
   memoryWrite,
@@ -35,6 +37,7 @@ import {
   createBlobParser,
   createWatchIgnore,
   ensureGraphReady,
+  getIndexingProgress,
   indexWorkspace,
   indexWorkspaceWithGraph,
   waitForFts,
@@ -735,12 +738,29 @@ async function catchUpWorkspaceIndexStrict(workspaceId: string): Promise<void> {
   await inFlight;
 }
 
-async function catchUpWorkspaceIndex(workspaceId: string): Promise<void> {
+/** Waits for an index run, or with `untilProgress` only until a first index has committed files. */
+async function awaitIndexRun(
+  workspaceId: string,
+  run: Promise<void>,
+  untilProgress: boolean,
+): Promise<void> {
+  if (!untilProgress) return run;
+  let finished = false;
+  void run.then(() => (finished = true));
+  while (!finished && !getIndexingProgress(workspaceId)) {
+    await Promise.race([run, new Promise((resolve) => setTimeout(resolve, 50))]);
+  }
+}
+
+async function catchUpWorkspaceIndex(
+  workspaceId: string,
+  options: { untilProgress?: boolean } = {},
+): Promise<void> {
   const now = Date.now();
   const current = catchupState.get(workspaceId);
 
   if (current?.inFlight) {
-    await current.inFlight;
+    await awaitIndexRun(workspaceId, current.inFlight, options.untilProgress ?? false);
     return;
   }
 
@@ -766,7 +786,51 @@ async function catchUpWorkspaceIndex(workspaceId: string): Promise<void> {
     });
 
   catchupState.set(workspaceId, { lastRunAt: current?.lastRunAt ?? 0, inFlight });
-  await inFlight;
+  await awaitIndexRun(workspaceId, inFlight, options.untilProgress ?? false);
+}
+
+const LIVE_SCAN_BUDGET_MS = 300;
+const LIVE_SCAN_LIMIT = 5;
+
+/**
+ * Adds a timed text scan of the files a running first index has not committed yet: matches go
+ * after the indexed sources (lower scores) and into the answer, with how far the index is.
+ */
+function withLiveScan(
+  workspace: WorkspaceLike,
+  result: Awaited<ReturnType<typeof codeQuery>>,
+  query: string,
+  progress: NonNullable<ReturnType<typeof getIndexingProgress>>,
+): Awaited<ReturnType<typeof codeQuery>> {
+  const scan = liveTextScan({
+    rootPath: workspace.rootPath,
+    paths: progress.pending,
+    query,
+    budgetMs: LIVE_SCAN_BUDGET_MS,
+    limit: LIVE_SCAN_LIMIT,
+    priority: gitChangedPaths(workspace.rootPath),
+  });
+  const percent = Math.floor((100 * progress.done) / Math.max(progress.total, 1));
+  const note =
+    `[Index ${percent}% complete (${progress.done}/${progress.total} files); call graph not built yet. ` +
+    `Also scanned ${scan.scanned} of ${scan.total} files not indexed yet as plain text.]`;
+  const snippets = scan.hits.map(
+    (hit) => `### ${hit.path}:${hit.startLine}-${hit.endLine} (not indexed yet)\n${hit.snippet}`,
+  );
+  return {
+    ...result,
+    answerContext: [note, result.answerContext, ...snippets].filter(Boolean).join("\n\n"),
+    sources: [
+      ...result.sources,
+      ...scan.hits.map((hit) => ({
+        path: hit.path,
+        startLine: hit.startLine,
+        endLine: hit.endLine,
+        score: hit.score,
+        reason: "text match in a file not indexed yet",
+      })),
+    ],
+  };
 }
 
 async function catchUpReadWorkspaces(workspaces: WorkspaceLike[]): Promise<void> {
@@ -1082,25 +1146,56 @@ export function createMcpServer(options?: McpServerOptions) {
         const workspaces = await resolver.resolveReadWorkspaces(input);
         const responseBudget = input.maxTokens ?? 4000;
         const workspaceBudget = Math.max(100, Math.floor(responseBudget / workspaces.length));
-        await catchUpReadWorkspaces(workspaces);
+        // A first index running here answers from the files it has committed instead of waiting.
+        await Promise.all(
+          workspaces.map((w) => catchUpWorkspaceIndex(w.id, { untilProgress: true })),
+        );
         // Wait for background FTS build if still in progress
         await Promise.all(workspaces.map((w) => waitForFts(w.id)));
         // Graph is built lazily inside codeQuery via ensureGraph callback.
         // Collect warnings so graph build failures surface to the caller
         // instead of silently returning FTS-only results.
         const graphWarnings: string[] = [];
+        const indexing: Array<{
+          workspaceId: string;
+          filesIndexed: number;
+          filesTotal: number;
+          percent: number;
+        }> = [];
         const results = await Promise.all(
-          workspaces.map(async (workspace) => ({
-            workspace,
-            result: await codeQuery({
+          workspaces.map(async (workspace) => {
+            const progress = getIndexingProgress(workspace.id);
+            if (!progress) {
+              return {
+                workspace,
+                result: await codeQuery({
+                  workspaceId: workspace.id,
+                  query: input.query,
+                  limit: input.limit,
+                  maxTokens: workspaceBudget,
+                  recordMetrics: false,
+                  ensureGraph: (id: string) => ensureGraphReadySafely(id, graphWarnings),
+                }),
+              };
+            }
+            const percent = Math.floor((100 * progress.done) / Math.max(progress.total, 1));
+            indexing.push({
+              workspaceId: workspace.id,
+              filesIndexed: progress.done,
+              filesTotal: progress.total,
+              percent,
+            });
+            // The graph needs every file, so it is left out until the index finishes.
+            const result = await codeQuery({
               workspaceId: workspace.id,
               query: input.query,
               limit: input.limit,
               maxTokens: workspaceBudget,
               recordMetrics: false,
-              ensureGraph: (id: string) => ensureGraphReadySafely(id, graphWarnings),
-            }),
-          })),
+              skipGraphExpand: true,
+            });
+            return { workspace, result: withLiveScan(workspace, result, input.query, progress) };
+          }),
         );
 
         const mergedSources = results
@@ -1133,6 +1228,7 @@ export function createMcpServer(options?: McpServerOptions) {
             sources: mergedSources,
             warnings: graphWarnings.length > 0 ? graphWarnings : undefined,
             staleFiles: staleFiles.length > 0 ? staleFiles : undefined,
+            indexing: indexing.length > 0 ? indexing : undefined,
             workspaces: results.map(({ workspace }) => ({
               workspaceId: workspace.id,
               workspaceName: workspace.name,
