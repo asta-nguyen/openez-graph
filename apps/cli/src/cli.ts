@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 
@@ -14,6 +15,7 @@ import {
   getLocalWorkspaceDir,
   isFilesystemRoot,
   isSensitiveKey,
+  registryWorkspaceMatchesRoot,
   removeWorkspace,
   writeLocalWorkspaceConfig,
   readLocalWorkspaceConfig,
@@ -83,6 +85,46 @@ function createOpenezIgnore(rootPath: string): void {
       (created
         ? `To index English only, uncomment them at the end of ${ignorePath}.`
         : `To index English only, add them to ${ignorePath}.`),
+  );
+}
+
+/**
+ * The registered workspace that holds `start`: through the nearest `.openez/workspace.json`
+ * when its registry entry is that same directory, else a registry entry at exactly `start`.
+ * A workspace ID in a cloned repository's `.openez` folder never selects another project.
+ */
+async function findRegisteredWorkspace(start: string) {
+  const registry = createRegistryRepository();
+  const localConfig = await findLocalWorkspaceConfig(start);
+  if (localConfig) {
+    const workspace = await registry.getWorkspace(localConfig.workspaceId);
+    if (registryWorkspaceMatchesRoot(workspace, localConfig.rootPath)) return workspace;
+  }
+  const byPath = await registry.getWorkspaceByPath(start);
+  return registryWorkspaceMatchesRoot(byPath, start) ? byPath : null;
+}
+
+/** Nearest ancestor (or self) holding `.git`: a directory, or a file in a linked worktree. */
+function findGitRoot(startPath: string): string | null {
+  for (let dir = path.resolve(startPath); ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, ".git"))) return dir;
+    if (path.dirname(dir) === dir) return null;
+  }
+}
+
+/**
+ * `openez setup` registers the Git project it runs in, so the agent's MCP server indexes it on
+ * first start. The MCP server itself never registers a folder on its own.
+ */
+async function registerSetupProject(targetPath: string): Promise<void> {
+  const projectRoot = findGitRoot(targetPath);
+  if (!projectRoot || isFilesystemRoot(projectRoot) || projectRoot === os.homedir()) return;
+  if (await findRegisteredWorkspace(projectRoot)) return;
+  const workspace = await createRegistryRepository().ensureWorkspace({ rootPath: projectRoot });
+  await writeLocalWorkspaceConfig(workspace);
+  console.log(
+    `Registered workspace '${workspace.name}' (${workspace.id}) at ${projectRoot}. ` +
+      "The agent indexes it on first start, or run 'openez index' now.",
   );
 }
 
@@ -417,14 +459,9 @@ program
       process.exit(1);
     }
 
-    const localConfig = await findLocalWorkspaceConfig(process.cwd());
-    const rootPath = localConfig ? localConfig.rootPath : process.cwd();
-    const registry = createRegistryRepository();
-    const workspace = localConfig
-      ? await registry.getWorkspace(localConfig.workspaceId)
-      : await registry.getWorkspaceByPath(rootPath);
+    const workspace = await findRegisteredWorkspace(process.cwd());
     if (!workspace) {
-      console.error(`Error: no workspace registered at ${rootPath}. Run 'openez init' first.`);
+      console.error(`Error: no workspace registered at ${process.cwd()}. Run 'openez init' first.`);
       process.exit(1);
     }
 
@@ -452,11 +489,7 @@ program
 /** The workspace that holds `targetPath` (or the current directory), or exit with a hint. */
 async function resolveReadWorkspace(targetPath?: string) {
   const start = path.resolve(targetPath ?? process.cwd());
-  const localConfig = await findLocalWorkspaceConfig(start);
-  const registry = createRegistryRepository();
-  const workspace = localConfig
-    ? await registry.getWorkspace(localConfig.workspaceId)
-    : await registry.getWorkspaceByPath(start);
+  const workspace = await findRegisteredWorkspace(start);
   if (!workspace) {
     console.error(
       `Error: ${start} is not in an OpenEZ workspace. Run 'openez init' there, or use grep instead.`,
@@ -718,15 +751,49 @@ const EMBEDDING_CONFIG_KEYS = [
   "embedding.local_model",
 ] as const;
 
+/** Non-embedding settings: `mcp.cross_workspace` is read by the MCP server, `index.max_file_bytes` by the indexer. */
+const GENERAL_CONFIG_KEYS = ["mcp.cross_workspace", "index.max_file_bytes"] as const;
+const GENERAL_CONFIG_DEFAULTS: Record<(typeof GENERAL_CONFIG_KEYS)[number], string> = {
+  "mcp.cross_workspace": "false",
+  "index.max_file_bytes": "4194304",
+};
+const CONFIG_KEYS = [...EMBEDDING_CONFIG_KEYS, ...GENERAL_CONFIG_KEYS] as const;
+
+function isGeneralConfigKey(key: string): key is (typeof GENERAL_CONFIG_KEYS)[number] {
+  return (GENERAL_CONFIG_KEYS as readonly string[]).includes(key);
+}
+
+/** Normalized value for a general key, or an error message. */
+function parseGeneralConfigValue(
+  key: (typeof GENERAL_CONFIG_KEYS)[number],
+  value: string,
+): { value: string } | { error: string } {
+  if (key === "mcp.cross_workspace") {
+    const lower = value.trim().toLowerCase();
+    if (["true", "1", "yes", "on"].includes(lower)) return { value: "true" };
+    if (["false", "0", "no", "off"].includes(lower)) return { value: "false" };
+    return { error: "mcp.cross_workspace must be true or false" };
+  }
+  const trimmed = value.trim();
+  if (!/^[1-9][0-9]*$/.test(trimmed) || !Number.isSafeInteger(Number(trimmed))) {
+    return { error: "index.max_file_bytes must be a positive whole number of bytes" };
+  }
+  return { value: trimmed };
+}
+
 const configCmd = program
   .command("config")
-  .description("Manage embedding configuration stored in the registry DB");
+  .description("Manage configuration stored in the registry DB");
 
 configCmd
   .command("get [key]")
   .description("Get a config value (or all if no key given)")
   .action(async (key?: string) => {
     const registry = createRegistryRepository();
+    if (key && isGeneralConfigKey(key)) {
+      console.log((await registry.getSetting(key)) ?? GENERAL_CONFIG_DEFAULTS[key]);
+      return;
+    }
     if (key) {
       const { getEmbeddingConfig } = await import("@openez-graph/core");
       const config = await getEmbeddingConfig();
@@ -761,6 +828,10 @@ configCmd
       console.log("  Ollama base URL:       " + config.ollamaBaseUrl);
       console.log("  Ollama model:          " + config.ollamaModel);
       console.log("  Local model:           " + config.localModel);
+      for (const generalKey of GENERAL_CONFIG_KEYS) {
+        const value = all[generalKey] ?? GENERAL_CONFIG_DEFAULTS[generalKey];
+        console.log(`  ${generalKey}: ${value}`);
+      }
       if (Object.keys(all).length > 0) {
         console.log("");
         console.log("DB-stored overrides:");
@@ -774,16 +845,26 @@ configCmd
 
 configCmd
   .command("set <key> <value>")
-  .description("Set a config value. Keys: " + EMBEDDING_CONFIG_KEYS.join(", "))
+  .description("Set a config value. Keys: " + CONFIG_KEYS.join(", "))
   .action(async (key: string, value: string) => {
-    if (!EMBEDDING_CONFIG_KEYS.includes(key as (typeof EMBEDDING_CONFIG_KEYS)[number])) {
+    if (!(CONFIG_KEYS as readonly string[]).includes(key)) {
       console.error(`Error: unknown key '${key}'. Valid keys:`);
-      for (const k of EMBEDDING_CONFIG_KEYS) {
+      for (const k of CONFIG_KEYS) {
         console.error(`  ${k}`);
       }
       process.exit(1);
     }
     const registry = createRegistryRepository();
+    if (isGeneralConfigKey(key)) {
+      const parsed = parseGeneralConfigValue(key, value);
+      if ("error" in parsed) {
+        console.error(`Error: ${parsed.error}`);
+        process.exit(1);
+      }
+      await registry.setSetting(key, parsed.value);
+      console.log(`Set ${key} = ${parsed.value}`);
+      return;
+    }
     if (key === "embedding.provider" && !["none", "openai", "ollama", "local"].includes(value)) {
       console.error("Error: embedding.provider must be one of: none, openai, ollama, local");
       process.exit(1);
@@ -820,8 +901,10 @@ const setup = program
   .description(
     "Configure editor/agent integrations (codex, claude, opencode, devin, gemini, antigravity, cursor, kiro, copilot)",
   )
-  .hook("preAction", (_setup, action) => {
-    createOpenezIgnore(path.resolve(String(action.processedArgs[0] ?? process.cwd())));
+  .hook("preAction", async (_setup, action) => {
+    const targetPath = path.resolve(String(action.processedArgs[0] ?? process.cwd()));
+    createOpenezIgnore(targetPath);
+    await registerSetupProject(targetPath);
   });
 
 setup

@@ -51,7 +51,9 @@ it until you clear the download flag:
 xattr -d com.apple.quarantine openez
 ```
 
-The MCP runtime registers the current project, creates its first index when needed, and keeps the index synchronized as files change.
+`openez setup <agent>` and `openez init` register the project they run in. The MCP runtime then creates its first index when needed and keeps the index synchronized as files change. It never registers a folder on its own, so opening an agent in a freshly cloned repository indexes nothing until you run `openez init` there.
+
+MCP tools only read and write the project the agent runs in. To let an agent query several registered projects with `workspaceIds` or `paths`, turn on cross-workspace access with `openez config set mcp.cross_workspace true`, or start the MCP server with `OPENEZ_MCP_CROSS_WORKSPACE=1`.
 
 ## Agent setup
 
@@ -189,8 +191,8 @@ openez list                 # list registered workspaces
 openez serve --mcp          # start the MCP server
 openez serve --web          # start the management UI
 openez setup <agent> [path] # configure an agent integration
-openez config get [key]     # show embedding config (all if no key)
-openez config set <key> <value>  # set an embedding config value
+openez config get [key]     # show config (all if no key)
+openez config set <key> <value>  # set a config value (embedding.*, mcp.cross_workspace, index.max_file_bytes)
 openez config list          # list all DB-stored config overrides
 ```
 

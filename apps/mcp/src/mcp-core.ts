@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
 import chokidar from "chokidar";
@@ -28,6 +27,8 @@ import {
   createWorkspaceRepository,
   findLocalWorkspaceConfig,
   isFilesystemRoot,
+  isSameRealPath,
+  registryWorkspaceMatchesRoot,
   removeWorkspace,
 } from "@openez-graph/db";
 import {
@@ -165,8 +166,39 @@ function dedupeById<T extends { id: string }>(items: T[]): T[] {
   });
 }
 
-function createWorkspaceResolver(options?: { defaultPath?: string }) {
+/** Registry setting that lets MCP tools read or write workspaces other than the session's. */
+export const CROSS_WORKSPACE_SETTING = "mcp.cross_workspace";
+
+const TRUTHY = ["1", "true", "yes", "on"];
+
+function crossWorkspaceEnabledByEnv(): boolean | undefined {
+  const raw = process.env.OPENEZ_MCP_CROSS_WORKSPACE;
+  if (raw === undefined || raw === "") return undefined;
+  return TRUTHY.includes(raw.toLowerCase());
+}
+
+/**
+ * Whether MCP tools may reach registered workspaces other than the session's own project.
+ * Off by default, so text inside one repository cannot steer an agent into reading or writing
+ * another project. `OPENEZ_MCP_CROSS_WORKSPACE` wins over the `mcp.cross_workspace` setting.
+ */
+export async function isCrossWorkspaceEnabled(): Promise<boolean> {
+  const fromEnv = crossWorkspaceEnabledByEnv();
+  if (fromEnv !== undefined) return fromEnv;
+  const stored = await createRegistryRepository().getSetting(CROSS_WORKSPACE_SETTING);
+  return TRUTHY.includes((stored ?? "").toLowerCase());
+}
+
+const CROSS_WORKSPACE_HINT =
+  "Cross-workspace access is off. Run 'openez config set mcp.cross_workspace true' " +
+  "or start the MCP server with OPENEZ_MCP_CROSS_WORKSPACE=1 to allow it.";
+
+function createWorkspaceResolver(options?: { defaultPath?: string; crossWorkspace?: boolean }) {
   const defaultPath = options?.defaultPath ? path.resolve(options.defaultPath) : undefined;
+
+  async function crossWorkspaceAllowed(): Promise<boolean> {
+    return options?.crossWorkspace ?? (await isCrossWorkspaceEnabled());
+  }
 
   async function resolveWorkspaceById(workspaceId: string): Promise<WorkspaceLike> {
     const registry = createRegistryRepository();
@@ -189,75 +221,121 @@ function createWorkspaceResolver(options?: { defaultPath?: string }) {
     return workspace;
   }
 
-  async function resolveDefaultWorkspace(): Promise<WorkspaceLike> {
+  /** The project this MCP session runs in, or null when the session is outside any project. */
+  async function findSessionWorkspace(): Promise<WorkspaceLike | null> {
     const registry = createRegistryRepository();
     const searchRoot = defaultPath ?? process.cwd();
     const localConfig = await findLocalWorkspaceConfig(searchRoot);
 
     if (localConfig) {
       const workspace = await registry.getWorkspace(localConfig.workspaceId);
-      if (workspace) {
+      // The local file is only a hint: the registry entry must be this same directory.
+      if (registryWorkspaceMatchesRoot(workspace, localConfig.rootPath)) {
         return workspace;
       }
     }
 
     const byPath = await registry.getWorkspaceByPath(path.resolve(searchRoot));
-    if (byPath) {
+    if (byPath && registryWorkspaceMatchesRoot(byPath, searchRoot)) {
       return byPath;
     }
+    return null;
+  }
 
+  async function resolveDefaultWorkspace(): Promise<WorkspaceLike> {
+    const session = await findSessionWorkspace();
+    if (session) return session;
+
+    const registry = createRegistryRepository();
     const workspaces = await registry.listWorkspaces();
-    if (workspaces.length === 1) return workspaces[0];
-
     if (workspaces.length === 0) {
       throw new Error(
         "No workspace registered. Run 'openez init <path>' or pass 'workspaceId' or 'path'.",
       );
     }
 
+    if (!(await crossWorkspaceAllowed())) {
+      throw new Error(
+        `This project is not indexed. Run 'openez init' in the project folder. ${CROSS_WORKSPACE_HINT}`,
+      );
+    }
+
+    if (workspaces.length === 1) return workspaces[0];
+
     throw new Error(
       `Multiple workspaces found. Specify 'workspaceId' or 'path' to disambiguate. Available: ${workspaces.map((w) => `'${w.id}'`).join(", ")}`,
     );
   }
 
+  /** Throws unless every workspace is the session's own, when cross-workspace access is off. */
+  async function assertWithinSession(workspaces: WorkspaceLike[]): Promise<void> {
+    if (await crossWorkspaceAllowed()) return;
+    const session = await findSessionWorkspace();
+    const outside = workspaces.filter(
+      (workspace) =>
+        !session ||
+        (workspace.id !== session.id && !isSameRealPath(workspace.rootPath, session.rootPath)),
+    );
+    if (outside.length > 0) {
+      throw new Error(
+        `Workspace ${outside.map((w) => `'${w.id}'`).join(", ")} is not the current project. ${CROSS_WORKSPACE_HINT}`,
+      );
+    }
+  }
+
+  async function resolveReadWorkspacesUnchecked(input: {
+    workspaceIds?: string[];
+    workspaceId?: string;
+    paths?: string[];
+    path?: string;
+  }): Promise<WorkspaceLike[]> {
+    if (countDefinedScopes(input) > 1) {
+      throw new Error(
+        "Pass only one workspace selector type at a time: workspaceIds, workspaceId, paths, or path.",
+      );
+    }
+
+    if (input.workspaceIds && input.workspaceIds.length > 0) {
+      return dedupeById(
+        await Promise.all(
+          input.workspaceIds.map((workspaceId) => resolveWorkspaceById(workspaceId)),
+        ),
+      );
+    }
+
+    if (input.paths && input.paths.length > 0) {
+      return dedupeById(
+        await Promise.all(
+          input.paths.map((workspacePath) => resolveWorkspaceByPath(workspacePath)),
+        ),
+      );
+    }
+
+    if (input.workspaceId) {
+      return [await resolveWorkspaceById(input.workspaceId)];
+    }
+
+    if (input.path) {
+      return [await resolveWorkspaceByPath(input.path)];
+    }
+
+    return [await resolveDefaultWorkspace()];
+  }
+
   return {
+    crossWorkspaceAllowed,
+    findSessionWorkspace,
+    assertWithinSession,
+
     async resolveReadWorkspaces(input: {
       workspaceIds?: string[];
       workspaceId?: string;
       paths?: string[];
       path?: string;
     }): Promise<WorkspaceLike[]> {
-      if (countDefinedScopes(input) > 1) {
-        throw new Error(
-          "Pass only one workspace selector type at a time: workspaceIds, workspaceId, paths, or path.",
-        );
-      }
-
-      if (input.workspaceIds && input.workspaceIds.length > 0) {
-        return dedupeById(
-          await Promise.all(
-            input.workspaceIds.map((workspaceId) => resolveWorkspaceById(workspaceId)),
-          ),
-        );
-      }
-
-      if (input.paths && input.paths.length > 0) {
-        return dedupeById(
-          await Promise.all(
-            input.paths.map((workspacePath) => resolveWorkspaceByPath(workspacePath)),
-          ),
-        );
-      }
-
-      if (input.workspaceId) {
-        return [await resolveWorkspaceById(input.workspaceId)];
-      }
-
-      if (input.path) {
-        return [await resolveWorkspaceByPath(input.path)];
-      }
-
-      return [await resolveDefaultWorkspace()];
+      const workspaces = await resolveReadWorkspacesUnchecked(input);
+      if (countDefinedScopes(input) > 0) await assertWithinSession(workspaces);
+      return workspaces;
     },
 
     async resolveWriteWorkspace(input: {
@@ -267,9 +345,12 @@ function createWorkspaceResolver(options?: { defaultPath?: string }) {
       if (input.workspaceId && input.path) {
         throw new Error("Pass either workspaceId or path, not both.");
       }
-      if (input.workspaceId) return resolveWorkspaceById(input.workspaceId);
-      if (input.path) return resolveWorkspaceByPath(input.path);
-      return resolveDefaultWorkspace();
+      let workspace: WorkspaceLike;
+      if (input.workspaceId) workspace = await resolveWorkspaceById(input.workspaceId);
+      else if (input.path) workspace = await resolveWorkspaceByPath(input.path);
+      else return resolveDefaultWorkspace();
+      await assertWithinSession([workspace]);
+      return workspace;
     },
   };
 }
@@ -284,6 +365,11 @@ type McpServerOptions = {
    * agent cannot reach them by name; the CLI (`openez remove`) is the normal path.
    */
   adminTools?: boolean;
+  /**
+   * Let tools reach registered workspaces other than the session's project. Defaults to
+   * OPENEZ_MCP_CROSS_WORKSPACE, then the `mcp.cross_workspace` registry setting (off).
+   */
+  crossWorkspace?: boolean;
 };
 
 /** Tools that change or delete workspace data and are hidden from agents by default. */
@@ -905,7 +991,19 @@ export function createMcpServer(options?: McpServerOptions) {
     switch (request.params.name) {
       case "list_workspaces": {
         const registry = createRegistryRepository();
-        return jsonResponse(await registry.listWorkspaces());
+        if (await resolver.crossWorkspaceAllowed()) {
+          return jsonResponse(await registry.listWorkspaces());
+        }
+        // Without cross-workspace access, other registered projects stay out of view.
+        const session = await resolver.findSessionWorkspace();
+        if (session) {
+          const current = await registry.getWorkspace(session.id);
+          return jsonResponse([current ?? session]);
+        }
+        return jsonResponse({
+          workspaces: [],
+          hint: `This project is not indexed. Run 'openez init' in the project folder. ${CROSS_WORKSPACE_HINT}`,
+        });
       }
       case "code_query":
       case "memory_query": {
@@ -1151,6 +1249,17 @@ export function createMcpServer(options?: McpServerOptions) {
         if (!input.workspaceId && !input.path) {
           return jsonResponse({ error: "Pass an explicit workspaceId or path." });
         }
+        const registry = createRegistryRepository();
+        const target = input.workspaceId
+          ? await registry.getWorkspace(input.workspaceId)
+          : await registry.getWorkspaceByPath(path.resolve(input.path!));
+        if (target) {
+          try {
+            await resolver.assertWithinSession([target]);
+          } catch (err) {
+            return jsonResponse({ error: err instanceof Error ? err.message : String(err) });
+          }
+        }
         const report = await removeWorkspace({
           id: input.workspaceId,
           rootPath: input.path ? path.resolve(input.path) : undefined,
@@ -1329,12 +1438,22 @@ const WATCH_ENABLED = ["1", "true", "yes"].includes(
   (process.env.OPENEZ_MCP_WATCH ?? "").toLowerCase(),
 );
 
-/** Nearest ancestor (or self) holding `.git` — a directory, or a file in a linked worktree. */
-function findGitRoot(startPath: string): string | null {
-  for (let dir = startPath; ; dir = path.dirname(dir)) {
-    if (fs.existsSync(path.join(dir, ".git"))) return dir;
-    if (path.dirname(dir) === dir) return null;
+/**
+ * The registered workspace that contains `searchRoot`: through the nearest `.openez/workspace.json`
+ * whose registry entry is that same directory, or a registry entry at exactly this path.
+ */
+async function findRegisteredWorkspace(searchRoot: string) {
+  const registry = createRegistryRepository();
+  const localConfig = await findLocalWorkspaceConfig(searchRoot);
+  if (localConfig) {
+    const workspace = await registry.getWorkspace(localConfig.workspaceId);
+    if (workspace && registryWorkspaceMatchesRoot(workspace, localConfig.rootPath)) {
+      return workspace;
+    }
   }
+  const byPath = await registry.getWorkspaceByPath(searchRoot);
+  if (byPath && registryWorkspaceMatchesRoot(byPath, searchRoot)) return byPath;
+  return null;
 }
 
 export async function autoIndexAndSync(searchRoot: string): Promise<void> {
@@ -1349,23 +1468,15 @@ export async function autoIndexAndSync(searchRoot: string): Promise<void> {
     return;
   }
 
-  const registry = createRegistryRepository();
-
-  // Auto-register workspace if not yet registered
-  let workspace = await registry.getWorkspaceByPath(resolvedRoot);
+  // Only a project the user registered with `openez init` (or `openez setup`) is indexed.
+  // Opening an agent inside a freshly cloned repository must not index it on its own: the clone
+  // could hold secrets or huge files the user never meant to put in an index.
+  const workspace = await findRegisteredWorkspace(resolvedRoot);
   if (!workspace) {
-    const localConfig = await findLocalWorkspaceConfig(resolvedRoot);
-    if (localConfig) {
-      workspace = await registry.getWorkspace(localConfig.workspaceId);
-    }
-  }
-
-  if (!workspace) {
-    // Hosts launch the server from anywhere ("/", ~/.codex, $HOME, temp dirs), so only a git
-    // project is auto-registered, as its repo root. `openez init <path>` opts any other dir in.
-    const projectRoot = findGitRoot(resolvedRoot);
-    if (!projectRoot || isFilesystemRoot(projectRoot) || projectRoot === os.homedir()) return;
-    workspace = await registry.ensureWorkspace({ rootPath: projectRoot });
+    console.error(
+      `OpenEZ: ${resolvedRoot} is not an indexed project. Run 'openez init' there to index it.`,
+    );
+    return;
   }
 
   // Auto-index workspaces that have never completed an index, including legacy pending rows.
@@ -1385,13 +1496,14 @@ export async function autoIndexAndSync(searchRoot: string): Promise<void> {
 
   // Start file watcher for opt-in auto-sync.
   const debounceTimer: ReturnType<typeof setTimeout> | null = null;
-  const watcher = chokidar.watch(resolvedRoot, {
-    ignored: createWatchIgnore(resolvedRoot),
+  const watchRoot = workspace.rootPath;
+  const watcher = chokidar.watch(watchRoot, {
+    ignored: createWatchIgnore(watchRoot),
     ignoreInitial: true,
     persistent: true,
   });
 
-  activeWatcher = { watcher, workspaceId: workspace.id, rootPath: resolvedRoot, debounceTimer };
+  activeWatcher = { watcher, workspaceId: workspace.id, rootPath: watchRoot, debounceTimer };
 
   const triggerReindex = () => {
     const current = activeWatcher;

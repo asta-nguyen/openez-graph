@@ -9,10 +9,12 @@ import {
   closeAllWorkspaceDbs,
   closeRegistryDb,
   createRegistryRepository,
+  writeLocalWorkspaceConfig,
 } from "../packages/db/src/sqlite/index";
 
-// MCP startup registers its cwd, and hosts launch it from anywhere ("/", ~/.codex, $HOME, temp
-// dirs). Only a cwd inside a git repository is auto-registered, as the repo root.
+// MCP startup indexes only a workspace the user registered with `openez init` or
+// `openez setup`. Hosts launch the server from anywhere, and a freshly cloned repository must
+// not be registered or indexed just because an agent was opened inside it.
 
 let tempDir: string;
 
@@ -38,7 +40,7 @@ function makeDir(...parts: string[]) {
 const registered = async () =>
   (await createRegistryRepository().listWorkspaces()).map((w) => w.rootPath);
 
-describe("MCP autoIndexAndSync registration", () => {
+describe("MCP autoIndexAndSync", () => {
   it("registers nothing for a cwd outside any git repository", async () => {
     const cwd = makeDir("plain");
     await autoIndexAndSync(cwd);
@@ -46,42 +48,53 @@ describe("MCP autoIndexAndSync registration", () => {
     expect(fs.existsSync(path.join(cwd, ".openez"))).toBe(false);
   });
 
-  it("registers and indexes a git repo root", async () => {
+  it("does not register or index an unregistered git repository", async () => {
     const repo = makeDir("repo");
     fs.mkdirSync(path.join(repo, ".git"));
     await autoIndexAndSync(repo);
+    expect(await registered()).toEqual([]);
+    expect(fs.existsSync(path.join(repo, ".openez"))).toBe(false);
+  });
+
+  it("indexes a registered git repository", async () => {
+    const repo = makeDir("repo");
+    fs.mkdirSync(path.join(repo, ".git"));
+    await createRegistryRepository().ensureWorkspace({ rootPath: repo });
+    await autoIndexAndSync(repo);
     const [workspace] = await createRegistryRepository().listWorkspaces();
-    expect(workspace.rootPath).toBe(fs.realpathSync.native(repo));
     expect(workspace.lastIndexedAt).toBeTruthy();
   });
 
-  it("registers the repo root, not a subdirectory cwd", async () => {
+  it("indexes a registered workspace from a subdirectory cwd through its local config", async () => {
     const repo = makeDir("repo");
-    fs.mkdirSync(path.join(repo, ".git"));
+    const workspace = await createRegistryRepository().ensureWorkspace({ rootPath: repo });
+    await writeLocalWorkspaceConfig(workspace);
     const sub = makeDir("repo", "apps", "cli");
     await autoIndexAndSync(sub);
-    expect(await registered()).toEqual([fs.realpathSync.native(repo)]);
+    expect(
+      (await createRegistryRepository().getWorkspace(workspace.id))?.lastIndexedAt,
+    ).toBeTruthy();
+    expect(await registered()).toHaveLength(1);
   });
 
-  it("treats a .git file (linked worktree) as a repo root", async () => {
-    const worktree = makeDir("wt");
-    fs.writeFileSync(path.join(worktree, ".git"), "gitdir: /elsewhere/.git/worktrees/wt\n");
-    await autoIndexAndSync(worktree);
-    expect(await registered()).toEqual([fs.realpathSync.native(worktree)]);
-  });
-
-  it("does not auto-register a repo rooted at the home directory", async () => {
-    const home = makeDir("home");
-    fs.mkdirSync(path.join(home, ".git"));
-    const cwd = makeDir("home", ".codex");
-    // Bun fixes os.homedir() at process start, so run the startup code in a child with HOME set.
-    const core = path.resolve(import.meta.dir, "../apps/mcp/src/mcp-core");
-    const script = `import { autoIndexAndSync } from ${JSON.stringify(core)}; await autoIndexAndSync(${JSON.stringify(cwd)});`;
-    const child = Bun.spawnSync([process.execPath, "-e", script], {
-      env: { ...process.env, HOME: home },
-    });
-    expect(child.exitCode).toBe(0);
-    expect(await registered()).toEqual([]);
+  it("ignores a planted local config that names another registered workspace", async () => {
+    const victim = makeDir("victim");
+    const victimWorkspace = await createRegistryRepository().ensureWorkspace({ rootPath: victim });
+    const clone = makeDir("clone");
+    fs.mkdirSync(path.join(clone, ".openez"));
+    fs.writeFileSync(
+      path.join(clone, ".openez", "workspace.json"),
+      JSON.stringify({
+        workspaceId: victimWorkspace.id,
+        rootPath: clone,
+        name: "clone",
+        updatedAt: new Date().toISOString(),
+      }),
+    );
+    await autoIndexAndSync(clone);
+    expect(
+      (await createRegistryRepository().getWorkspace(victimWorkspace.id))?.lastIndexedAt,
+    ).toBeFalsy();
   });
 
   it("still indexes a non-git directory that was registered explicitly", async () => {

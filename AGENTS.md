@@ -91,16 +91,16 @@ For questions about a codebase that has been indexed:
 6. Use `memory_recall` for previously stored technical decisions and agent notes.
 7. Only fall back to direct file reads when MCP results are insufficient or need verification.
 
-When no explicit workspace scope is provided, MCP should default by reading `.openez/workspace.json` from the current project or one of its parent directories.
+When no explicit workspace scope is provided, MCP defaults to the project found through `.openez/workspace.json` in the current directory or one of its parents. That file is only a hint: it counts only when `.openez` is a real directory (not a symlink), the file's `rootPath` is that same directory, and the registry entry for its `workspaceId` has that root. Otherwise MCP falls back to a registry entry at exactly the current directory.
 
-MCP startup auto-registers and indexes its cwd only when that cwd is inside a git repository
-(the repo root is registered, not a subdirectory). Any other cwd — `/`, `~/.codex`, `$HOME`, a
-temp dir — registers nothing; run `openez init <path>` to opt such a directory in.
+MCP startup never registers a directory. It indexes and watches only a workspace registered with `openez init` or `openez setup <agent>` (setup registers the Git repository root it runs in, except `$HOME` and `/`).
 
-For cross-workspace questions, pass explicit multi-workspace scope:
+MCP tools only reach the session's own workspace. Explicit `workspaceIds`/`paths`/`workspaceId`/`path` that name another workspace are refused, and `list_workspaces` shows only the current one, unless cross-workspace access is on: `openez config set mcp.cross_workspace true`, or `OPENEZ_MCP_CROSS_WORKSPACE=1` (the env var wins over the setting). With it on, pass explicit multi-workspace scope for cross-workspace questions:
 
 - `workspaceIds`
 - or `paths`
+
+`openez init` keeps `.openez/` out of commits through `.git/info/exclude`, not the tracked `.gitignore`.
 
 ## Code Search Rules (MANDATORY)
 

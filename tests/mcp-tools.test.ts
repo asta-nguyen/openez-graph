@@ -60,7 +60,10 @@ async function createIndexedWorkspace(id: string, rootPath: string) {
   return workspace;
 }
 
-async function connectClient(defaultPath: string, options?: { adminTools?: boolean }) {
+async function connectClient(
+  defaultPath: string,
+  options?: { adminTools?: boolean; crossWorkspace?: boolean },
+) {
   const server = createMcpServer({ defaultPath, version: "test", build: "test", ...options });
   const client = new Client({ name: "test-client", version: "1.0.0" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -207,7 +210,7 @@ describe("MCP agent contracts", () => {
         "export function target(value: string) { return value.trim().toUpperCase(); }\n",
       );
 
-      const { client, server } = await connectClient(tempRoot);
+      const { client, server } = await connectClient(tempRoot, { crossWorkspace: true });
       try {
         const singleBody = toolJson(
           await client.callTool({
@@ -485,7 +488,8 @@ describe("MCP agent contracts", () => {
   });
 
   it("does not re-index an already indexed empty workspace on restart", async () => {
-    fs.mkdirSync(path.join(tempRoot, ".git")); // MCP startup only auto-registers git projects
+    // MCP startup only indexes a workspace the user registered with `openez init`.
+    await createRegistryRepository().ensureWorkspace({ rootPath: tempRoot });
     await startSourceMcp(tempRoot);
     const workspace = await createRegistryRepository().getWorkspaceByPath(tempRoot);
     expect(workspace?.lastIndexedAt).toBeTruthy();
@@ -520,7 +524,7 @@ describe("MCP agent contracts", () => {
     try {
       const second = await createIndexedWorkspace("second", secondRoot);
       const third = await createIndexedWorkspace("third", thirdRoot);
-      const { client, server } = await connectClient(tempRoot);
+      const { client, server } = await connectClient(tempRoot, { crossWorkspace: true });
       try {
         expect(client.getServerVersion()?.version).toBe("test+test");
         const text = textResult(
@@ -632,7 +636,7 @@ describe("MCP agent contracts", () => {
     fs.mkdirSync(secondRoot, { recursive: true });
     await createIndexedWorkspace("context-a", tempRoot);
     await createIndexedWorkspace("context-b", secondRoot);
-    const { client, server } = await connectClient(tempRoot);
+    const { client, server } = await connectClient(tempRoot, { crossWorkspace: true });
     try {
       const text = textResult(
         await client.callTool({
@@ -763,7 +767,7 @@ describe("remove_workspace", () => {
   it("removes registry entry and .openez dir when confirm is true", async () => {
     const rootPath = path.join(tempRoot, "victim2");
     await createIndexedWorkspace("victim2", rootPath);
-    const { client } = await connectClient(tempRoot, { adminTools: true });
+    const { client } = await connectClient(rootPath, { adminTools: true });
 
     const result = await client.callTool({
       name: "remove_workspace",

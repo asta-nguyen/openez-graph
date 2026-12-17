@@ -20,6 +20,6 @@ Then, as needed:
 - list_workspaces: only to find a workspace id when working across several projects.
 - index_workspace: rarely needed; read tools pick up changed files on their own.
 
-Scope: with no workspaceId or path, tools use the current project's workspace. Pass path (a project root) to target another registered project.
+Scope: with no workspaceId or path, tools use the current project's workspace. Other registered projects are reachable only after the user turns on cross-workspace access in the openez config.
 
 Fallback: if a tool says the project is not registered or not indexed, or results are empty or clearly unrelated, use your normal search and file tools. Use grep for exact strings and regexes (error messages, config keys). Index results are navigation: read the current source before you edit.`;
