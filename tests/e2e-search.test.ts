@@ -287,4 +287,33 @@ describe("end-to-end search pipeline", () => {
       }),
     ).rejects.toThrow("Memory 'missing-memory' not found");
   });
+
+  it("rejects notes over the size limits", async () => {
+    await setupWorkspaceWithContent();
+
+    await expect(
+      memoryWrite({ workspaceId: "test-e2e", title: "t".repeat(201), content: "ok" }),
+    ).rejects.toThrow("title must be at most 200 characters");
+    await expect(
+      memoryWrite({ workspaceId: "test-e2e", title: "ok", content: "c".repeat(4001) }),
+    ).rejects.toThrow("content must be at most 4000 characters");
+    await expect(
+      memoryWrite({
+        workspaceId: "test-e2e",
+        title: "ok",
+        content: "ok",
+        tags: Array.from({ length: 21 }, (_, index) => `tag${index}`),
+      }),
+    ).rejects.toThrow("at most 20 tags");
+    await expect(
+      memoryWrite({ workspaceId: "test-e2e", title: "ok", content: "ok", tags: ["x".repeat(51)] }),
+    ).rejects.toThrow("each tag must be at most 50 characters");
+
+    const atLimit = await memoryWrite({
+      workspaceId: "test-e2e",
+      title: "t".repeat(200),
+      content: "c".repeat(4000),
+    });
+    expect(atLimit.id).toBeTruthy();
+  });
 });
