@@ -1581,10 +1581,17 @@ export async function indexWorkspace(input: {
           try {
             if (indexingLeaseLost)
               throw new Error(`Indexing lease lost for workspace '${workspace.id}'`);
+            const progress = indexingProgress.get(workspace.id);
             await repo.transaction(async () => {
               await writeParsedFiles(group, progressiveResults);
+              // In the same commit as the files, for `openez status` in another process.
+              if (progress) {
+                repo.setMeta(
+                  INDEX_PROGRESS_META,
+                  JSON.stringify({ done: progress.done + group.length, total: progress.total }),
+                );
+              }
             });
-            const progress = indexingProgress.get(workspace.id);
             if (progress) {
               for (const task of group) progress.pending.delete(task.relativePath);
               progress.done += group.length;
@@ -1605,6 +1612,7 @@ export async function indexWorkspace(input: {
           total: parseTasks.length,
           pending: new Map(parseTasks.map((task) => [task.relativePath, task.mtimeMs])),
         });
+        repo.setMeta(INDEX_PROGRESS_META, JSON.stringify({ done: 0, total: parseTasks.length }));
       }
       const parseResults = await parseTaskBatch(
         parseTasks,
@@ -1627,6 +1635,10 @@ export async function indexWorkspace(input: {
       );
       while (writing) await writing;
       if (writeError !== undefined) throw writeError;
+      if (progressive) {
+        repo.setMeta(INDEX_PROGRESS_META, "");
+        indexingProgress.delete(workspace.id);
+      }
 
       // A true no-op never changes SQLite write pragmas or FTS triggers.
       process.stderr.write(
@@ -1791,6 +1803,27 @@ export interface IndexingProgress {
   pending: Map<string, number>;
 }
 const indexingProgress = new Map<string, IndexingProgress>();
+/**
+ * Workspace meta key holding `{ done, total }` while a first index runs (empty otherwise), for
+ * readers in other processes; shown only while the registry says indexing is running.
+ */
+export const INDEX_PROGRESS_META = "index_progress";
+
+/** The progress a first index (in any process) last committed, or null when none is stored. */
+export function readIndexProgress(repo: {
+  getMeta(key: string): string | null;
+}): { done: number; total: number } | null {
+  const raw = repo.getMeta(INDEX_PROGRESS_META);
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw) as { done?: unknown; total?: unknown };
+    return typeof value.done === "number" && typeof value.total === "number"
+      ? { done: value.done, total: value.total }
+      : null;
+  } catch {
+    return null;
+  }
+}
 /** Files written in each committed batch of a first index. */
 const PROGRESSIVE_WRITE_FILES = 32;
 

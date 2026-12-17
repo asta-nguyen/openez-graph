@@ -9,7 +9,11 @@ import {
   createRegistryRepository,
   createWorkspaceRepository,
 } from "../packages/db/src/sqlite";
-import { getIndexingProgress, indexWorkspace } from "../packages/indexer/src/index-workspace";
+import {
+  getIndexingProgress,
+  indexWorkspace,
+  readIndexProgress,
+} from "../packages/indexer/src/index-workspace";
 
 let root: string;
 const FILES = 200;
@@ -41,7 +45,7 @@ describe("first index", () => {
   it("commits files in batches while parsing, so search answers before it finishes", async () => {
     const workspace = await createRegistryRepository().ensureWorkspace({ rootPath: root });
     const repo = createWorkspaceRepository(root);
-    const seen: Array<{ documents: number; done: number; pending: number }> = [];
+    const seen: Array<{ documents: number; done: number; pending: number; stored?: number }> = [];
     let searchedEarly = false;
     const summary = await indexWorkspace({
       workspaceId: workspace.id,
@@ -49,7 +53,12 @@ describe("first index", () => {
         const progress = getIndexingProgress(workspace.id);
         if (!progress) return;
         const documents = await repo.getDocumentCount();
-        seen.push({ documents, done: progress.done, pending: progress.pending.size });
+        seen.push({
+          documents,
+          done: progress.done,
+          pending: progress.pending.size,
+          stored: readIndexProgress(repo)?.done,
+        });
         if (!searchedEarly && documents > 0 && documents < FILES) {
           const [committed] = await repo.queryRaw("SELECT path FROM documents LIMIT 1");
           const name = path.basename(String(committed!.path), ".ts").replace("f", "handler");
@@ -66,10 +75,13 @@ describe("first index", () => {
     expect(partial.length).toBeGreaterThan(0);
     for (const entry of seen) {
       expect(entry.documents).toBe(entry.done);
+      // Stored for other processes in the same commit as the files.
+      expect(entry.stored).toBe(entry.documents);
       expect(entry.pending).toBe(FILES - entry.done);
     }
     expect(searchedEarly).toBe(true);
     expect(getIndexingProgress(workspace.id)).toBeNull();
+    expect(readIndexProgress(repo)).toBeNull();
   }, 60_000);
 
   it("updates an existing index in one transaction", async () => {

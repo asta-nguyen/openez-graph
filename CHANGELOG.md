@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The MCP server answers the client right away instead of after the first index of a registered workspace that has none (sqlalchemy: 10.8 s to 0.3 s), and `code_query` answers while that index is still running: from the files committed so far plus a plain-text scan (at most 300 ms) of the rest, and the response reports `indexing` progress (`filesIndexed`, `filesTotal`, `percent`). Callers and callees come back once the index finishes. From server start in an unindexed repository, the first `code_query` answered after 0.9 s on sqlalchemy (11.1 s before) and 0.8 s on hugo (5.4 s before).
+- `openez status` shows `Progress: N/M files (P%)` while a first index runs, whichever process runs it.
 - Indexing a new checkout of a repository (a Git worktree) starts from a copy of another checkout's index, so only the files that differ are parsed. `openez reindex` does not copy.
 - `benchmarks/scripts/run-perf-all.sh` times the cold index, the first answer, the edit loop and seeding a new worktree on one pinned public repository per supported language (`benchmarks/perf-repos.json`).
 

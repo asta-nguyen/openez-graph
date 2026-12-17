@@ -32,6 +32,7 @@ import {
   ensureOpenezIgnore,
   indexWorkspace,
   indexWorkspaceWithGraph,
+  readIndexProgress,
   resolveFileSizeLimits,
   resolveMaxFileBytes,
   resolveSerialParseBytes,
@@ -464,6 +465,12 @@ program
     console.log(`  Path:      ${workspace.rootPath}`);
     console.log(`  Status:    ${workspace.status}`);
     console.log(`  Index:     ${workspace.indexingStatus}`);
+    const progress = workspace.indexingStatus === "running" ? readIndexProgress(repo) : null;
+    if (progress) {
+      console.log(
+        `  Progress:  ${progress.done}/${progress.total} files (${Math.floor((100 * progress.done) / Math.max(progress.total, 1))}%)`,
+      );
+    }
     console.log(`  Documents: ${docCount}`);
     console.log(`  Chunks:    ${chunkCountResult}`);
     console.log(`  Nodes:     ${nodeCount}`);
