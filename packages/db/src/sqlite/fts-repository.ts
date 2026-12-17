@@ -3,6 +3,20 @@ import { safeParseJson, sanitizeFtsQuery } from "./utils";
 
 export const FTS_SCHEMA_VERSION = "2";
 
+/**
+ * `index_meta` key: "clean" while chunks_fts is known to match chunks with its triggers in place.
+ * Whatever drops the triggers marks it "dirty" first (in the same transaction, when there is one),
+ * so opening the database runs the full FTS consistency check only after a write that may have
+ * been interrupted.
+ */
+export const FTS_STATE_KEY = "fts_state";
+
+export function setFtsState(native: NativeDatabase, state: "clean" | "dirty"): void {
+  native
+    .prepare("INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)")
+    .run(FTS_STATE_KEY, state);
+}
+
 export function composeFtsSearchText(content: string, metadata: string): string {
   const parsed = safeParseJson(metadata, {}) as { searchText?: unknown };
   const searchText = typeof parsed.searchText === "string" ? parsed.searchText.trim() : "";
@@ -172,6 +186,7 @@ export function createFtsOps(native: NativeDatabase, stmts: FtsStmts, deps: FtsO
     },
 
     dropFtsTriggers(): void {
+      setFtsState(native, "dirty");
       native.exec("DROP TRIGGER IF EXISTS chunks_fts_insert");
       native.exec("DROP TRIGGER IF EXISTS chunks_fts_delete");
       native.exec("DROP TRIGGER IF EXISTS chunks_fts_update");
@@ -282,6 +297,7 @@ export function createFtsOps(native: NativeDatabase, stmts: FtsStmts, deps: FtsO
     restoreFtsTriggers(): void {
       repairChunksFts(native);
       restoreFtsTriggerDefinitions(native);
+      setFtsState(native, "clean");
     },
 
     deleteStaleFtsRows(): void {
@@ -290,6 +306,7 @@ export function createFtsOps(native: NativeDatabase, stmts: FtsStmts, deps: FtsO
 
     restoreFtsTriggersOnly(options?: { withinTransaction?: boolean }): void {
       restoreFtsTriggerDefinitions(native, options);
+      setFtsState(native, "clean");
     },
 
     // ── Reset ──
@@ -299,6 +316,7 @@ export function createFtsOps(native: NativeDatabase, stmts: FtsStmts, deps: FtsO
       // deletion fires the FTS delete trigger which does a full scan of the
       // FTS shadow tables (chunk_id is UNINDEXED in FTS5). On a 92K-chunk
       // workspace this turned a ~1s reset into >5 minutes.
+      setFtsState(native, "dirty");
       native.exec("DROP TRIGGER IF EXISTS chunks_fts_insert");
       native.exec("DROP TRIGGER IF EXISTS chunks_fts_delete");
       native.exec("DROP TRIGGER IF EXISTS chunks_fts_update");

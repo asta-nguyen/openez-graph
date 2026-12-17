@@ -9,6 +9,8 @@ import { createNativeDatabase } from "./database-loader";
 import {
   composeFtsSearchTextSql,
   repairChunksFts,
+  FTS_STATE_KEY,
+  setFtsState,
   FTS_SCHEMA_VERSION,
   restoreFtsTriggerDefinitions,
 } from "./fts-repository";
@@ -170,6 +172,11 @@ export function initializeWorkspaceSchema(sqlite: ReturnType<typeof createNative
       );
     }
 
+    const ftsState = (
+      sqlite.prepare("SELECT value FROM index_meta WHERE key = ?").get(FTS_STATE_KEY) as
+        | { value: string }
+        | undefined
+    )?.value;
     const hasFts =
       (
         sqlite
@@ -206,7 +213,9 @@ export function initializeWorkspaceSchema(sqlite: ReturnType<typeof createNative
         sqlite.prepare("SELECT count(*) as c FROM chunks_fts").get() as { c: number }
       ).c;
       let ftsInSync = chunkCount === ftsCount;
-      if (ftsInSync) {
+      // The full check scans the whole FTS table (0.2 s on a 45k-chunk index), so it runs only
+      // when the last write that dropped the triggers may not have finished.
+      if (ftsInSync && ftsState !== "clean") {
         // Scan FTS once and use chunks' PRIMARY KEY for the join. This is
         // O(n), unlike the old chunks -> FTS join which scans UNINDEXED
         // chunk_id once per chunk.
@@ -318,6 +327,7 @@ export function initializeWorkspaceSchema(sqlite: ReturnType<typeof createNative
     // Ensure FTS triggers exist (may be missing on DBs created before triggers
     // were added, or on fresh DBs that only ran getFullWorkspaceDdl).
     restoreFtsTriggerDefinitions(sqlite);
+    if (ftsState !== "clean") setFtsState(sqlite, "clean");
     return;
   }
 
@@ -333,6 +343,7 @@ export function initializeWorkspaceSchema(sqlite: ReturnType<typeof createNative
   sqlite
     .prepare("INSERT OR REPLACE INTO index_meta (key, value) VALUES ('fts_schema_version', ?)")
     .run(FTS_SCHEMA_VERSION);
+  setFtsState(sqlite, "clean");
 }
 
 function migrateQueryLogColumns(sqlite: ReturnType<typeof createNativeDatabase>) {

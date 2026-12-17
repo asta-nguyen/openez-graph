@@ -479,6 +479,28 @@ describe("createWorkspaceRepository", () => {
     expect(elapsedMs).toBeLessThan(1_000);
   }, 60_000);
 
+  it("marks FTS dirty while its triggers are down and clean once they are restored", async () => {
+    const ftsState = async (repo: ReturnType<typeof createWorkspaceRepository>) =>
+      (await repo.queryRaw("SELECT value FROM index_meta WHERE key = 'fts_state'"))[0]?.value;
+    const repo = createWorkspaceRepository(tempRoot);
+    expect(await ftsState(repo)).toBe("clean");
+
+    repo.dropFtsTriggers();
+    expect(await ftsState(repo)).toBe("dirty");
+    repo.restoreFtsTriggersOnly();
+    expect(await ftsState(repo)).toBe("clean");
+
+    // Triggers left down (an interrupted write): the next open checks, repairs and marks clean.
+    repo.dropFtsTriggers();
+    closeAllWorkspaceDbs();
+    const reopened = createWorkspaceRepository(tempRoot);
+    expect(await ftsState(reopened)).toBe("clean");
+    const triggers = await reopened.queryRaw(
+      "SELECT count(*) AS c FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'chunks'",
+    );
+    expect(Number(triggers[0]?.c)).toBe(3);
+  });
+
   it("converges duplicate and missing FTS rows without writing on the next open", async () => {
     const repo = createWorkspaceRepository(tempRoot);
     const docId = await repo.insertDocument({
@@ -506,6 +528,8 @@ describe("createWorkspaceRepository", () => {
       [chunkIds[0]],
     );
     await repo.executeRaw("DELETE FROM chunks_fts WHERE chunk_id = ?", [chunkIds[1]]);
+    // A write that can leave FTS like this drops the triggers first, which marks it dirty.
+    repo.dropFtsTriggers();
 
     closeAllWorkspaceDbs();
     const firstOpen = createWorkspaceRepository(tempRoot);
