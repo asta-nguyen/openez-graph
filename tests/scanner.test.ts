@@ -125,6 +125,151 @@ describe("scanWorkspaceFiles", () => {
     }
   });
 
+  it("skips common secret files by default and keeps look-alike source files", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "openez-scan-"));
+    try {
+      const secrets = [
+        ".env",
+        ".env.production",
+        "web/.env.local",
+        "prod.env",
+        ".envrc",
+        ".npmrc",
+        ".docker/config.json",
+        "appsettings.Production.json",
+        "config/database.yml",
+        "config/master.key",
+        "config/credentials.yml.enc",
+        "deploy/db-password.yaml",
+        "deploy/apiToken.json",
+        "deploy/smtp_passwd.ini",
+        "certs/server.pem",
+        "certs/server.KEY",
+        "keys/id_rsa",
+        "keys/id_ed25519_work",
+        "infra/prod.tfvars",
+        "infra/terraform.tfstate",
+        "infra/terraform.tfstate.backup",
+        "docker-compose.yml",
+        "docker-compose.prod.yaml",
+      ];
+      const kept = [
+        ".env.example",
+        ".env.production.sample",
+        "keys/id_rsa.pub",
+        "src/token.ts",
+        "src/secret.go",
+        "src/id_rsa.go",
+        "src/tokenizer.json",
+        "src/tokens.json",
+        "config/app.json",
+      ];
+      for (const file of [...secrets, ...kept]) {
+        fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        fs.writeFileSync(path.join(root, file), "x\n");
+      }
+
+      // Explicit include that matches every file, dotfiles too: only the rules decide.
+      const all = await scanWorkspaceFiles({ rootPath: root, include: "**/*\n**/.*\n**/.*/**" });
+      expect(all.map((f) => f.relativePath).sort()).toEqual([...kept].sort());
+
+      // Default include (native path when built, fast-glob otherwise).
+      const byDefault = (await scanWorkspaceFiles({ rootPath: root })).map((f) => f.relativePath);
+      expect(byDefault).toEqual([
+        "config/app.json",
+        "src/id_rsa.go",
+        "src/secret.go",
+        "src/token.ts",
+        "src/tokenizer.json",
+        "src/tokens.json",
+      ]);
+    } finally {
+      rmTempDir(root);
+    }
+  });
+
+  it("re-includes a default-skipped file with a ! line in .openezignore", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "openez-scan-"));
+    try {
+      fs.writeFileSync(path.join(root, "docker-compose.yml"), "services: {}\n");
+      fs.writeFileSync(path.join(root, "docker-compose.prod.yml"), "services: {}\n");
+      fs.writeFileSync(path.join(root, "generated.yml"), "a: 1\n");
+      fs.writeFileSync(path.join(root, "app.ts"), "export const app = 1;\n");
+      fs.writeFileSync(path.join(root, ".gitignore"), "generated.yml\n");
+      fs.writeFileSync(
+        path.join(root, ".openezignore"),
+        "!docker-compose.yml\n# cannot override .gitignore\n!generated.yml\n",
+      );
+
+      for (const include of [undefined, "**/*.ts\n**/*.yml"]) {
+        const files = await scanWorkspaceFiles({ rootPath: root, include });
+        expect(files.map((f) => f.relativePath)).toEqual(["app.ts", "docker-compose.yml"]);
+      }
+    } finally {
+      rmTempDir(root);
+    }
+  });
+
+  it("honors nested .gitignore files relative to their own directory", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "openez-scan-"));
+    try {
+      for (const file of [
+        "app.ts",
+        "gen.ts",
+        "pkg/a/gen.ts",
+        "pkg/a/keep.ts",
+        "pkg/a/out/x.ts",
+        "pkg/a/sub/out/y.ts",
+        "pkg/b/out/z.ts",
+        "pkg/b/drop.ts",
+        "pkg/b/sub/drop.ts",
+      ]) {
+        fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        fs.writeFileSync(path.join(root, file), "export const x = 1;\n");
+      }
+      // Anchored to pkg/a: only pkg/a/out, not pkg/a/sub/out or pkg/b/out.
+      fs.writeFileSync(path.join(root, "pkg", "a", ".gitignore"), "/out/\ngen.ts\n");
+      // A deeper file overrides a shallower one.
+      fs.writeFileSync(path.join(root, ".gitignore"), "drop.ts\n");
+      fs.writeFileSync(path.join(root, "pkg", "b", "sub", ".gitignore"), "!drop.ts\n");
+
+      for (const include of [undefined, "**/*.ts"]) {
+        const files = await scanWorkspaceFiles({ rootPath: root, include });
+        expect(files.map((f) => f.relativePath)).toEqual([
+          "app.ts",
+          "gen.ts",
+          "pkg/a/keep.ts",
+          "pkg/a/sub/out/y.ts",
+          "pkg/b/out/z.ts",
+          "pkg/b/sub/drop.ts",
+        ]);
+      }
+    } finally {
+      rmTempDir(root);
+    }
+  });
+
+  it("honors ! lines in .gitignore but not under an ignored directory", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "openez-scan-"));
+    try {
+      for (const file of ["logs/a.ts", "logs/keep.ts", "build-out/b.ts", "src/c.ts"]) {
+        fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        fs.writeFileSync(path.join(root, file), "export const x = 1;\n");
+      }
+      fs.writeFileSync(
+        path.join(root, ".gitignore"),
+        "logs/*\n!logs/keep.ts\nbuild-out/\n!build-out/b.ts\n",
+      );
+
+      for (const include of [undefined, "**/*.ts"]) {
+        const files = await scanWorkspaceFiles({ rootPath: root, include });
+        expect(files.map((f) => f.relativePath)).toEqual(["logs/keep.ts", "src/c.ts"]);
+      }
+    } finally {
+      rmTempDir(root);
+    }
+  });
+
   it("does not let a negated .gitignore line ignore every file", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "openez-scan-"));
     try {
