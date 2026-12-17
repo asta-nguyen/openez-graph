@@ -134,7 +134,6 @@ export function getFullWorkspaceDdl(): string {
       "CREATE INDEX IF NOT EXISTS idx_chunks_content_hash ON chunks(content_hash)",
       "CREATE INDEX IF NOT EXISTS idx_graph_nodes_type ON graph_nodes(type)",
       "CREATE INDEX IF NOT EXISTS idx_graph_nodes_label ON graph_nodes(label)",
-      "CREATE INDEX IF NOT EXISTS idx_graph_edges_from ON graph_edges(from_node_id)",
       "CREATE INDEX IF NOT EXISTS idx_graph_edges_to ON graph_edges(to_node_id)",
       "CREATE INDEX IF NOT EXISTS idx_graph_edges_type ON graph_edges(type)",
       "CREATE INDEX IF NOT EXISTS idx_embeddings_chunk_id ON embeddings(chunk_id)",
@@ -270,6 +269,10 @@ export function initializeWorkspaceSchema(sqlite: ReturnType<typeof createNative
         `CREATE UNIQUE INDEX IF NOT EXISTS idx_graph_edges_from_to_type ON graph_edges(from_node_id, to_node_id, type)`,
       );
     }
+
+    // Superseded by the unique idx_graph_edges_from_to_type, whose first column is
+    // from_node_id; the planner uses it for the same lookups.
+    sqlite.exec("DROP INDEX IF EXISTS idx_graph_edges_from");
 
     migrateQueryLogColumns(sqlite);
     migrateEmbeddingColumns(sqlite);

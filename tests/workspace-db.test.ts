@@ -40,6 +40,59 @@ describe("createWorkspaceRepository", () => {
     expect(await indexRows(createWorkspaceRepository(tempRoot))).toHaveLength(1);
   });
 
+  it("drops the redundant idx_graph_edges_from index on new and existing databases", async () => {
+    const legacyRows = (repo: ReturnType<typeof createWorkspaceRepository>) =>
+      repo.queryRaw(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_graph_edges_from'",
+      );
+    const repo = createWorkspaceRepository(tempRoot);
+    expect(await legacyRows(repo)).toHaveLength(0);
+
+    await repo.queryRaw("CREATE INDEX idx_graph_edges_from ON graph_edges(from_node_id)");
+    closeAllWorkspaceDbs();
+    expect(await legacyRows(createWorkspaceRepository(tempRoot))).toHaveLength(0);
+  });
+
+  it("restores dropped graph indexes when a large graph replace fails", async () => {
+    const repo = createWorkspaceRepository(tempRoot);
+    const graphIndexes = [
+      "idx_graph_edges_to",
+      "idx_graph_edges_type",
+      "idx_graph_nodes_label",
+      "idx_graph_nodes_type",
+    ];
+    const indexNames = async () =>
+      (
+        await repo.queryRaw(
+          `SELECT name FROM sqlite_master WHERE type = 'index'
+             AND name IN ('idx_graph_nodes_type', 'idx_graph_nodes_label',
+                          'idx_graph_edges_to', 'idx_graph_edges_type')
+           ORDER BY name`,
+        )
+      ).map((row) => String(row.name));
+    const largeNodes = Array.from({ length: 2000 }, (_, i) => ({
+      id: `n${i}`,
+      type: "symbol",
+      label: `sym${i}`,
+      metadata: "{}",
+    }));
+    expect(await indexNames()).toEqual(graphIndexes);
+
+    expect(() =>
+      repo.replaceGraphArtifacts({
+        buildEpoch: 1,
+        nodes: largeNodes,
+        edges: [{ id: "e1", fromNodeId: "n0", toNodeId: "missing", type: "calls" }],
+      }),
+    ).toThrow("1 edges to missing nodes");
+    expect(await indexNames()).toEqual(graphIndexes);
+    expect(await repo.getNodeCount()).toBe(0);
+
+    expect(repo.replaceGraphArtifacts({ buildEpoch: 2, nodes: largeNodes, edges: [] })).toBe(true);
+    expect(await indexNames()).toEqual(graphIndexes);
+    expect(await repo.getNodeCount()).toBe(2000);
+  });
+
   it("inserts and retrieves documents", async () => {
     const repo = createWorkspaceRepository(tempRoot);
 
