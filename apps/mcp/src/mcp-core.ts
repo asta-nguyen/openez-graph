@@ -272,6 +272,8 @@ function createWorkspaceResolver(options?: { defaultPath?: string; crossWorkspac
       );
     }
 
+    // With no project found for this session, falling back to "the only registered workspace"
+    // would hand the agent some other project, so that fallback needs cross-workspace access.
     if (!(await crossWorkspaceAllowed())) {
       throw new Error(
         `This project is not indexed. Run 'openez init' in the project folder. ${CROSS_WORKSPACE_HINT}`,
@@ -285,7 +287,12 @@ function createWorkspaceResolver(options?: { defaultPath?: string; crossWorkspac
     );
   }
 
-  /** Throws unless every workspace is the session's own, when cross-workspace access is off. */
+  /**
+   * Throws unless every workspace is the session's own, when cross-workspace access is off. An
+   * agent can be steered by text in the code it reads, so by default it must not be able to read
+   * or write other registered projects by naming their ID or path. Paths compare by realpath, so
+   * a symlink to another project does not count as the current one.
+   */
   async function assertWithinSession(workspaces: WorkspaceLike[]): Promise<void> {
     if (await crossWorkspaceAllowed()) return;
     const session = await findSessionWorkspace();
@@ -780,13 +787,15 @@ export function createMcpServer(options?: McpServerOptions) {
             workspaceIds: {
               type: "array",
               items: { type: "string" },
-              description: "IDs of registered workspaces",
+              description:
+                "IDs of registered workspaces; another project is refused unless cross-workspace access is on",
             },
             workspaceId: { type: "string", description: "ID of a registered workspace" },
             paths: {
               type: "array",
               items: { type: "string" },
-              description: "Filesystem paths to registered workspaces",
+              description:
+                "Filesystem paths to registered workspaces; another project is refused unless cross-workspace access is on",
             },
             path: { type: "string", description: "Filesystem path to a registered workspace" },
             query: {
@@ -965,7 +974,7 @@ export function createMcpServer(options?: McpServerOptions) {
       {
         name: "list_workspaces",
         description:
-          "List registered workspaces and their index status. Only needed to find a workspaceId or path when working across several projects; other tools default to the current project.",
+          "List registered workspaces and their index status. Shows only the current project unless cross-workspace access is on. Only needed to find a workspaceId or path when working across several projects; other tools default to the current project.",
         inputSchema: {
           type: "object",
           properties: {},
