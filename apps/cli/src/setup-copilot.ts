@@ -17,7 +17,7 @@ export function getCopilotHome(
 
 export async function setupCopilot(rootPath: string): Promise<void> {
   const resolvedPath = resolveProjectDir(rootPath);
-  const { command, args, repoRoot } = resolveCliInvocation();
+  const { command, args } = resolveCliInvocation();
   const label = MCP_SERVER_LABEL;
 
   const copilotHome = getCopilotHome();
@@ -35,11 +35,12 @@ export async function setupCopilot(rootPath: string): Promise<void> {
 
   console.log(`GitHub Copilot MCP server configured: '${label}'`);
   console.log("  Mode:    shared multi-workspace MCP (user level)");
-  console.log(`  Repo:    ${repoRoot}`);
-  console.log(`  Config:  ${configPath} (Copilot CLI; VS Code discovers it too)`);
+  console.log(`  Project: ${resolvedPath}`);
+  console.log(`  Server:  ${[command, ...args].join(" ")}`);
+  console.log(`  Config:  ${configPath} (Copilot CLI)`);
   console.log(`  Rules:   ${instructionsPath}`);
   console.log(`  Hook:    ${hookPath} (code_query reminder at session start, Copilot CLI)`);
   console.log("");
-  console.log("Restart Copilot CLI or VS Code for the changes to take effect.");
+  console.log("Restart Copilot CLI for the changes to take effect.");
   console.log("Check with: copilot mcp list");
 }

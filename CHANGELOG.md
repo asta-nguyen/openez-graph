@@ -56,6 +56,9 @@ Several defaults change for security: the MCP server only works on projects you 
 - `openez watch` and the MCP server's watcher no longer re-index after their own writes to `.openez/` (one edit could start several runs).
 - Removing files in an incremental index no longer scans the full-text index once per chunk (deleting a 300-chunk file: about 2.1 s to 50 ms).
 - File name search no longer rebuilds its path data on every query (30,000 files: 163 ms to 29 ms).
+- `openez setup <agent>` run from a subdirectory of a Git repository writes the agent's instructions and hooks at the repository root, where it registers the project, instead of in the subdirectory. Outside a Git repository it now says that nothing was registered and how to index the folder. Its output shows the project and the server command instead of the CLI's install folder.
+- CLI errors print only the message (`OPENEZ_DEBUG=1` adds the stack) instead of lines of bundled source in the standalone executable. `openez init`, `index` and `watch` refuse a symlinked `.openez` before registering the folder, and `openez init` lists skipped large files like `openez index`.
+- Install scripts: extracted files belong to the user running the script, a failed agent setup points to `openez setup --help`, and `install.ps1` checks build provenance for a version it cannot parse, like `install.sh`.
 
 ## [1.8.0] - 2026-12-16
 

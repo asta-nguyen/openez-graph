@@ -98,4 +98,53 @@ describe("openez setup registers the Git project", () => {
     expect(again.status).toBe(0);
     expect(again.stdout).not.toContain("Registered workspace");
   });
+
+  const run = (args: string[], cwd: string) =>
+    spawnSync(process.execPath, [CLI, ...args], {
+      cwd,
+      encoding: "utf8",
+      env: { ...process.env, HOME: home, AI_MEMORY_REGISTRY_DB_PATH: registryPath },
+    });
+
+  test("writes the agent's project files at the Git root when run from a subdirectory", () => {
+    const repo = path.join(tempRoot, "repo");
+    const subdir = path.join(repo, "src");
+    fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+    fs.mkdirSync(subdir, { recursive: true });
+
+    const result = run(["setup", "claude"], subdir);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain(`Project: ${repo}`);
+    expect(fs.existsSync(path.join(repo, "CLAUDE.md"))).toBe(true);
+    expect(fs.existsSync(path.join(repo, ".claude", "settings.local.json"))).toBe(true);
+    expect(fs.existsSync(path.join(subdir, "CLAUDE.md"))).toBe(false);
+    expect(fs.existsSync(path.join(subdir, ".claude"))).toBe(false);
+  });
+
+  test("says nothing was registered outside a Git repository", async () => {
+    const folder = path.join(tempRoot, "plain");
+    fs.mkdirSync(folder);
+
+    const result = run(["setup", "kiro", folder], folder);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("is not inside a Git repository, so no project was registered");
+    expect(await workspaceAt(folder)).toBeNull();
+  });
+
+  test("refuses a symlinked .openez before registering the folder, with only the message", async () => {
+    const project = path.join(tempRoot, "planted");
+    const elsewhere = path.join(tempRoot, "elsewhere");
+    fs.mkdirSync(project);
+    fs.mkdirSync(elsewhere);
+    fs.symlinkSync(elsewhere, path.join(project, ".openez"));
+
+    for (const command of ["init", "index"]) {
+      const result = run([command, project], project);
+      expect(result.status).toBe(1);
+      expect(result.stderr.trim().startsWith("Error: Refusing to use")).toBe(true);
+      expect(result.stderr).not.toContain("    at ");
+    }
+    expect(await workspaceAt(project)).toBeNull();
+    expect(fs.readdirSync(elsewhere)).toEqual([]);
+  });
 });

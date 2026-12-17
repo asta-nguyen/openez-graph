@@ -16,7 +16,7 @@ export function getGeminiSettingsPath(homeDir = os.homedir()): string {
 
 export async function setupGemini(rootPath: string): Promise<void> {
   const resolvedPath = resolveProjectDir(rootPath);
-  const { command, args, repoRoot } = resolveCliInvocation();
+  const { command, args } = resolveCliInvocation();
   const label = MCP_SERVER_LABEL;
 
   const settingsPath = getGeminiSettingsPath();
@@ -29,7 +29,8 @@ export async function setupGemini(rootPath: string): Promise<void> {
 
   console.log(`Gemini CLI MCP server configured: '${label}'`);
   console.log("  Mode:    shared multi-workspace MCP (user scope)");
-  console.log(`  Repo:    ${repoRoot}`);
+  console.log(`  Project: ${resolvedPath}`);
+  console.log(`  Server:  ${[command, ...args].join(" ")}`);
   console.log(`  Config:  ${settingsPath}`);
   console.log(`  Rules:   ${instructionsPath}`);
   console.log(`  Hook:    ${settingsPath} (code_query reminder at session start)`);

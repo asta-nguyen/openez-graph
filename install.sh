@@ -147,7 +147,8 @@ else
   fi
 fi
 
-tar -xzf "$work/$archive" -C "$work"
+# -o: the files belong to the user running the script, not to the uid stored in the archive.
+tar -xzof "$work/$archive" -C "$work"
 mkdir -p "$INSTALL_DIR"
 mv "$work/openez" "$INSTALL_DIR/openez"
 chmod 755 "$INSTALL_DIR/openez"
@@ -170,7 +171,7 @@ if [ -n "$agent" ]; then
     echo ""
     info "OpenEZ Graph installed. Restart $agent to load the MCP server."
   else
-    warn "Setup for $agent failed; run 'openez setup $agent' later"
+    warn "Setup for $agent failed (see above). 'openez setup --help' lists the supported agents."
   fi
 else
   info "OpenEZ Graph installed. Next, from the project you want indexed, run:"

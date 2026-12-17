@@ -27,7 +27,7 @@ export function getDevinConfigDir(
 
 export async function setupDevin(rootPath: string): Promise<void> {
   const resolvedPath = resolveProjectDir(rootPath);
-  const { command, args, repoRoot } = resolveCliInvocation();
+  const { command, args } = resolveCliInvocation();
   const label = MCP_SERVER_LABEL;
 
   const configDir = getDevinConfigDir();
@@ -46,7 +46,8 @@ export async function setupDevin(rootPath: string): Promise<void> {
 
   console.log(`Devin CLI MCP server configured: '${label}'`);
   console.log("  Mode:    shared multi-workspace MCP (user scope)");
-  console.log(`  Repo:    ${repoRoot}`);
+  console.log(`  Project: ${resolvedPath}`);
+  console.log(`  Server:  ${[command, ...args].join(" ")}`);
   console.log(`  Config:  ${mcpConfigPath}`);
   if (removedLegacy) {
     console.log(`  Cleanup: moved the '${label}' entry out of ${settingsPath}`);

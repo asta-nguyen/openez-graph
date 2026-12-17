@@ -43,8 +43,10 @@ if (-not $version) {
 $base = "https://github.com/$repo/releases/download/v$version"
 
 # Succeeds when the version is newer than $lastUnattestedVersion (a -prerelease suffix is ignored).
+# A version that does not parse is treated as attested, so its build provenance is still checked
+# (the same as install.sh).
 function Test-AttestedVersion($v) {
-    try { return [version](($v -split '-')[0]) -gt $lastUnattestedVersion } catch { return $false }
+    try { return [version](($v -split '-')[0]) -gt $lastUnattestedVersion } catch { return $true }
 }
 
 # ── Download and verify ──
@@ -130,7 +132,7 @@ if ($Agent) {
     Write-Host "Configuring $Agent..."
     & $exe setup $Agent
     if ($LASTEXITCODE -ne 0) {
-        Warn "Setup for $Agent failed; run 'openez setup $Agent' later"
+        Warn "Setup for $Agent failed (see above). 'openez setup --help' lists the supported agents."
     } else {
         Write-Host ""
         Info "OpenEZ Graph installed. Restart $Agent to load the MCP server."

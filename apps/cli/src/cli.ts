@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 
@@ -9,6 +8,7 @@ import { Command } from "commander";
 import { getEmbeddedAssets } from "@openez-graph/config";
 
 import {
+  assertSafeLocalDataDir,
   createRegistryRepository,
   createWorkspaceRepository,
   findRegisteredWorkspace,
@@ -45,6 +45,7 @@ import {
 } from "@openez-graph/core";
 
 import { registerMemoryCommands } from "./memory-command";
+import { setupProjectRoot } from "./setup-config";
 
 let cliDir: string;
 try {
@@ -94,28 +95,19 @@ function createOpenezIgnore(rootPath: string): void {
   );
 }
 
-/** Nearest ancestor (or self) holding `.git`: a directory, or a file in a linked worktree. */
-function findGitRoot(startPath: string): string | null {
-  for (let dir = path.resolve(startPath); ; dir = path.dirname(dir)) {
-    if (fs.existsSync(path.join(dir, ".git"))) return dir;
-    if (path.dirname(dir) === dir) return null;
-  }
-}
-
-/** The Git root `openez setup` registers for `targetPath`, or null (no Git, or home / filesystem root). */
-function setupProjectRoot(targetPath: string): string | null {
-  const projectRoot = findGitRoot(targetPath);
-  if (!projectRoot || isFilesystemRoot(projectRoot) || projectRoot === os.homedir()) return null;
-  return projectRoot;
-}
-
 /**
  * `openez setup` registers the Git project it runs in, so the agent's MCP server indexes it on
  * first start. The MCP server itself never registers a folder on its own.
  */
 async function registerSetupProject(targetPath: string): Promise<void> {
   const projectRoot = setupProjectRoot(targetPath);
-  if (!projectRoot) return;
+  if (!projectRoot) {
+    console.log(
+      `${targetPath} is not inside a Git repository, so no project was registered. ` +
+        "Run 'openez init' there to index it; until then the agent's OpenEZ tools have no project to search.",
+    );
+    return;
+  }
   // Only a workspace at this exact root counts: in a nested repository, the registered parent
   // project must not stop the Git root itself from being registered.
   const registry = createRegistryRepository();
@@ -123,6 +115,8 @@ async function registerSetupProject(targetPath: string): Promise<void> {
     (await registry.getWorkspaceByPath(projectRoot)) ??
     (await findRegisteredWorkspace(projectRoot));
   if (registryWorkspaceMatchesRoot(existing, projectRoot)) return;
+  // Refuse a planted symlinked .openez before the folder is registered.
+  assertSafeLocalDataDir(getLocalWorkspaceDir(projectRoot));
   const workspace = await registry.ensureWorkspace({ rootPath: projectRoot });
   await writeLocalWorkspaceConfig(workspace);
   console.log(
@@ -172,10 +166,13 @@ program
           mode: "incremental",
         });
         console.log(JSON.stringify(summary, null, 2));
+        warnSkippedLargeFiles(summary);
       }
       return;
     }
 
+    // Refuse a planted symlinked .openez before the folder is registered.
+    assertSafeLocalDataDir(getLocalWorkspaceDir(resolvedPath));
     const workspace = await registry.ensureWorkspace({
       rootPath: resolvedPath,
     });
@@ -190,6 +187,7 @@ program
         mode: "incremental",
       });
       console.log(JSON.stringify(summary, null, 2));
+      warnSkippedLargeFiles(summary);
     }
   });
 
@@ -211,6 +209,8 @@ program
       const registry = createRegistryRepository();
       let regWorkspace = await registry.getWorkspaceByPath(resolvedPath);
       if (!regWorkspace) {
+        // Refuse a planted symlinked .openez before the folder is registered.
+        assertSafeLocalDataDir(getLocalWorkspaceDir(resolvedPath));
         regWorkspace = await registry.ensureWorkspace({ rootPath: resolvedPath });
         console.log(`Auto-registered workspace '${regWorkspace.name}' (${regWorkspace.id})`);
       }
@@ -316,6 +316,8 @@ program
 
     let workspace = await registry.getWorkspaceByPath(resolvedPath);
     if (!workspace) {
+      // Refuse a planted symlinked .openez before the folder is registered.
+      assertSafeLocalDataDir(getLocalWorkspaceDir(resolvedPath));
       workspace = await registry.ensureWorkspace({
         rootPath: resolvedPath,
       });
@@ -938,7 +940,7 @@ configCmd
 const setup = program
   .command("setup")
   .description(
-    "Configure editor/agent integrations (codex, claude, opencode, devin, gemini, antigravity, cursor, kiro, copilot)",
+    "Configure terminal agent integrations (codex, claude, opencode, devin, gemini, antigravity, cursor, kiro, copilot)",
   )
   .hook("preAction", async (_setup, action) => {
     const targetPath = path.resolve(String(action.processedArgs[0] ?? process.cwd()));
@@ -1047,9 +1049,14 @@ setup
   });
 
 program.parseAsync(process.argv).catch((error) => {
-  // A config file setup refused to touch is the user's to fix; a stack trace would only hide that.
-  if (error instanceof Error && error.name === "ConfigFileError") {
+  // Print only the message: the error is usually the user's to fix (a config file setup refused to
+  // touch, a refused symlink, no embedding provider), and in the standalone binary Bun would print
+  // lines of the bundled source before it. OPENEZ_DEBUG=1 prints the stack as well.
+  if (error instanceof Error) {
     console.error(`Error: ${error.message}`);
+    if (process.env.OPENEZ_DEBUG === "1" && error.name !== "ConfigFileError") {
+      console.error(error.stack);
+    }
   } else {
     console.error(error);
   }

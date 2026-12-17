@@ -1,5 +1,8 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+
+import { isFilesystemRoot } from "@openez-graph/db";
 
 import {
   applyEdits,
@@ -20,8 +23,27 @@ export class ConfigFileError extends Error {
   override name = "ConfigFileError";
 }
 
+/** Nearest ancestor (or self) holding `.git`: a directory, or a file in a linked worktree. */
+export function findGitRoot(startPath: string): string | null {
+  for (let dir = path.resolve(startPath); ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, ".git"))) return dir;
+    if (path.dirname(dir) === dir) return null;
+  }
+}
+
+/** The Git root `openez setup` registers for `targetPath`, or null (no Git, or home / filesystem root). */
+export function setupProjectRoot(targetPath: string): string | null {
+  const projectRoot = findGitRoot(targetPath);
+  if (!projectRoot || isFilesystemRoot(projectRoot) || projectRoot === os.homedir()) return null;
+  return projectRoot;
+}
+
 /**
- * Exits with an error unless `rootPath` is an existing directory; returns its absolute path.
+ * The directory where setup writes a project's agent files (instructions, hooks, project config).
+ * Exits with an error unless `rootPath` is an existing directory. Inside a Git repository this is
+ * the repository root, the same project `openez setup` registers, so running setup from a
+ * subdirectory does not leave the files where the agent, opened at the root, never reads them.
+ * Outside Git it is `rootPath` itself.
  */
 export function resolveProjectDir(rootPath: string): string {
   const resolvedPath = path.resolve(rootPath);
@@ -36,7 +58,7 @@ export function resolveProjectDir(rootPath: string): string {
     process.exit(1);
   }
 
-  return resolvedPath;
+  return setupProjectRoot(resolvedPath) ?? resolvedPath;
 }
 
 /**
