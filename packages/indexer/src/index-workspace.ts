@@ -736,8 +736,17 @@ function runParseWorkerPool(
   workerEntry: string,
   onResult: (id: string, result: ParseResult) => void,
   serialParseBytes: number = DEFAULT_SERIAL_PARSE_BYTES,
+  /** Adds more tasks while it runs; idle workers wait for them until its promise settles. */
+  feed?: (add: (more: ParseTask[]) => void) => Promise<void>,
 ): Promise<void> {
   const queue = [...tasks].sort((a, b) => b.sizeBytes - a.sizeBytes);
+  /** Insert keeping the queue sorted largest first. */
+  const enqueue = (task: ParseTask) => {
+    const index = queue.findIndex((queued) => queued.sizeBytes < task.sizeBytes);
+    if (index === -1) queue.push(task);
+    else queue.splice(index, 0, task);
+  };
+  let feeding = feed !== undefined;
   // The slot guards oxc AST memory; finishing a native parse builds no AST.
   const isLarge = (task: ParseTask) => !task.native && task.sizeBytes > serialParseBytes;
 
@@ -746,13 +755,16 @@ function runParseWorkerPool(
   // when only large files are left.
   let largeInFlight = false;
   const waiting: Array<() => void> = [];
-  const releaseLarge = () => {
-    largeInFlight = false;
+  const wakeAll = () => {
     for (const wake of waiting.splice(0)) wake();
   };
-  /** The next task this worker may take, null when the queue is empty, "wait" when only large files remain and one is being parsed. */
+  const releaseLarge = () => {
+    largeInFlight = false;
+    wakeAll();
+  };
+  /** The next task this worker may take, null when there are no more, "wait" when more may come or only large files remain and one is being parsed. */
   const take = (): ParseTask | null | "wait" => {
-    if (queue.length === 0) return null;
+    if (queue.length === 0) return feeding ? "wait" : null;
     if (!largeInFlight || !isLarge(queue[0]!)) return queue.shift()!;
     // The queue is sorted largest first, so the small files are at the end.
     const index = queue.findIndex((task) => !isLarge(task));
@@ -793,12 +805,7 @@ function runParseWorkerPool(
           const task = current;
           current = null;
           if (!task) return;
-          if (requeue) {
-            // Keep the queue sorted largest first.
-            const index = queue.findIndex((queued) => queued.sizeBytes < task.sizeBytes);
-            if (index === -1) queue.push(task);
-            else queue.splice(index, 0, task);
-          }
+          if (requeue) enqueue(task);
           if (isLarge(task)) releaseLarge();
         };
 
@@ -851,6 +858,17 @@ function runParseWorkerPool(
       }),
   );
 
+  if (feed) {
+    void feed((more) => {
+      for (const task of more) enqueue(task);
+      wakeAll();
+    })
+      .catch(() => {}) // the caller awaits the feed itself and sees its error
+      .finally(() => {
+        feeding = false;
+        wakeAll();
+      });
+  }
   return Promise.all(loops).then(() => {});
 }
 
@@ -887,58 +905,18 @@ export async function parseTaskBatch(
     otherTasks.push(...tasks);
   }
 
-  // Batch parse all tree-sitter files in one rayon-parallel call
-  if (batchTasks.length > 0) {
-    const _batchStart = Date.now();
-    const batchItems = batchTasks.map((t) => ({
-      language: nativeBatchLanguage(inferDocumentKind(t.relativePath).language!, t.relativePath),
-      content: t.content,
-    }));
-    // Use parseCodeBatch — rayon-parallel tree-sitter parse for Python/Go/Rust/Ruby/Java
-    const nativeResults = native!.parseCodeBatch(batchItems);
-    process.stderr.write(
-      `[t]   native-batch: ${Date.now() - _batchStart}ms (${batchTasks.length} files)\n`,
-    );
-    for (let i = 0; i < batchTasks.length; i++) {
-      const task = batchTasks[i];
-      const nr = nativeResults[i];
-      if (nr && POOLED_NATIVE_LANGUAGES.has(inferDocumentKind(task.relativePath).language!)) {
-        nativeJobs.push({ ...task, native: nr });
-      } else if (nr) {
-        complete(task, finishNativeParse(task, nr, task.counter));
-      } else {
-        // Native returned null — fall back to individual parse
-        const indexed = await chunkDocument({
-          relativePath: task.relativePath,
-          absolutePath: task.absolutePath,
-          content: task.content,
-          targetTokens: task.targetTokens,
-          overlapTokens: task.overlapTokens,
-          counter: task.counter,
-        });
-        indexed.chunks = boundChunks(
-          indexed.chunks,
-          task.targetTokens,
-          task.overlapTokens,
-          task.counter,
-        );
-        complete(task, indexed);
-      }
-    }
-  }
-
   // The per-file work after the native parse and the parsing of the remaining files (TS/JS,
   // markdown, config) share one worker pool when there is enough work. A custom token counter
   // cannot cross the worker boundary, so such tasks always stay inline.
   // Only expensive work goes to the pool: an oxc parse of TS/JS, or a pooled native language's
   // passes. Markdown, config and other cheap files cost less than starting workers for them.
-  const poolTasks = [
-    ...nativeJobs,
-    ...otherTasks.filter((task) =>
-      OXC_GRAPH_LANGUAGES.has(inferDocumentKind(task.relativePath).language ?? ""),
-    ),
-  ];
-  const inlineTasks = otherTasks.filter((task) => !poolTasks.includes(task));
+  const isPooledNative = (task: ParseTask) =>
+    POOLED_NATIVE_LANGUAGES.has(inferDocumentKind(task.relativePath).language!);
+  const oxcTasks = otherTasks.filter((task) =>
+    OXC_GRAPH_LANGUAGES.has(inferDocumentKind(task.relativePath).language ?? ""),
+  );
+  const pooledNativeTasks = batchTasks.filter(isPooledNative);
+  const inlineTasks = otherTasks.filter((task) => !oxcTasks.includes(task));
   const finishInline = (task: ParseTask) =>
     task.native
       ? finishNativeParse(task, task.native, task.counter)
@@ -946,19 +924,84 @@ export async function parseTaskBatch(
   const workerEntry =
     options.workerEntry === undefined ? resolveParseWorkerEntry() : options.workerEntry;
   const workerCount = workerEntry
-    ? resolveParseWorkerCount(poolTasks.length, options.workerThreshold ?? PARSE_WORKER_MIN_TASKS)
+    ? resolveParseWorkerCount(
+        pooledNativeTasks.length + oxcTasks.length,
+        options.workerThreshold ?? PARSE_WORKER_MIN_TASKS,
+      )
     : 0;
   const useWorkers =
-    workerCount > 0 && poolTasks.every((task) => task.counter === fastTokenCounter);
+    workerCount > 0 &&
+    [...pooledNativeTasks, ...oxcTasks].every((task) => task.counter === fastTokenCounter);
+
+  // Tree-sitter files are parsed natively (rayon-parallel) in chunks that grow from 16 files to
+  // 256: the first results reach the workers, and the index, quickly, and the event loop runs
+  // between chunks (worker replies, batch writes, MCP queries) instead of waiting for one call
+  // over every file.
+  const parseNativeChunks = async (add: (more: ParseTask[]) => void): Promise<void> => {
+    const _batchStart = Date.now();
+    for (
+      let offset = 0, size = 16;
+      offset < batchTasks.length;
+      offset += size, size = Math.min(size * 2, 256)
+    ) {
+      const chunk = batchTasks.slice(offset, offset + size);
+      const nativeResults = native!.parseCodeBatch(
+        chunk.map((t) => ({
+          language: nativeBatchLanguage(
+            inferDocumentKind(t.relativePath).language!,
+            t.relativePath,
+          ),
+          content: t.content,
+        })),
+      );
+      const pooled: ParseTask[] = [];
+      for (let i = 0; i < chunk.length; i++) {
+        const task = chunk[i];
+        const nr = nativeResults[i];
+        if (nr && isPooledNative(task)) {
+          const job = { ...task, native: nr };
+          nativeJobs.push(job);
+          pooled.push(job);
+        } else if (nr) {
+          complete(task, finishNativeParse(task, nr, task.counter));
+        } else {
+          // Native returned null — fall back to individual parse
+          const indexed = await chunkDocument({
+            relativePath: task.relativePath,
+            absolutePath: task.absolutePath,
+            content: task.content,
+            targetTokens: task.targetTokens,
+            overlapTokens: task.overlapTokens,
+            counter: task.counter,
+          });
+          indexed.chunks = boundChunks(
+            indexed.chunks,
+            task.targetTokens,
+            task.overlapTokens,
+            task.counter,
+          );
+          complete(task, indexed);
+        }
+      }
+      if (useWorkers && pooled.length > 0) add(pooled);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    if (batchTasks.length > 0) {
+      process.stderr.write(
+        `[t]   native-batch: ${Date.now() - _batchStart}ms (${batchTasks.length} files)\n`,
+      );
+    }
+  };
 
   if (useWorkers) {
     process.stderr.write(
-      `[t]   parse-workers: ${workerCount} workers (${poolTasks.length} files)\n`,
+      `[t]   parse-workers: ${workerCount} workers (${pooledNativeTasks.length + oxcTasks.length} files)\n`,
     );
   }
+  let nativeDone: Promise<void> = Promise.resolve();
   const pool = useWorkers
     ? runParseWorkerPool(
-        poolTasks,
+        oxcTasks,
         workerCount,
         workerEntry!,
         (id, result) => {
@@ -966,8 +1009,11 @@ export async function parseTaskBatch(
           onProgress?.(completed.size, tasks.length);
         },
         options.serialParseBytes,
+        batchTasks.length > 0 ? (add) => (nativeDone = parseNativeChunks(add)) : undefined,
       )
     : null;
+  if (!useWorkers && batchTasks.length > 0) nativeDone = parseNativeChunks(() => {});
+  await nativeDone;
   // Cheap tasks run inline while the workers parse, yielding between files so worker replies are
   // handled (and their next tasks handed out) without waiting for the whole list.
   for (const task of inlineTasks) {
@@ -978,7 +1024,7 @@ export async function parseTaskBatch(
   await pool;
   // Tasks a worker failed to parse or left behind by crashing or not loading (all of them
   // without workers) run inline with the exact same code.
-  for (const task of poolTasks) {
+  for (const task of [...nativeJobs, ...oxcTasks]) {
     if (completed.has(task.id)) continue;
     complete(task, await finishInline(task));
     onProgress?.(completed.size, tasks.length);
