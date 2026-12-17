@@ -244,6 +244,11 @@ describe("CLI workspace lookup", () => {
     expect((await findRegisteredWorkspace(root))?.id).toBe(own.id);
     // From a subfolder the broken hint is skipped like a missing one, instead of throwing.
     expect(await findRegisteredWorkspace(path.join(root, "src"))).toBeNull();
+
+    // `null` is valid JSON but not a config, so it is no hint either.
+    fs.writeFileSync(path.join(root, ".openez", "workspace.json"), "null");
+    expect(await readLocalWorkspaceConfig(root)).toBeNull();
+    expect((await findRegisteredWorkspace(root))?.id).toBe(own.id);
   });
 });
 

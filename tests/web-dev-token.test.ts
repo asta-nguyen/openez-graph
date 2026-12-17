@@ -68,6 +68,7 @@ describe("Vite dev server", () => {
         "*.{crt,pem}",
         "**/.git/**",
         "**/.openez-dev-token",
+        "**/.openez/**",
       ]),
     );
   });

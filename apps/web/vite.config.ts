@@ -51,9 +51,17 @@ export default defineConfig({
     port: 5173,
     fs: {
       // Vite serves files under the project root, so without this rule `vite --host` would hand
-      // the API token to anyone on the network at /node_modules/.openez-dev-token. Setting `deny`
-      // replaces Vite's defaults, so they are repeated here.
-      deny: [".env", ".env.*", "*.{crt,pem}", "**/.git/**", "**/.openez-dev-token"],
+      // the API token to anyone on the network at /node_modules/.openez-dev-token, and the index
+      // of this repository (indexed code and memories) under .openez/. Setting `deny` replaces
+      // Vite's defaults, so they are repeated here.
+      deny: [
+        ".env",
+        ".env.*",
+        "*.{crt,pem}",
+        "**/.git/**",
+        "**/.openez-dev-token",
+        "**/.openez/**",
+      ],
     },
     proxy: {
       "/api": {

@@ -221,7 +221,7 @@ Then smoke test in a temp dir: `init` + `status` must succeed. The `binary` work
 
 ### 4. Open the release pull request
 
-Open a pull request from `beta` into `main` titled `Release vX.Y.Z`, with the CHANGELOG section as its description, followed by one `Closes #N` line for every issue closed by the pull requests it releases (`git log origin/main..origin/beta --merges` lists the merged pull requests; take the `Closes #N` lines from their descriptions). The maintainer merges it with a **merge commit** (not squash or rebase), so `main` keeps the history of `beta` and the listed issues close.
+Open a pull request from `beta` into `main` titled `Release vX.Y.Z`, with the CHANGELOG section as its description, followed by one `Closes #N` line for every issue closed by the pull requests it releases (take the `Closes #N` lines from the descriptions of every pull request merged into `beta` since the last release, whatever merge method it used, for example `gh pr list --base beta --state merged --search "merged:>YYYY-MM-DD"`). The maintainer merges it with a **merge commit** (not squash or rebase), so `main` keeps the history of `beta` and the listed issues close.
 
 ### 5. Tag `main`
 
@@ -238,7 +238,7 @@ The tag runs `.github/workflows/release.yml`: it checks that the tag matches `ap
 ### 6. Check the release and sync `beta`
 
 - The GitHub release has all assets and `install.sh` installs the new version.
-- `npm view @openez-graph/cli version` prints the new version.
+- `npm view @openez-graph/cli version` prints the new version (skip this when the `NPM_TOKEN` secret is not set, since npm publishing was skipped).
 - The maintainer fast-forwards `beta` to `main` so both branches point at the released commit. If a pull request merged into `beta` after the release pull request, merge `main` into `beta` through a pull request instead.
 
 ### Hotfix

@@ -130,9 +130,10 @@ elif [ -n "$version" ] && is_release_version "$version" && ! version_gt "$versio
 elif ! gh auth status --hostname github.com >/dev/null 2>&1; then
   warn "gh is not signed in to github.com; build provenance not checked (SHA-256 only)."
   echo "  Run 'gh auth login' to have this script verify it."
-elif ! gh attestation verify --help 2>/dev/null | grep -q -- '--source-ref'; then
+elif [ -n "$version" ] && ! gh attestation verify --help 2>/dev/null | grep -q -- '--source-ref'; then
   # gh releases before 2.68 pass `gh auth status` but lack `gh attestation` or its --source-ref
-  # flag, so they cannot run the check below.
+  # flag, so they cannot run the check below for a known version. Without a version the check
+  # runs without --source-ref, and a gh too old for it fails the install as before.
   warn "gh is too old to verify build provenance; checked SHA-256 only."
   echo "  Update the GitHub CLI to have this script verify it."
 else

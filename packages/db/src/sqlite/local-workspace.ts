@@ -191,8 +191,10 @@ export async function readLocalWorkspaceConfig(
 
   try {
     const raw = await fs.readFile(configPath, "utf8");
-    const parsed = JSON.parse(raw) as Partial<LocalWorkspaceConfig>;
+    const parsed = JSON.parse(raw) as Partial<LocalWorkspaceConfig> | null;
     if (
+      typeof parsed !== "object" ||
+      parsed === null ||
       typeof parsed.workspaceId !== "string" ||
       typeof parsed.rootPath !== "string" ||
       typeof parsed.name !== "string" ||

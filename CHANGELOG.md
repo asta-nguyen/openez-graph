@@ -59,9 +59,9 @@ Several defaults change for security: the MCP server only works on projects you 
 - `openez setup <agent>` run from a subdirectory of a Git repository writes the agent's instructions and hooks at the repository root, where it registers the project, instead of in the subdirectory. Outside a Git repository it now says that nothing was registered and how to index the folder. Its output shows the project and the server command instead of the CLI's install folder.
 - CLI errors print only the message (`OPENEZ_DEBUG=1` adds the stack) instead of lines of bundled source in the standalone executable. `openez init`, `index` and `watch` refuse a symlinked `.openez` before registering the folder, and `openez init` lists skipped large files like `openez index`.
 - Install scripts: extracted files belong to the user running the script, a failed agent setup points to `openez setup --help`, and both scripts check build provenance for a version string they cannot read as a release version instead of treating it as an old release.
-- The MCP server and CLI no longer fail when a project's `.openez/workspace.json` is not valid JSON (a half-written or hand-edited file); they fall back to the registry.
+- The MCP server and CLI no longer fail when a project's `.openez/workspace.json` is not a valid config (a half-written or hand-edited file); they fall back to the registry.
 - Install scripts treat a GitHub CLI older than 2.68, which cannot run `gh attestation verify --source-ref`, like a missing one (SHA-256 check and a notice) instead of refusing to install.
-- `pnpm dev` with `vite --host` no longer serves the dashboard's dev API token file to the network.
+- `pnpm dev` with `vite --host` no longer serves the dashboard's dev API token file, or this repository's own `.openez` index, to the network.
 
 ## [1.8.0] - 2026-12-16
 
