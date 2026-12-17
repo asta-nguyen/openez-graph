@@ -27,6 +27,9 @@ export function SiteHeader() {
           <a className="nav-link hidden sm:inline" href="/benchmark">
             Benchmark
           </a>
+          <a className="nav-link hidden md:inline" href="/changelog">
+            Changelog
+          </a>
           <a
             href={REPO_URL}
             target="_blank"

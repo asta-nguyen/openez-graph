@@ -14,6 +14,7 @@ const navLinks: { label: string; href: string; internal?: boolean }[] = [
   { label: "CLI", href: "https://github.com/asta-nguyen/openez-graph#cli" },
   { label: "MCP", href: "/docs/mcp", internal: true },
   { label: "Benchmark", href: "/benchmark", internal: true },
+  { label: "Changelog", href: "/changelog", internal: true },
 ];
 
 // OpenEZ accent colors in linear RGB (0–1)
