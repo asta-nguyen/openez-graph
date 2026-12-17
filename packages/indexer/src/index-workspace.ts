@@ -1803,6 +1803,8 @@ export async function buildGraphGeneration(
         content,
         targetTokens,
         overlapTokens,
+        // Only symbols, imports and calls are kept; exact token counts would load the BPE vocab.
+        counter: fastTokenCounter,
       });
       parsedFiles.set(doc.path, {
         filePath: doc.path,
@@ -1966,6 +1968,26 @@ export async function buildGraphGeneration(
     // Fallback: parse native docs that weren't handled by native batch
     for (const doc of nativeToParse) {
       if (parsedFiles.has(doc.path)) continue;
+      // The native parser still returns nothing for this file (an empty one, for instance), so
+      // the fallback parse cached at index time is exactly what parsing it again would give.
+      const cached = repo.getParsedDocument(doc.id);
+      if (
+        cached &&
+        cached.contentHash === doc.contentHash &&
+        cached.parserVersion === PARSER_VERSION_FALLBACK
+      ) {
+        parsedFiles.set(doc.path, {
+          filePath: doc.path,
+          language: doc.language,
+          kind: doc.kind,
+          parser: "cached",
+          definedSymbols: cached.symbols ? JSON.parse(cached.symbols) : [],
+          importPaths: parseCachedImports(cached.imports).paths,
+          calledIdentifiers: cached.calledIdentifiers ? JSON.parse(cached.calledIdentifiers) : [],
+          callExpressions: cached.calls ? JSON.parse(cached.calls) : [],
+        });
+        continue;
+      }
       try {
         const content = await readFileWithinLimit(
           doc.absolutePath,
@@ -1977,6 +1999,8 @@ export async function buildGraphGeneration(
           content,
           targetTokens,
           overlapTokens,
+          // Only symbols, imports and calls are kept; exact token counts would load the BPE vocab.
+          counter: fastTokenCounter,
         });
         parsedFiles.set(doc.path, {
           filePath: doc.path,
