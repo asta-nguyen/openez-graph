@@ -7,9 +7,9 @@ import { Worker } from "node:worker_threads";
 
 import { getDefaultSettings, isStandaloneExecutable } from "@openez-graph/config";
 import {
-  DEFAULT_MAX_CODE_FILE_BYTES,
-  DEFAULT_MAX_FILE_BYTES,
   fastTokenCounter,
+  resolveFileSizeLimits,
+  type FileSizeLimits,
   type TokenCounter,
 } from "@openez-graph/core";
 import {
@@ -875,51 +875,14 @@ function warnLegacyBrainConfig(rootPath: string): void {
   }
 }
 
-/** Registry setting that overrides DEFAULT_MAX_FILE_BYTES; invalid values are ignored. */
-export const MAX_FILE_BYTES_SETTING = "index.max_file_bytes";
-/** Registry setting that overrides DEFAULT_MAX_CODE_FILE_BYTES; invalid values are ignored. */
-export const MAX_CODE_FILE_BYTES_SETTING = "index.max_code_file_bytes";
-
-type SettingReader = Pick<ReturnType<typeof createRegistryRepository>, "getSetting">;
-
-async function readByteSetting(registry: SettingReader, key: string, fallback: number) {
-  try {
-    const raw = (await registry.getSetting(key))?.trim();
-    if (raw && /^\d+$/.test(raw)) {
-      const value = Number(raw);
-      if (Number.isSafeInteger(value) && value > 0) return value;
-    }
-  } catch {
-    // Fall back to the default when the registry cannot be read.
-  }
-  return fallback;
-}
-
-export async function resolveMaxFileBytes(
-  registry: SettingReader = createRegistryRepository(),
-): Promise<number> {
-  return readByteSetting(registry, MAX_FILE_BYTES_SETTING, DEFAULT_MAX_FILE_BYTES);
-}
-
-export async function resolveMaxCodeFileBytes(
-  registry: SettingReader = createRegistryRepository(),
-): Promise<number> {
-  return readByteSetting(registry, MAX_CODE_FILE_BYTES_SETTING, DEFAULT_MAX_CODE_FILE_BYTES);
-}
-
-export interface FileSizeLimits {
-  maxFileBytes: number;
-  maxCodeFileBytes: number;
-}
-
-export async function resolveFileSizeLimits(
-  registry: SettingReader = createRegistryRepository(),
-): Promise<FileSizeLimits> {
-  return {
-    maxFileBytes: await resolveMaxFileBytes(registry),
-    maxCodeFileBytes: await resolveMaxCodeFileBytes(registry),
-  };
-}
+export {
+  MAX_CODE_FILE_BYTES_SETTING,
+  MAX_FILE_BYTES_SETTING,
+  resolveFileSizeLimits,
+  resolveMaxCodeFileBytes,
+  resolveMaxFileBytes,
+  type FileSizeLimits,
+} from "@openez-graph/core";
 
 /** The size limit for one file: source code gets the lower code limit, never above the general one. */
 export function fileSizeLimitFor(relativePath: string, limits: FileSizeLimits): number {
@@ -928,7 +891,7 @@ export function fileSizeLimitFor(relativePath: string, limits: FileSizeLimits): 
     : limits.maxFileBytes;
 }
 
-class FileTooLargeError extends Error {
+export class FileTooLargeError extends Error {
   constructor(
     readonly filePath: string,
     readonly bytes: number,
@@ -937,11 +900,32 @@ class FileTooLargeError extends Error {
   }
 }
 
-/** Reads a text file after checking its size, so one huge file cannot exhaust memory. */
-async function readFileWithinLimit(absolutePath: string, maxBytes: number): Promise<string> {
-  const stat = await fs.stat(absolutePath);
-  if (stat.size > maxBytes) throw new FileTooLargeError(absolutePath, stat.size);
-  return fs.readFile(absolutePath, "utf8");
+/**
+ * Reads a text file of at most `maxBytes`, so one huge file cannot exhaust memory. The read
+ * itself is bounded: a file that grows after the size check still stops at `maxBytes + 1`.
+ */
+export async function readFileWithinLimit(absolutePath: string, maxBytes: number): Promise<string> {
+  const handle = await fs.open(absolutePath, "r");
+  try {
+    const { size } = await handle.stat();
+    if (size > maxBytes) throw new FileTooLargeError(absolutePath, size);
+    let buffer = Buffer.allocUnsafe(Math.min(size, maxBytes) + 1);
+    let total = 0;
+    for (;;) {
+      if (total === buffer.length) {
+        const grown = Buffer.allocUnsafe(Math.min(buffer.length * 2, maxBytes + 1));
+        buffer.copy(grown, 0, 0, total);
+        buffer = grown;
+      }
+      const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) throw new FileTooLargeError(absolutePath, total);
+    }
+    return buffer.toString("utf8", 0, total);
+  } finally {
+    await handle.close();
+  }
 }
 
 export async function indexWorkspace(input: {
@@ -1080,7 +1064,7 @@ export async function indexWorkspace(input: {
     const sizeLimits = await resolveFileSizeLimits(activeRegistry);
     const { maxFileBytes, maxCodeFileBytes } = sizeLimits;
     const skippedLargeFiles: Array<{ path: string; bytes: number; limit: number }> = [];
-    const files = scannedFiles.filter((file) => {
+    let files = scannedFiles.filter((file) => {
       const limit = fileSizeLimitFor(file.relativePath, sizeLimits);
       if (file.sizeBytes <= limit) return true;
       skippedLargeFiles.push({ path: file.relativePath, bytes: file.sizeBytes, limit });
@@ -1092,26 +1076,30 @@ export async function indexWorkspace(input: {
       existingDocuments.map((document) => [normalizeRelativePath(document.path), document]),
     );
 
+    const removeDocuments = async (removed: typeof existingDocuments) => {
+      if (removed.length === 0) return;
+      // The FTS delete trigger scans chunks_fts once per chunk (chunk_id is UNINDEXED):
+      // drop it, clear stale FTS rows once, restore it, all in one transaction so an
+      // interrupted run rolls back with chunks and FTS still in step.
+      await repo.transaction(async () => {
+        repo.dropFtsTriggers();
+        for (const document of removed) {
+          await resetDocumentArtifacts(repo, document.id);
+          await repo.deleteDocument(document.id);
+        }
+        repo.deleteStaleFtsRows();
+        repo.restoreFtsTriggersOnly({ withinTransaction: true });
+      });
+      await invalidateGraph("artifacts");
+    };
+
     if (runMode === "incremental") {
       const scannedPaths = new Set(files.map((file) => normalizeRelativePath(file.relativePath)));
-      const removed = existingDocuments.filter(
-        (document) => !scannedPaths.has(normalizeRelativePath(document.path)),
+      await removeDocuments(
+        existingDocuments.filter(
+          (document) => !scannedPaths.has(normalizeRelativePath(document.path)),
+        ),
       );
-      if (removed.length > 0) {
-        // The FTS delete trigger scans chunks_fts once per chunk (chunk_id is UNINDEXED):
-        // drop it, clear stale FTS rows once, restore it, all in one transaction so an
-        // interrupted run rolls back with chunks and FTS still in step.
-        await repo.transaction(async () => {
-          repo.dropFtsTriggers();
-          for (const document of removed) {
-            await resetDocumentArtifacts(repo, document.id);
-            await repo.deleteDocument(document.id);
-          }
-          repo.deleteStaleFtsRows();
-          repo.restoreFtsTriggersOnly({ withinTransaction: true });
-        });
-        await invalidateGraph("artifacts");
-      }
     }
 
     const workspaceFileResolver = createWorkspaceFileResolver(
@@ -1172,6 +1160,7 @@ export async function indexWorkspace(input: {
       );
       const _T1 = Date.now();
       const fileContents = new Map<string, string>();
+      const grewPastLimit = new Set<string>();
       const READ_CONCURRENCY = 32;
       let readIndex = 0;
       async function readWorker() {
@@ -1188,6 +1177,7 @@ export async function indexWorkspace(input: {
           } catch (error) {
             // Grew past the limit since the scan: skip it like the scan would have.
             if (!(error instanceof FileTooLargeError)) throw error;
+            grewPastLimit.add(normalizeRelativePath(file.relativePath));
             skippedLargeFiles.push({
               path: file.relativePath,
               bytes: error.bytes,
@@ -1199,6 +1189,17 @@ export async function indexWorkspace(input: {
       await Promise.all(
         Array.from({ length: Math.min(READ_CONCURRENCY, filesToRead.length) }, () => readWorker()),
       );
+      if (grewPastLimit.size > 0) {
+        // Like a scan-time skip: the file leaves the scanned set and its earlier copy is removed.
+        files = files.filter(
+          (file) => !grewPastLimit.has(normalizeRelativePath(file.relativePath)),
+        );
+        await removeDocuments(
+          existingDocuments.filter((document) =>
+            grewPastLimit.has(normalizeRelativePath(document.path)),
+          ),
+        );
+      }
 
       // ── Phase 2b: Verify content hash for changed files ──
       process.stderr.write(`[t] phase2 file-read: ${Date.now() - _T1}ms\n`);

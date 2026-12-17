@@ -30,6 +30,7 @@ import {
   indexWorkspace,
   indexWorkspaceWithGraph,
   resolveFileSizeLimits,
+  resolveMaxFileBytes,
 } from "@openez-graph/indexer";
 import {
   analyzeDiffContext,
@@ -602,7 +603,7 @@ program
         reference: symbol,
         maxTokens: 0,
         listLimit: limit,
-        readLines: createSourceReader(workspace.rootPath),
+        readLines: createSourceReader(workspace.rootPath, await resolveMaxFileBytes()),
       });
     });
     if (!card) {
