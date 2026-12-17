@@ -17,7 +17,7 @@ export {
   registryWorkspaceMatchesRoot,
   writeLocalWorkspaceConfig,
 } from "./local-workspace";
-export { findRegisteredWorkspace } from "./registered-workspace";
+export { findRegisteredWorkspace, findRegisteredWorkspaceAt } from "./registered-workspace";
 export { removeWorkspace } from "./remove-workspace";
 export type { RemoveWorkspaceReport, RemoveWorkspaceSelector } from "./remove-workspace";
 export {
