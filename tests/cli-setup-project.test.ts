@@ -163,15 +163,63 @@ describe("openez setup registers the Git project", () => {
     fs.mkdirSync(elsewhere);
     fs.symlinkSync(elsewhere, path.join(project, ".openez"));
 
-    for (const command of ["init", "index"]) {
-      const result = run([command, project], project);
-      expect(result.status).toBe(1);
-      expect(result.stderr.trim()).toBe(
-        `Error: Refusing to use "${path.join(project, ".openez")}": it must be a real directory, ` +
-          "not a symlink or file. Delete it and run 'openez init' again.",
-      );
-    }
+    const result = run(["init", project], project);
+    expect(result.status).toBe(1);
+    expect(result.stderr.trim()).toBe(
+      `Error: Refusing to use "${path.join(project, ".openez")}": it must be a real directory, ` +
+        "not a symlink or file. Delete it and run 'openez init' again.",
+    );
+    // `index` never registers a folder, so it stops before touching the planted link.
+    const indexed = run(["index", project], project);
+    expect(indexed.status).toBe(1);
+    expect(indexed.stderr.trim()).toBe(
+      `Error: no workspace registered at ${project}. Run 'openez init' there to register and index it.`,
+    );
     expect(await workspaceAt(project)).toBeNull();
     expect(fs.readdirSync(elsewhere)).toEqual([]);
+  });
+
+  test("index and watch leave an unregistered folder alone and point to openez init", async () => {
+    const folder = path.join(tempRoot, "unregistered");
+    fs.mkdirSync(folder);
+    fs.writeFileSync(path.join(folder, "a.ts"), "export const a = 1;\n");
+
+    for (const command of ["index", "watch"]) {
+      const result = run([command, folder], folder);
+      expect(result.status).toBe(1);
+      expect(result.stderr.trim()).toBe(
+        `Error: no workspace registered at ${folder}. Run 'openez init' there to register and index it.`,
+      );
+    }
+    expect(await workspaceAt(folder)).toBeNull();
+    expect(fs.existsSync(path.join(folder, ".openez"))).toBe(false);
+  });
+
+  test("index from a subdirectory refreshes the registered project around it", async () => {
+    const project = path.join(tempRoot, "project");
+    const subdir = path.join(project, "src");
+    fs.mkdirSync(subdir, { recursive: true });
+    fs.writeFileSync(path.join(subdir, "a.ts"), "export function a() {\n  return 1;\n}\n");
+
+    const original = process.env.AI_MEMORY_REGISTRY_DB_PATH;
+    process.env.AI_MEMORY_REGISTRY_DB_PATH = registryPath;
+    try {
+      const workspace = await createRegistryRepository().ensureWorkspace({ rootPath: project });
+      await writeLocalWorkspaceConfig(workspace);
+    } finally {
+      closeRegistryDb();
+      if (original === undefined) delete process.env.AI_MEMORY_REGISTRY_DB_PATH;
+      else process.env.AI_MEMORY_REGISTRY_DB_PATH = original;
+    }
+
+    const result = run(["index"], subdir);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain(`Using workspace 'project' at ${project}.`);
+    expect(JSON.parse(result.stdout.slice(result.stdout.indexOf("{")))).toMatchObject({
+      filesScanned: 1,
+      filesUpdated: 1,
+    });
+    expect(await workspaceAt(subdir)).toBeNull();
+    expect(fs.existsSync(path.join(subdir, ".openez"))).toBe(false);
   });
 });

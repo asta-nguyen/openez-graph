@@ -19,7 +19,7 @@ import {
   registryWorkspaceMatchesRoot,
   removeWorkspace,
   writeLocalWorkspaceConfig,
-  readLocalWorkspaceConfig,
+  isSameRealPath,
 } from "@openez-graph/db";
 import {
   createBlobParser,
@@ -191,6 +191,26 @@ program
     }
   });
 
+/**
+ * The registered workspace that holds `targetPath`, for `openez index` and `openez watch`. These
+ * commands never register a folder themselves, like the MCP server: an unregistered folder exits
+ * with a hint to run `openez init`, so running them in the wrong directory does not start a new
+ * index there. From a subdirectory of a project, they work on that project.
+ */
+async function requireRegisteredWorkspace(targetPath: string) {
+  const workspace = await findRegisteredWorkspace(targetPath);
+  if (!workspace) {
+    console.error(
+      `Error: no workspace registered at ${targetPath}. Run 'openez init' there to register and index it.`,
+    );
+    process.exit(1);
+  }
+  if (!isSameRealPath(workspace.rootPath, targetPath)) {
+    console.error(`Using workspace '${workspace.name}' at ${workspace.rootPath}.`);
+  }
+  return workspace;
+}
+
 // ── openez index [path] ──
 
 program
@@ -200,32 +220,12 @@ program
   .action(async (targetPath) => {
     const resolvedPath = path.resolve(targetPath);
 
-    // Fast path: read workspace.json directly (avoids opening registry DB). Its workspace ID
-    // is never used to choose what gets indexed: indexWorkspace below works from the path.
-    let workspace = await readLocalWorkspaceConfig(resolvedPath);
-
-    if (!workspace) {
-      // Fallback: registry lookup or auto-register
-      const registry = createRegistryRepository();
-      let regWorkspace = await registry.getWorkspaceByPath(resolvedPath);
-      if (!regWorkspace) {
-        // Refuse a planted symlinked .openez before the folder is registered.
-        assertSafeLocalDataDir(getLocalWorkspaceDir(resolvedPath));
-        regWorkspace = await registry.ensureWorkspace({ rootPath: resolvedPath });
-        console.log(`Auto-registered workspace '${regWorkspace.name}' (${regWorkspace.id})`);
-      }
-      await writeLocalWorkspaceConfig(regWorkspace);
-      workspace = {
-        workspaceId: regWorkspace.id,
-        rootPath: regWorkspace.rootPath,
-        name: regWorkspace.name,
-        updatedAt: new Date().toISOString(),
-      };
-    }
+    const workspace = await requireRegisteredWorkspace(resolvedPath);
+    await writeLocalWorkspaceConfig(workspace);
 
     // A quick refresh: the call graph is rebuilt by the next graph query instead of here,
     // so a one-file update stays fast (about 0.3 s instead of 0.95 s on excalidraw).
-    const summary = await indexWorkspace({ rootPath: resolvedPath });
+    const summary = await indexWorkspace({ workspaceId: workspace.id });
     console.log(JSON.stringify(summary, null, 2));
     warnSkippedLargeFiles(summary);
   });
@@ -311,19 +311,8 @@ program
   .description("Watch files and re-index on changes")
   .argument("[path]", "path to the workspace directory", process.cwd())
   .action(async (targetPath) => {
-    const resolvedPath = path.resolve(targetPath);
-    const registry = createRegistryRepository();
-
-    let workspace = await registry.getWorkspaceByPath(resolvedPath);
-    if (!workspace) {
-      // Refuse a planted symlinked .openez before the folder is registered.
-      assertSafeLocalDataDir(getLocalWorkspaceDir(resolvedPath));
-      workspace = await registry.ensureWorkspace({
-        rootPath: resolvedPath,
-      });
-      console.log(`Auto-registered workspace '${workspace.name}' (${workspace.id})`);
-    }
-
+    const workspace = await requireRegisteredWorkspace(path.resolve(targetPath));
+    const resolvedPath = workspace.rootPath;
     await writeLocalWorkspaceConfig(workspace);
     const workspaceId = workspace.id;
 

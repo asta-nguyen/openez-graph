@@ -30,9 +30,9 @@ steps 1–4 and go to step 5. Re-index only if the index is missing or stale, an
    `.git/info/exclude`, so `.gitignore` needs no change; outside one, nothing is
    excluded, so tell the user not to commit `.openez/`. Never untrack an existing
    `.openez/` path automatically; report it instead. The MCP server never
-   registers a directory on its own: a project needs `openez init` or
-   `openez index` (which registers an unregistered path) before the server will
-   index it. `openez setup` registers only a Git repository, and never the home
+   registers a directory on its own: a project needs `openez init` (or
+   `openez setup` in a Git repository) before the server will index it;
+   `openez index` and `openez watch` refuse an unregistered path. `openez setup` registers only a Git repository, and never the home
    directory or the filesystem root. If `.openez/` does not exist and the user
    approved, run:
 

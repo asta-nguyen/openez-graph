@@ -25,7 +25,7 @@ Do not assume Postgres, `pgvector`, Redis, or BullMQ are part of the default pat
 
 ## Workspace Bootstrap
 
-`openez init <path>` and `openez index <path>` should keep `<path>/.openez/workspace.json` up to date.
+`openez init <path>` and `openez index <path>` should keep `<path>/.openez/workspace.json` up to date. Only `openez init` and `openez setup` register a workspace; `openez index` and `openez watch` refuse an unregistered folder and point to `openez init`.
 
 That file is a local hint for agents and MCP resolution. It is not a committed project artifact and should remain ignored by Git.
 
