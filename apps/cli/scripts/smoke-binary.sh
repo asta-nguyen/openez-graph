@@ -101,9 +101,9 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 # Every /api request needs the per-run token that the server puts in the page.
-token=$(echo "$page" | grep -o '<meta name="openez-token" content="[0-9a-f]*"' | sed 's/.*content="//; s/"$//')
+token=$(echo "$page" | grep -o '<meta name="openez-token" content="[0-9a-f]*"' | sed 's/.*content="//; s/"$//' || true)
 api=$(curl -fsS -H "X-Openez-Token: $token" "http://127.0.0.1:$port/api/workspaces" 2>/dev/null || true)
-script=$(echo "$page" | grep -o '/assets/[^"]*\.js' | head -n 1)
+script=$(echo "$page" | grep -o '/assets/[^"]*\.js' | head -n 1 || true)
 script_status=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:$port$script" || true)
 kill "$web_pid" 2>/dev/null || true
 wait "$web_pid" 2>/dev/null || true
