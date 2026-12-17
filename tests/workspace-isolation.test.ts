@@ -12,6 +12,7 @@ import {
   closeRegistryDb,
   createRegistryRepository,
   getWorkspaceDb,
+  findRegisteredWorkspace,
   findRegisteredWorkspaceAt,
   readLocalWorkspaceConfig,
   writeLocalWorkspaceConfig,
@@ -229,6 +230,25 @@ describe("CLI workspace lookup", () => {
 
     const own = await createRegistryRepository().ensureWorkspace({ rootPath: cloned });
     expect((await findRegisteredWorkspaceAt(cloned))?.id).toBe(own.id);
+  });
+
+  it("falls back to the registry when workspace.json is not valid JSON", async () => {
+    const root = makeDir("truncated");
+    fs.mkdirSync(path.join(root, "src"));
+    const own = await createRegistryRepository().ensureWorkspace({ rootPath: root });
+    fs.mkdirSync(path.join(root, ".openez"), { recursive: true });
+    fs.writeFileSync(path.join(root, ".openez", "workspace.json"), "{");
+
+    expect(await readLocalWorkspaceConfig(root)).toBeNull();
+    expect((await findRegisteredWorkspaceAt(root))?.id).toBe(own.id);
+    expect((await findRegisteredWorkspace(root))?.id).toBe(own.id);
+    // From a subfolder the broken hint is skipped like a missing one, instead of throwing.
+    expect(await findRegisteredWorkspace(path.join(root, "src"))).toBeNull();
+
+    // `null` is valid JSON but not a config, so it is no hint either.
+    fs.writeFileSync(path.join(root, ".openez", "workspace.json"), "null");
+    expect(await readLocalWorkspaceConfig(root)).toBeNull();
+    expect((await findRegisteredWorkspace(root))?.id).toBe(own.id);
   });
 });
 

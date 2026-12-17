@@ -247,7 +247,7 @@ failure, Python/Go/Rust/Ruby fall back to regex while C++/C#/Java degrade to gen
 Everything works the same, just slower.
 
 Set `OPENEZ_NATIVE=0` to force the fallback path (useful for debugging or comparing output).
-An index run that parses at least 64 TS/JS, Markdown or config files spreads them over worker threads; smaller runs parse on the main thread. Set `OPENEZ_PARSE_WORKERS=<n>` to choose how many workers such runs use (`0` or `1` disables workers). In such runs, files larger than `index.serial_parse_bytes` (default 512 KB) are parsed by one worker at a time while the other workers keep parsing smaller files, because parsing a large generated file builds an AST of a few hundred times its size in memory. Change it with `openez config set index.serial_parse_bytes <bytes>`.
+An index run that parses at least 64 files outside the native parser (everything except Python, Go, Rust, Ruby, C#, C++ and Java, such as TS/JS, Markdown, config, CSS or PHP files) spreads them over worker threads; smaller runs parse on the main thread. Set `OPENEZ_PARSE_WORKERS=<n>` to choose how many workers such runs use (`0` or `1` disables workers). In such runs, files larger than `index.serial_parse_bytes` (default 512 KB) are parsed by one worker at a time while the other workers keep parsing smaller files, because parsing a large generated file builds an AST of a few hundred times its size in memory. Change it with `openez config set index.serial_parse_bytes <bytes>`.
 Native and fallback extraction are not guaranteed to produce byte-identical output; the known
 differences are tracked in [issue #39](https://github.com/asta-nguyen/openez-graph/issues/39).
 

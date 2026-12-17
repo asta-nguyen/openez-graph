@@ -50,6 +50,7 @@ async function runSetup(
     env: {
       ...process.env,
       HOME: home,
+      USERPROFILE: home,
       CLAUDE_CONFIG_DIR: "",
       CODEX_HOME: "",
       COPILOT_HOME: "",
@@ -605,7 +606,7 @@ describe("configured MCP server command", () => {
     const { command, args } = resolveCliInvocation();
     const child = Bun.spawn([command, ...args], {
       cwd: project,
-      env: { ...process.env, HOME: home },
+      env: { ...process.env, HOME: home, USERPROFILE: home },
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",

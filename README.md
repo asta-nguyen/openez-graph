@@ -389,7 +389,7 @@ A default scan reads only the file types under [Supported content](#supported-co
 
 Source code files larger than 2 MB and other files larger than 4 MB are skipped too; `openez index` reports how many. Raise them with `openez config set index.max_code_file_bytes <bytes>` (source code) and `openez config set index.max_file_bytes <bytes>` (every file, source code included). A code file uses the lower of the two, so raising the code limit above 4 MB needs both.
 
-When an index run spreads TS/JS, Markdown and config files over worker threads (runs with at least 64 of them, unless `OPENEZ_PARSE_WORKERS` is `0` or `1`), those larger than 512 KB are parsed one at a time while the other workers keep parsing smaller files. Parsing builds the whole syntax tree in memory, a few hundred times the file's size for dense generated code, so this keeps several large files from adding up. Change the size with `openez config set index.serial_parse_bytes <bytes>`.
+When an index run spreads files over worker threads (runs with at least 64 files that the native parser does not take, that is everything except Python, Go, Rust, Ruby, C#, C++ and Java, unless `OPENEZ_PARSE_WORKERS` is `0` or `1`), those larger than 512 KB are parsed one at a time while the other workers keep parsing smaller files. Parsing builds the whole syntax tree in memory, a few hundred times the file's size for dense generated code, so this keeps several large files from adding up. Change the size with `openez config set index.serial_parse_bytes <bytes>`.
 
 OpenEZ has no per-project config file. A `brain.config.*` file is never read or executed.
 

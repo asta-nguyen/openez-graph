@@ -38,7 +38,12 @@ describe("openez setup registers the Git project", () => {
     spawnSync(process.execPath, [CLI, "setup", "kiro", target], {
       cwd: target,
       encoding: "utf8",
-      env: { ...process.env, HOME: home, AI_MEMORY_REGISTRY_DB_PATH: registryPath },
+      env: {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        AI_MEMORY_REGISTRY_DB_PATH: registryPath,
+      },
     });
 
   const workspaceAt = async (rootPath: string) => {
@@ -104,6 +109,7 @@ describe("openez setup registers the Git project", () => {
     const env: Record<string, string | undefined> = {
       ...process.env,
       HOME: home,
+      USERPROFILE: home,
       AI_MEMORY_REGISTRY_DB_PATH: registryPath,
     };
     for (const name of ["OPENEZ_DEBUG", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME"]) {

@@ -141,7 +141,11 @@ describe("openez setup error output", () => {
         "cursor",
         project,
       ],
-      { env: { ...process.env, HOME: home, OPENEZ_DEBUG: "" }, stdout: "pipe", stderr: "pipe" },
+      {
+        env: { ...process.env, HOME: home, USERPROFILE: home, OPENEZ_DEBUG: "" },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
     );
     const exitCode = await child.exited;
     const stderr = await new Response(child.stderr).text();

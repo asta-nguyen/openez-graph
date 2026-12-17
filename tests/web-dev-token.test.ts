@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 
+import viteConfig from "../apps/web/vite.config";
 import { isLoopbackDevHost, writeDevTokenFile } from "../apps/web/src/server/dev-token";
 
 describe("isLoopbackDevHost", () => {
@@ -54,5 +55,21 @@ describe.skipIf(process.platform === "win32")("writeDevTokenFile", () => {
     expect(fs.readFileSync(target, "utf-8")).toBe("untouched");
     expect(fs.lstatSync(file).isSymbolicLink()).toBe(false);
     expect(fs.readFileSync(file, "utf-8")).toBe("c".repeat(64));
+  });
+});
+
+describe("Vite dev server", () => {
+  it("never serves the dev token file and keeps Vite's default denied files", () => {
+    const deny = (viteConfig as { server?: { fs?: { deny?: string[] } } }).server?.fs?.deny ?? [];
+    expect(deny).toEqual(
+      expect.arrayContaining([
+        ".env",
+        ".env.*",
+        "*.{crt,pem}",
+        "**/.git/**",
+        "**/.openez-dev-token",
+        "**/.openez/**",
+      ]),
+    );
   });
 });

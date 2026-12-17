@@ -55,7 +55,7 @@ pnpm build:cli   # CLI bundle
 5. Open a pull request **into `beta`**, not `main`. GitHub suggests `main` because it is the default branch, so change the base before you create the pull request.
 6. List the issues the pull request fixes as `Closes #N` in its description. GitHub only closes issues automatically when a pull request merges into `main`, so they stay open on `beta` and close when the release pull request carries them to `main`.
 
-A pull request into `beta` needs one approving review and passing checks. Merging into `beta` builds the standalone binaries for every platform automatically.
+A pull request into `beta` needs one approving review and passing checks. Merging a change under `apps/cli`, `apps/web` or `packages` into `beta` builds the standalone binaries for every platform automatically.
 
 Use clear, scoped commit messages such as `fix(mcp): resolve workspace from project hint`.
 
@@ -95,10 +95,10 @@ Releases are cut by the maintainer:
 
 1. Bump `apps/cli/package.json` and add the `CHANGELOG.md` section on `beta`, through a pull request like any other change.
 2. Open a pull request from `beta` into `main` titled `Release vX.Y.Z` and merge it with a merge commit (not squash or rebase), so `main` keeps the history of `beta`. Its description repeats the `Closes #N` lines of every pull request it releases, which closes those issues when it merges.
-3. Tag the merge commit on `main` as `vX.Y.Z` and push the tag. The tag builds the executables, creates the GitHub release and publishes the npm packages. Only the maintainer creates `v*` tags.
-4. Fast-forward `beta` to `main` so both branches point at the released commit.
+3. Tag the merge commit on `main` as `vX.Y.Z` and push the tag. The tag builds the executables, creates the GitHub release and, when the `NPM_TOKEN` secret is set, publishes the npm packages. Only the maintainer creates `v*` tags.
+4. Fast-forward `beta` to `main` so both branches point at the released commit. If a pull request merged into `beta` after the release pull request, merge `main` into `beta` through a pull request instead.
 
-**Hotfix:** for an urgent fix to a released version, branch from `main`, open the pull request into `main`, release it the same way, then bring `main` back into `beta`.
+**Hotfix:** for an urgent fix to a released version, branch from `main` and put the fix, the version bump and its `CHANGELOG.md` section in one pull request into `main`. Then tag it as in step 3 and merge `main` back into `beta` through a pull request.
 
 ## Reporting issues
 

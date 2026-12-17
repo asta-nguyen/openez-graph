@@ -194,7 +194,7 @@ Default to **minor** when multiple fixes ship together. Ask the user if unsure.
 
 ### 2. Bump the version and CHANGELOG on `beta`
 
-On a branch from `beta`, edit `apps/cli/package.json` (the `"version"` field only) and turn the `## [Unreleased]` entries of `CHANGELOG.md` into a `## [X.Y.Z] - YYYY-MM-DD` section, using [Keep a Changelog](https://keepachangelog.com/) groups:
+On a branch from `beta`, edit `apps/cli/package.json` (the `"version"` field only) and turn the `## [Unreleased]` entries of `CHANGELOG.md` into a `## [X.Y.Z] - YYYY-MM-DD` section below an empty `## [Unreleased]` heading, and update the compare links at the end of the file (`[Unreleased]` from `vX.Y.Z`, plus a new `[X.Y.Z]` link), using [Keep a Changelog](https://keepachangelog.com/) groups:
 
 - `### Added` — new features, routes, UI pages
 - `### Changed` — changes to existing functionality
@@ -221,7 +221,7 @@ Then smoke test in a temp dir: `init` + `status` must succeed. The `binary` work
 
 ### 4. Open the release pull request
 
-Open a pull request from `beta` into `main` titled `Release vX.Y.Z`, with the CHANGELOG section as its description, followed by one `Closes #N` line for every issue closed by the pull requests it releases (`git log origin/main..origin/beta --merges` lists them). The maintainer merges it with a **merge commit** (not squash or rebase), so `main` keeps the history of `beta` and the listed issues close.
+Open a pull request from `beta` into `main` titled `Release vX.Y.Z`, with the CHANGELOG section as its description, followed by one `Closes #N` line for every issue closed by the pull requests it releases (take the `Closes #N` lines from the descriptions of every pull request merged into `beta` since the last release, whatever merge method it used, for example `gh pr list --base beta --state merged --search "merged:>YYYY-MM-DD"`). The maintainer merges it with a **merge commit** (not squash or rebase), so `main` keeps the history of `beta` and the listed issues close.
 
 ### 5. Tag `main`
 
@@ -233,17 +233,17 @@ git tag vX.Y.Z origin/main
 git push origin vX.Y.Z
 ```
 
-The tag runs `.github/workflows/release.yml`: it checks that the tag matches `apps/cli/package.json`, builds the five standalone executables, attests the build provenance of the release archives, creates the GitHub release with checksums and the Scoop manifest, and publishes the npm packages (`@openez-graph/cli` and the platform packages) with npm provenance using the `NPM_TOKEN` secret. To republish npm for an existing tag, run the workflow by hand with that tag.
+The tag runs `.github/workflows/release.yml`: it checks that the tag matches `apps/cli/package.json`, builds the five standalone executables, attests the build provenance of the release archives, creates the GitHub release with checksums and the Scoop manifest, and publishes the npm packages (`@openez-graph/cli` and the platform packages) with npm provenance using the `NPM_TOKEN` secret; without that secret the npm job is skipped. To republish npm for an existing tag, run the workflow by hand with that tag.
 
 ### 6. Check the release and sync `beta`
 
 - The GitHub release has all assets and `install.sh` installs the new version.
-- `npm view @openez-graph/cli version` prints the new version.
-- Fast-forward `beta` to `main` so both branches point at the released commit.
+- `npm view @openez-graph/cli version` prints the new version (skip this when the `NPM_TOKEN` secret is not set, since npm publishing was skipped).
+- The maintainer fast-forwards `beta` to `main` so both branches point at the released commit. If a pull request merged into `beta` after the release pull request, merge `main` into `beta` through a pull request instead.
 
 ### Hotfix
 
-For an urgent fix to a released version: branch from `main`, open the pull request into `main`, then bump, tag and check as in steps 2, 5 and 6. Afterwards merge `main` back into `beta`.
+For an urgent fix to a released version: branch from `main` and put the fix, the version bump and its CHANGELOG section (as described in step 2) in one pull request into `main`. Then tag and check as in steps 5 and 6. Afterwards merge `main` back into `beta` through a pull request.
 
 ### Pitfalls
 

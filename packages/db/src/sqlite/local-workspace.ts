@@ -191,8 +191,10 @@ export async function readLocalWorkspaceConfig(
 
   try {
     const raw = await fs.readFile(configPath, "utf8");
-    const parsed = JSON.parse(raw) as Partial<LocalWorkspaceConfig>;
+    const parsed = JSON.parse(raw) as Partial<LocalWorkspaceConfig> | null;
     if (
+      typeof parsed !== "object" ||
+      parsed === null ||
       typeof parsed.workspaceId !== "string" ||
       typeof parsed.rootPath !== "string" ||
       typeof parsed.name !== "string" ||
@@ -205,7 +207,9 @@ export async function readLocalWorkspaceConfig(
     }
     return parsed as LocalWorkspaceConfig;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+    // A missing file, or one left half-written or edited by hand, is treated as no hint, so the
+    // caller falls back to the registry instead of failing.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" || error instanceof SyntaxError) {
       return null;
     }
     throw error;

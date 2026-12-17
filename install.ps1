@@ -85,9 +85,10 @@ try {
         & gh auth status --hostname github.com *> $null
         $signedIn = $LASTEXITCODE -eq 0
         if ($signedIn) {
-            # gh releases before `gh attestation` was added pass `gh auth status` but cannot verify.
-            & gh attestation verify --help *> $null
-            $canAttest = $LASTEXITCODE -eq 0
+            # gh releases before 2.68 pass `gh auth status` but lack `gh attestation` or its
+            # --source-ref flag, so they cannot run the check below.
+            $help = & gh attestation verify --help 2>&1 | Out-String
+            $canAttest = ($LASTEXITCODE -eq 0) -and ($help -match '--source-ref')
         }
         if ($signedIn -and $canAttest) {
             $verifyOutput = & gh attestation verify (Join-Path $work $archive) --hostname github.com --repo $repo `
@@ -98,7 +99,7 @@ try {
         if (-not $signedIn) {
             Warn "gh is not signed in to github.com; build provenance not checked (SHA-256 only). Run 'gh auth login' to have this script verify it."
         } elseif (-not $canAttest) {
-            Warn "gh has no 'attestation' command; build provenance not checked (SHA-256 only). Update the GitHub CLI to have this script verify it."
+            Warn "gh is too old to verify build provenance; checked SHA-256 only. Update the GitHub CLI to have this script verify it."
         } elseif ($verified) {
             Info "Build provenance verified (gh attestation verify)"
         } else {
