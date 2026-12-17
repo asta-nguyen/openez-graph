@@ -49,6 +49,6 @@ describe("opening an existing index", () => {
         .get() as { sql: string }
     ).sql;
     db.close();
-    expect(sql).toContain("DELETE FROM chunks_fts WHERE chunk_id = old.id");
+    expect(sql).toContain("DELETE FROM chunks_fts WHERE rowid = old.fts_key");
   });
 });

@@ -12,6 +12,7 @@ import {
   composeFtsSearchText,
   composeFtsSearchTextSql,
 } from "../packages/db/src/sqlite/fts-repository";
+import { indexedSearchTerms, termsOf } from "./helpers/fts";
 
 let tempRoot: string;
 
@@ -55,22 +56,18 @@ async function expectStoredSearchText(
   repo: WorkspaceRepository,
   inputs: Array<{ chunkId: string; content: string; metadata: string }>,
 ): Promise<void> {
-  const rows = await repo.queryRaw(
-    `SELECT chunk_id, search_text FROM chunks_fts WHERE chunk_id IN (${inputs.map(() => "?").join(", ")})`,
-    inputs.map((input) => input.chunkId),
+  const indexed = await indexedSearchTerms(repo);
+  const expected = await termsOf(
+    repo,
+    inputs.map((input) => composeFtsSearchText(input.content, input.metadata)),
   );
   expect(
-    Object.fromEntries(rows.map((row) => [String(row.chunk_id), String(row.search_text)])),
-  ).toEqual(
-    Object.fromEntries(
-      inputs.map((input) => [input.chunkId, composeFtsSearchText(input.content, input.metadata)]),
-    ),
-  );
+    Object.fromEntries(inputs.map((input) => [input.chunkId, indexed[input.chunkId]])),
+  ).toEqual(Object.fromEntries(inputs.map((input, index) => [input.chunkId, expected[index]])));
   const unicodeInput = inputs.find((input) => input.metadata.includes("unicode needle"));
   if (unicodeInput) {
-    expect(rows.find((row) => String(row.chunk_id) === unicodeInput.chunkId)?.search_text).toBe(
-      `unicode needle\n${unicodeInput.content}`,
-    );
+    const [unicodeTerms] = await termsOf(repo, [`unicode needle\n${unicodeInput.content}`]);
+    expect(indexed[unicodeInput.chunkId]).toEqual(unicodeTerms);
   }
 }
 

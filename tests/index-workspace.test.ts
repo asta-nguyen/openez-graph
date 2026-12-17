@@ -507,8 +507,8 @@ describe("indexWorkspace", () => {
       "SELECT id, content_hash FROM chunks ORDER BY id",
     );
     const fts = await afterFailure.queryRaw(
-      `SELECT count(*) AS rows, count(DISTINCT chunk_id) AS ids,
-        sum(chunk_id NOT IN (SELECT id FROM chunks)) AS orphans FROM chunks_fts`,
+      `SELECT count(*) AS rows, count(DISTINCT rowid) AS ids,
+        sum(rowid NOT IN (SELECT fts_key FROM chunks)) AS orphans FROM chunks_fts`,
     );
     const triggers = await afterFailure.queryRaw(
       "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_fts_*'",
@@ -582,8 +582,8 @@ describe("indexWorkspace", () => {
       "SELECT id, content_hash FROM chunks ORDER BY id",
     );
     const fts = await afterCrash.queryRaw(
-      `SELECT count(*) AS rows, count(DISTINCT chunk_id) AS ids,
-        sum(chunk_id NOT IN (SELECT id FROM chunks)) AS orphans FROM chunks_fts`,
+      `SELECT count(*) AS rows, count(DISTINCT rowid) AS ids,
+        sum(rowid NOT IN (SELECT fts_key FROM chunks)) AS orphans FROM chunks_fts`,
     );
     const triggers = await afterCrash.queryRaw(
       "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_fts_*'",
@@ -620,8 +620,8 @@ describe("indexWorkspace", () => {
     expect(summary.filesUpdated).toBe(1);
     const rows = await repo.queryRaw(
       `SELECT (SELECT count(*) FROM chunks) AS chunks,
-        count(*) AS rows, count(DISTINCT chunk_id) AS ids,
-        sum(chunk_id NOT IN (SELECT id FROM chunks)) AS orphans FROM chunks_fts`,
+        count(*) AS rows, count(DISTINCT rowid) AS ids,
+        sum(rowid NOT IN (SELECT fts_key FROM chunks)) AS orphans FROM chunks_fts`,
     );
     const triggers = await repo.queryRaw(
       "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_fts_*'",
@@ -899,9 +899,12 @@ describe("indexWorkspace", () => {
     await indexWorkspace({ workspaceId: workspace.id });
     await waitForFts(workspace.id);
     const repo = createWorkspaceRepository(workspaceRoot);
-    const goneIds = (
-      await repo.getChunksByDocument((await repo.getDocumentByPath("gone.ts"))!.id)
-    ).map((chunk) => chunk.id);
+    const goneKeys = (
+      await repo.queryRaw("SELECT fts_key FROM chunks WHERE document_id = ?", [
+        (await repo.getDocumentByPath("gone.ts"))!.id,
+      ])
+    ).map((row) => row.fts_key);
+    expect(goneKeys.length).toBeGreaterThan(0);
 
     const triggers = () =>
       repo.queryRaw(
@@ -915,16 +918,16 @@ describe("indexWorkspace", () => {
 
     const count = async (sql: string, params: unknown[] = []) =>
       Number((await repo.queryRaw(sql, params))[0]!.c);
-    const marks = goneIds.map(() => "?").join(",");
+    const marks = goneKeys.map(() => "?").join(",");
     expect(
-      await count(`SELECT count(*) c FROM chunks_fts WHERE chunk_id IN (${marks})`, goneIds),
+      await count(`SELECT count(*) c FROM chunks_fts WHERE rowid IN (${marks})`, goneKeys),
     ).toBe(0);
     expect(await count("SELECT count(*) c FROM chunks_fts")).toBe(
       await count("SELECT count(*) c FROM chunks"),
     );
     expect(
       await count(
-        "SELECT count(*) c FROM (SELECT chunk_id FROM chunks_fts GROUP BY chunk_id HAVING count(*) > 1)",
+        "SELECT count(*) c FROM chunks_fts WHERE rowid NOT IN (SELECT fts_key FROM chunks)",
       ),
     ).toBe(0);
     expect(

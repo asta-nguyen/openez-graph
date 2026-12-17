@@ -7,6 +7,7 @@ import { drizzle } from "drizzle-orm/bun-sqlite";
 import * as schema from "./schema";
 import { createNativeDatabase } from "./database-loader";
 import {
+  CHUNKS_FTS_DDL,
   composeFtsSearchTextSql,
   repairChunksFts,
   FTS_STATE_KEY,
@@ -207,9 +208,78 @@ export function getFullWorkspaceDdl(): string {
       "CREATE UNIQUE INDEX IF NOT EXISTS idx_graph_nodes_type_label ON graph_nodes(type, label) WHERE type != 'symbol'",
       "CREATE UNIQUE INDEX IF NOT EXISTS idx_graph_edges_from_to_type ON graph_edges(from_node_id, to_node_id, type)",
       MEMORIES_SUPERSEDES_INDEX,
-      "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(chunk_id UNINDEXED, path, heading, language, search_text, tokenize = 'unicode61')",
+      CHUNKS_FTS_DDL,
     ].join(";\n") + ";"
   );
+}
+
+/**
+ * `chunks` as created now. `fts_key` is the rowid of the chunk's row in the contentless
+ * `chunks_fts`, which cannot store `id`. An INTEGER PRIMARY KEY keeps its values through VACUUM
+ * (a plain rowid may change), and AUTOINCREMENT never hands a deleted chunk's key to a new one, so
+ * an FTS row left behind while the triggers are down can never be mistaken for a new chunk's.
+ */
+function chunksTableSql(name: string): string {
+  return `CREATE TABLE IF NOT EXISTS ${name} (
+      fts_key INTEGER PRIMARY KEY AUTOINCREMENT,
+      id TEXT NOT NULL UNIQUE,
+      document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+      chunk_index INTEGER NOT NULL,
+      heading TEXT,
+      content TEXT NOT NULL,
+      token_count INTEGER NOT NULL,
+      content_hash TEXT NOT NULL,
+      metadata TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`;
+}
+
+/**
+ * Indexes from before the contentless full-text table: rebuild `chunks` with `fts_key` (keeping
+ * every chunk and its embeddings) and drop the old `chunks_fts` and its triggers; the caller then
+ * creates the new table and fills it.
+ */
+function migrateChunksToFtsKey(sqlite: ReturnType<typeof createNativeDatabase>): void {
+  const hasKey = (
+    sqlite.prepare("PRAGMA table_info(chunks)").all() as Array<{ name: string }>
+  ).some((column) => column.name === "fts_key");
+  const ftsSql = (
+    sqlite.prepare("SELECT sql FROM sqlite_master WHERE name = 'chunks_fts'").get() as
+      | { sql: string }
+      | undefined
+  )?.sql;
+  const ftsCurrent = ftsSql === undefined || ftsSql.includes("contentless_delete");
+  if (hasKey && ftsCurrent) return;
+  const foreignKeysOn =
+    (sqlite.prepare("PRAGMA foreign_keys").get() as { foreign_keys: number } | undefined)
+      ?.foreign_keys === 1;
+  // Dropping the old table must not cascade to embeddings; the pragma cannot change in a transaction.
+  if (foreignKeysOn) sqlite.exec("PRAGMA foreign_keys = OFF");
+  try {
+    sqlite.exec("BEGIN IMMEDIATE");
+    try {
+      for (const trigger of ["chunks_fts_insert", "chunks_fts_delete", "chunks_fts_update"]) {
+        sqlite.exec(`DROP TRIGGER IF EXISTS ${trigger}`);
+      }
+      sqlite.exec("DROP TABLE IF EXISTS chunks_fts");
+      if (!hasKey) {
+        sqlite.exec(chunksTableSql("chunks_rebuilt"));
+        sqlite.exec(`INSERT INTO chunks_rebuilt (fts_key, id, document_id, chunk_index, heading,
+            content, token_count, content_hash, metadata, created_at, updated_at)
+          SELECT rowid, id, document_id, chunk_index, heading, content, token_count, content_hash,
+            metadata, created_at, updated_at FROM chunks ORDER BY rowid`);
+        sqlite.exec("DROP TABLE chunks");
+        sqlite.exec("ALTER TABLE chunks_rebuilt RENAME TO chunks");
+      }
+      sqlite.exec("COMMIT");
+    } catch (error) {
+      sqlite.exec("ROLLBACK");
+      throw error;
+    }
+  } finally {
+    if (foreignKeysOn) sqlite.exec("PRAGMA foreign_keys = ON");
+  }
 }
 
 export function initializeWorkspaceSchema(sqlite: ReturnType<typeof createNativeDatabase>) {
@@ -235,6 +305,8 @@ export function initializeWorkspaceSchema(sqlite: ReturnType<typeof createNative
       );
     }
 
+    migrateChunksToFtsKey(sqlite);
+
     const ftsState = (
       sqlite.prepare("SELECT value FROM index_meta WHERE key = ?").get(FTS_STATE_KEY) as
         | { value: string }
@@ -249,13 +321,11 @@ export function initializeWorkspaceSchema(sqlite: ReturnType<typeof createNative
           .get() as { c: number }
       ).c > 0;
     if (!hasFts) {
-      sqlite.exec(
-        `CREATE VIRTUAL TABLE chunks_fts USING fts5(chunk_id UNINDEXED, path, heading, language, search_text, tokenize = 'unicode61')`,
-      );
+      sqlite.exec(CHUNKS_FTS_DDL);
       // Backfill existing chunks into the newly created FTS table.
       sqlite.exec(`
-        INSERT INTO chunks_fts (chunk_id, path, heading, language, search_text)
-        SELECT c.id, d.path, coalesce(c.heading, ''),
+        INSERT INTO chunks_fts (rowid, path, heading, language, search_text)
+        SELECT c.fts_key, d.path, coalesce(c.heading, ''),
           coalesce(d.language, ''),
           ${composeFtsSearchTextSql("c.metadata", "c.content")}
         FROM chunks c
@@ -279,20 +349,14 @@ export function initializeWorkspaceSchema(sqlite: ReturnType<typeof createNative
       // The full check scans the whole FTS table (0.2 s on a 45k-chunk index), so it runs only
       // when the last write that dropped the triggers may not have finished.
       if (ftsInSync && ftsState !== "clean") {
-        // Scan FTS once and use chunks' PRIMARY KEY for the join. This is
-        // O(n), unlike the old chunks -> FTS join which scans UNINDEXED
-        // chunk_id once per chunk.
-        const ftsShape = sqlite
+        // FTS rowids are unique, so equal counts and no orphan mean one row per chunk.
+        const orphans = sqlite
           .prepare(
-            `
-            SELECT count(DISTINCT f.chunk_id) AS distinct_count,
-              count(*) - count(c.id) AS orphan_count
-            FROM chunks_fts f
-            LEFT JOIN chunks c ON c.id = f.chunk_id
-          `,
+            `SELECT count(*) AS c FROM chunks_fts f
+             WHERE NOT EXISTS (SELECT 1 FROM chunks c WHERE c.fts_key = f.rowid)`,
           )
-          .get() as { distinct_count: number; orphan_count: number };
-        ftsInSync = ftsShape.distinct_count === chunkCount && ftsShape.orphan_count === 0;
+          .get() as { c: number };
+        ftsInSync = orphans.c === 0;
       }
       if (!ftsInSync) {
         repairChunksFts(sqlite);
@@ -525,18 +589,7 @@ function getWorkspaceTableDefinitions(): string[] {
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     )`,
-    `CREATE TABLE IF NOT EXISTS chunks (
-      id TEXT PRIMARY KEY,
-      document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-      chunk_index INTEGER NOT NULL,
-      heading TEXT,
-      content TEXT NOT NULL,
-      token_count INTEGER NOT NULL,
-      content_hash TEXT NOT NULL,
-      metadata TEXT NOT NULL DEFAULT '{}',
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-    )`,
+    chunksTableSql("chunks"),
     `CREATE TABLE IF NOT EXISTS embeddings (
       id TEXT PRIMARY KEY,
       chunk_id TEXT NOT NULL REFERENCES chunks(id) ON DELETE CASCADE,

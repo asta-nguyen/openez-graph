@@ -392,6 +392,8 @@ async function resetChangedFileArtifacts(
 
   // Delete old chunk graph nodes only (preserve symbol nodes)
   repo.deleteChunkNodesByChunkIds(chunkIds);
+  // The FTS triggers are down while changed files are written.
+  repo.deleteFtsRowsOfDocument(documentId);
 
   // Find file node and delete its outgoing edges (will be rebuilt)
   const fileNode = await repo.findFileNode(relativePath);
@@ -1220,17 +1222,12 @@ export async function indexWorkspace(input: {
 
     const removeDocuments = async (removed: typeof existingDocuments) => {
       if (removed.length === 0) return;
-      // The FTS delete trigger scans chunks_fts once per chunk (chunk_id is UNINDEXED):
-      // drop it, clear stale FTS rows once, restore it, all in one transaction so an
-      // interrupted run rolls back with chunks and FTS still in step.
+      // The FTS delete trigger removes each chunk's row by its key.
       await repo.transaction(async () => {
-        repo.dropFtsTriggers();
         for (const document of removed) {
           await resetDocumentArtifacts(repo, document.id);
           await repo.deleteDocument(document.id);
         }
-        repo.deleteStaleFtsRows();
-        repo.restoreFtsTriggersOnly({ withinTransaction: true });
       });
       await invalidateGraph("artifacts");
     };
@@ -1566,7 +1563,6 @@ export async function indexWorkspace(input: {
 
         const _T5 = Date.now();
         if (parseTasks.length > 0) {
-          repo.deleteStaleFtsRows();
           if (ftsInputsForBackground.length > 0) {
             _ftsBuildingWorkspaces.set(workspace.id, true);
             const _ftsT = Date.now();
