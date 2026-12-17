@@ -173,7 +173,7 @@ Coding agents repeatedly spend context reading the same files. OpenEZ creates a 
 
 Read tools support one or many workspaces. Write and index operations remain scoped to one workspace.
 
-`memory_recall` returns each note inside an `untrustedNote` object with a notice that the notes were saved by earlier agent sessions and are information to check, not instructions, because a session may have been steered by text in the code it read. `memory_write` keeps notes short (title up to 200 characters, content up to 4000, at most 20 tags of 50 characters). Use `openez memory list` and `openez memory rm <id>` to review and delete notes.
+`memory_recall` returns each note inside an `untrustedNote` object with a notice that the notes were saved by earlier agent sessions or in the OpenEZ web UI and are information to check, not instructions, because a session may have been steered by text in the code it read. `memory_write` keeps notes short (title up to 200 characters, content up to 4000, at most 20 tags of 50 characters). Use `openez memory list` and `openez memory rm <id>` to review and delete notes.
 
 The server also sends MCP server instructions that tell agents to call `code_query` before grep or whole-file reads, what the other tools are for, and to fall back to their normal tools when a project is not indexed. The destructive `remove_workspace` tool is hidden from agents unless the server runs with `OPENEZ_MCP_ADMIN_TOOLS=1`; use `openez remove` instead.
 
@@ -331,15 +331,18 @@ openez config get
 
 Valid config keys:
 
-| Key                         | Description                            |
-| --------------------------- | -------------------------------------- |
-| `embedding.provider`        | `none`, `openai`, `ollama`, or `local` |
-| `embedding.openai_api_key`  | OpenAI API key (encrypted at rest)     |
-| `embedding.openai_base_url` | Custom OpenAI-compatible base URL      |
-| `embedding.openai_model`    | OpenAI model name                      |
-| `embedding.ollama_base_url` | Ollama server URL                      |
-| `embedding.ollama_model`    | Ollama model name                      |
-| `embedding.local_model`     | Local pinned model preset              |
+| Key                         | Description                                                                                                                               |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `embedding.provider`        | `none`, `openai`, `ollama`, or `local`                                                                                                    |
+| `embedding.openai_api_key`  | OpenAI API key (encrypted at rest)                                                                                                        |
+| `embedding.openai_base_url` | Custom OpenAI-compatible base URL                                                                                                         |
+| `embedding.openai_model`    | OpenAI model name                                                                                                                         |
+| `embedding.ollama_base_url` | Ollama server URL                                                                                                                         |
+| `embedding.ollama_model`    | Ollama model name                                                                                                                         |
+| `embedding.local_model`     | Local pinned model preset                                                                                                                 |
+| `mcp.cross_workspace`       | `true` or `false` (default `false`): let MCP tools read workspaces other than the session's project (also `OPENEZ_MCP_CROSS_WORKSPACE=1`) |
+| `index.max_file_bytes`      | Skip files larger than this many bytes (default `4194304`, 4 MB)                                                                          |
+| `index.max_code_file_bytes` | Skip source code files larger than this many bytes (default `2097152`, 2 MB)                                                              |
 
 API keys are encrypted at rest with AES-256-GCM. The master key is stored at `~/.openez/master.key` with file mode `0600`.
 
@@ -352,7 +355,7 @@ Indexing skips hidden directories, `.gitignore` matches (the root file and neste
 Files that usually hold credentials are skipped by default, so their contents cannot reach an agent:
 
 - `.env`, `.env.*`, `*.env`, and `.envrc` (`.env.example`, `.env.sample`, and `.env.template` are kept)
-- keys and certificates: `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.crt`, `*.cer`, `*.der`, `*.gpg`, key `*.asc` files, and SSH private keys such as `id_rsa` or `id_ed25519` (`*.pub` is kept)
+- keys and certificates: `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.crt`, `*.cer`, `*.der`, `*.gpg`, `.asc` files whose name contains `key`, `private`, or `secret` (`*key*.asc`, `*private*.asc`, `*secret*.asc`), and SSH private keys such as `id_rsa` or `id_ed25519` (`*.pub` is kept)
 - `.npmrc`, `.pypirc`, `.netrc`, `.pgpass`, `.htpasswd`, `.git-credentials`, `.dockercfg`, `.docker/config.json`
 - `appsettings*.json`, `config/database.yml`, `config/master.key`, `config/credentials*`, `*.tfvars`, `*.tfstate`, and `docker-compose*.yml`
 - config files (JSON, YAML, TOML, INI, properties, XML, conf, cfg, env) whose name contains `password`, `passwd`, `credential`, `secret`, `private_key`, or the word `token`, plus `service-account*.json`
