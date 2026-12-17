@@ -8,9 +8,10 @@ name: release
 # @openez-graph/cli, whose `openez` bin starts the matching one. The npm job is skipped while the
 # NPM_TOKEN secret is unset.
 #
-# Every job states the token permissions it needs; the workflow default is none. Only the attest
-# job can mint an OIDC token for attestations, only github-release can write repository contents,
-# and NPM_TOKEN reaches only the steps that need it.
+# Every job states the token permissions it needs; the workflow default is none. Two jobs can mint
+# an OIDC token: attest (with attestations: write) for the artifact attestations of the release
+# archives, and npm for npm provenance. Only github-release can write repository contents, and
+# NPM_TOKEN reaches only the steps that need it.
 #
 # Run it by hand (workflow_dispatch) with an existing tag to publish only the npm packages for that
 # release, for example after a failed npm job. Versions already on npm are skipped.

@@ -72,8 +72,8 @@ try {
     # attestations found"). Skipping whenever GitHub reports none would therefore let a tampered
     # archive through; the decision goes by version instead. For versions after
     # $lastUnattestedVersion a failed check stops the install; older versions install with a
-    # notice and the SHA-256 check only. The check needs the GitHub CLI signed in to github.com;
-    # without it the script says so and relies on the SHA-256.
+    # notice and the SHA-256 check only. The check needs a GitHub CLI with `gh attestation`, signed
+    # in to github.com; without it the script says so and relies on the SHA-256.
     if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
         Warn "GitHub CLI (gh) not found; build provenance not checked (SHA-256 only)."
     } elseif (-not (Test-AttestedVersion $version)) {
@@ -84,6 +84,11 @@ try {
         & gh auth status --hostname github.com *> $null
         $signedIn = $LASTEXITCODE -eq 0
         if ($signedIn) {
+            # gh releases before `gh attestation` was added pass `gh auth status` but cannot verify.
+            & gh attestation verify --help *> $null
+            $canAttest = $LASTEXITCODE -eq 0
+        }
+        if ($signedIn -and $canAttest) {
             $verifyOutput = & gh attestation verify (Join-Path $work $archive) --hostname github.com --repo $repo `
                 --signer-workflow "$repo/.github/workflows/release.yml" "--source-ref=refs/tags/v$version" 2>&1
             $verified = $LASTEXITCODE -eq 0
@@ -91,6 +96,8 @@ try {
         $ErrorActionPreference = "Stop"
         if (-not $signedIn) {
             Warn "gh is not signed in to github.com; build provenance not checked (SHA-256 only). Run 'gh auth login' to have this script verify it."
+        } elseif (-not $canAttest) {
+            Warn "gh has no 'attestation' command; build provenance not checked (SHA-256 only). Update the GitHub CLI to have this script verify it."
         } elseif ($verified) {
             Info "Build provenance verified (gh attestation verify)"
         } else {

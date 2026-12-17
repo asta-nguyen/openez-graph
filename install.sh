@@ -114,8 +114,9 @@ info "Checksum verified"
 # ("no attestations found"). Skipping whenever GitHub reports none would therefore let a tampered
 # archive through; the decision goes by version instead. For versions after
 # LAST_UNATTESTED_VERSION, and for a mirror whose version is unknown, a failed check stops the
-# install; older versions install with a notice and the SHA-256 check only. The check needs the
-# GitHub CLI signed in to github.com; without it the script says so and relies on the SHA-256.
+# install; older versions install with a notice and the SHA-256 check only. The check needs a
+# GitHub CLI with `gh attestation`, signed in to github.com; without it the script says so and
+# relies on the SHA-256.
 if ! command -v gh >/dev/null 2>&1; then
   warn "GitHub CLI (gh) not found; build provenance not checked (SHA-256 only)."
 elif [ -n "$version" ] && ! version_gt "$version" "$LAST_UNATTESTED_VERSION"; then
@@ -123,6 +124,10 @@ elif [ -n "$version" ] && ! version_gt "$version" "$LAST_UNATTESTED_VERSION"; th
 elif ! gh auth status --hostname github.com >/dev/null 2>&1; then
   warn "gh is not signed in to github.com; build provenance not checked (SHA-256 only)."
   echo "  Run 'gh auth login' to have this script verify it."
+elif ! gh attestation verify --help >/dev/null 2>&1; then
+  # gh releases before `gh attestation` was added pass `gh auth status` but cannot verify.
+  warn "gh has no 'attestation' command; build provenance not checked (SHA-256 only)."
+  echo "  Update the GitHub CLI to have this script verify it."
 else
   source_ref=""
   if [ -n "$version" ]; then
