@@ -168,3 +168,134 @@ parentPort!.on("message", async (task: any) => {
     expect([...results.entries()]).toEqual([...inline.entries()]);
   });
 });
+
+describe("parseTaskBatch large files", () => {
+  /** Tasks with three files over 2,000 bytes and six small ones. */
+  function mixedTasks(): ParseTask[] {
+    const files = [
+      ...[0, 1, 2].map((n) => ({
+        path: `src/large${n}.ts`,
+        content: Array.from(
+          { length: 80 },
+          (_, i) => `export function large${n}_${i}() { return ${i}; }`,
+        ).join("\n"),
+      })),
+      ...[0, 1, 2, 3, 4, 5].map((n) => ({
+        path: `src/small${n}.ts`,
+        content: `export function small${n}() { return ${n}; }\n`,
+      })),
+    ];
+    return files.map((file) => {
+      const absolutePath = path.join(root, file.path);
+      fs.mkdirSync(path.dirname(absolutePath), { recursive: true });
+      fs.writeFileSync(absolutePath, file.content);
+      return {
+        id: file.path,
+        content: file.content,
+        relativePath: file.path,
+        absolutePath,
+        sizeBytes: Buffer.byteLength(file.content),
+        mtimeMs: 1,
+        targetTokens: 64,
+        overlapTokens: 8,
+        counter: fastTokenCounter,
+      };
+    });
+  }
+
+  /** A worker that logs when each parse starts and ends, holding each one for a while. */
+  function loggingWorkerEntry(log: string): string {
+    const entry = path.join(root, "logging-worker.ts");
+    const indexer = pathToFileURL(
+      path.resolve(import.meta.dir, "../packages/indexer/src/index-workspace.ts"),
+    ).href;
+    fs.writeFileSync(
+      entry,
+      `import fs from "node:fs";
+import { parentPort } from "node:worker_threads";
+import { chunkAndBound } from ${JSON.stringify(indexer)};
+parentPort!.on("message", async (task: any) => {
+  fs.appendFileSync(${JSON.stringify(log)}, "start " + task.relativePath + "\\n");
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const result = await chunkAndBound(task);
+  fs.appendFileSync(${JSON.stringify(log)}, "end " + task.relativePath + "\\n");
+  parentPort!.postMessage({ id: task.id, ok: true, result });
+});
+`,
+    );
+    return entry;
+  }
+
+  it("parses one large file at a time and keeps small files in parallel", async () => {
+    const tasks = mixedTasks();
+    const inline = await parseInline(tasks);
+    const log = path.join(root, "parse-log.txt");
+    process.env.OPENEZ_PARSE_WORKERS = "3";
+
+    const results = await parseTaskBatch(tasks, undefined, {
+      workerThreshold: 1,
+      workerEntry: loggingWorkerEntry(log),
+      serialParseBytes: 2000,
+    });
+
+    expect([...results.entries()]).toEqual([...inline.entries()]);
+    const events = fs.readFileSync(log, "utf8").trim().split("\n");
+    let largeOpen = 0;
+    let maxLargeOpen = 0;
+    let smallDuringLarge = 0;
+    for (const event of events) {
+      const [kind, file] = event.split(" ");
+      const large = file!.includes("large");
+      if (kind === "start" && large) maxLargeOpen = Math.max(maxLargeOpen, ++largeOpen);
+      if (kind === "end" && large) largeOpen--;
+      if (kind === "start" && !large && largeOpen > 0) smallDuringLarge++;
+    }
+    expect(events.filter((event) => event.startsWith("start src/large"))).toHaveLength(3);
+    expect(maxLargeOpen).toBe(1);
+    expect(smallDuringLarge).toBeGreaterThan(0);
+  });
+
+  it("parses large files in parallel when the limit is above them", async () => {
+    const tasks = mixedTasks();
+    const log = path.join(root, "parse-log.txt");
+    process.env.OPENEZ_PARSE_WORKERS = "3";
+
+    await parseTaskBatch(tasks, undefined, {
+      workerThreshold: 1,
+      workerEntry: loggingWorkerEntry(log),
+      serialParseBytes: 1_000_000,
+    });
+
+    const events = fs.readFileSync(log, "utf8").trim().split("\n");
+    // Largest first: the three large files start before any of them ends.
+    expect(events.slice(0, 3).every((event) => event.startsWith("start src/large"))).toBe(true);
+  });
+
+  it("still finishes when a worker crashes while parsing a large file", async () => {
+    const tasks = mixedTasks();
+    const inline = await parseInline(tasks);
+    const entry = path.join(root, "crashing-worker.ts");
+    const indexer = pathToFileURL(
+      path.resolve(import.meta.dir, "../packages/indexer/src/index-workspace.ts"),
+    ).href;
+    fs.writeFileSync(
+      entry,
+      `import { parentPort } from "node:worker_threads";
+import { chunkAndBound } from ${JSON.stringify(indexer)};
+parentPort!.on("message", async (task: any) => {
+  if (task.relativePath === "src/large0.ts") process.exit(1);
+  parentPort!.postMessage({ id: task.id, ok: true, result: await chunkAndBound(task) });
+});
+`,
+    );
+    process.env.OPENEZ_PARSE_WORKERS = "3";
+
+    const results = await parseTaskBatch(tasks, undefined, {
+      workerThreshold: 1,
+      workerEntry: entry,
+      serialParseBytes: 2000,
+    });
+
+    expect([...results.entries()]).toEqual([...inline.entries()]);
+  });
+});

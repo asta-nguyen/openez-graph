@@ -7,8 +7,10 @@ import { Worker } from "node:worker_threads";
 
 import { getDefaultSettings, isStandaloneExecutable } from "@openez-graph/config";
 import {
+  DEFAULT_SERIAL_PARSE_BYTES,
   fastTokenCounter,
   resolveFileSizeLimits,
+  resolveSerialParseBytes,
   type FileSizeLimits,
   type TokenCounter,
 } from "@openez-graph/core";
@@ -533,6 +535,11 @@ export interface ParseWorkerTask {
   absolutePath: string;
   targetTokens: number;
   overlapTokens: number;
+  /**
+   * Set for a file above `serialParseBytes`: the worker frees the file's AST garbage before it
+   * replies, so the next large file starts on a worker heap that is back to its normal size.
+   */
+  large?: boolean;
 }
 
 export interface ParseTask extends ParseWorkerTask {
@@ -574,6 +581,12 @@ export interface ParseTasksOptions {
   workerThreshold?: number;
   /** Override the worker entry path (tests inject a recording or failing worker). */
   workerEntry?: string;
+  /**
+   * Files larger than this many bytes are parsed by one worker at a time (setting
+   * `index.serial_parse_bytes`, default `DEFAULT_SERIAL_PARSE_BYTES`). Smaller files keep
+   * every worker busy meanwhile.
+   */
+  serialParseBytes?: number;
 }
 
 interface ParseWorkerReply {
@@ -615,14 +628,44 @@ function resolveParseWorkerCount(taskCount: number, threshold: number): number {
  * tasks left by a worker that cannot load or crashes, get no result here: the
  * caller parses them inline, so an inline error surfaces exactly as before and
  * no result is lost or duplicated.
+ *
+ * Memory: parsing a TS/JS file materializes its whole oxc AST as JS objects in
+ * the worker that parses it, a few hundred times the file's size for dense
+ * generated code. Because the queue starts with the largest files, every
+ * worker would otherwise begin on a large file at once and their peaks would
+ * add up. So a file larger than `serialParseBytes` needs the single
+ * "large-file slot": while one worker holds it, the other workers take the
+ * next small file from the end of the queue, or wait for the slot when only
+ * large files are left. The slot is freed when that parse replies or its
+ * worker fails, and the waiting workers then try again.
  */
 function runParseWorkerPool(
   tasks: ParseTask[],
   workerCount: number,
   workerEntry: string,
   onResult: (id: string, result: ParseResult) => void,
+  serialParseBytes: number = DEFAULT_SERIAL_PARSE_BYTES,
 ): Promise<void> {
   const queue = [...tasks].sort((a, b) => b.sizeBytes - a.sizeBytes);
+  const isLarge = (task: ParseTask) => task.sizeBytes > serialParseBytes;
+
+  // Parsing a large file builds an AST of a few hundred times its size, so at most one worker
+  // parses a large file at a time. The others take small files meanwhile, or wait for the slot
+  // when only large files are left.
+  let largeInFlight = false;
+  const waiting: Array<() => void> = [];
+  const releaseLarge = () => {
+    largeInFlight = false;
+    for (const wake of waiting.splice(0)) wake();
+  };
+  /** The next task this worker may take, null when the queue is empty, "wait" when only large files remain and one is being parsed. */
+  const take = (): ParseTask | null | "wait" => {
+    if (queue.length === 0) return null;
+    if (!largeInFlight || !isLarge(queue[0]!)) return queue.shift()!;
+    // The queue is sorted largest first, so the small files are at the end.
+    const index = queue.findIndex((task) => !isLarge(task));
+    return index === -1 ? "wait" : queue.splice(index, 1)[0]!;
+  };
 
   const stopWorker = (worker: Worker) => {
     try {
@@ -653,20 +696,38 @@ function runParseWorkerPool(
           resolve();
         };
 
-        const fail = () => {
-          if (current) queue.unshift(current);
+        /** Clear the task in progress and free the large-file slot if it held it. */
+        const settle = (requeue: boolean) => {
+          const task = current;
           current = null;
+          if (!task) return;
+          if (requeue) {
+            // Keep the queue sorted largest first.
+            const index = queue.findIndex((queued) => queued.sizeBytes < task.sizeBytes);
+            if (index === -1) queue.push(task);
+            else queue.splice(index, 0, task);
+          }
+          if (isLarge(task)) releaseLarge();
+        };
+
+        const fail = () => {
+          settle(true);
           finish();
         };
 
         const pump = () => {
           if (finished) return;
-          const next = queue.shift();
+          const next = take();
+          if (next === "wait") {
+            waiting.push(pump);
+            return;
+          }
           if (!next) {
             finish();
             return;
           }
           current = next;
+          if (isLarge(next)) largeInFlight = true;
           try {
             const message: ParseWorkerTask = {
               id: next.id,
@@ -675,11 +736,11 @@ function runParseWorkerPool(
               absolutePath: next.absolutePath,
               targetTokens: next.targetTokens,
               overlapTokens: next.overlapTokens,
+              large: isLarge(next),
             };
             worker.postMessage(message);
           } catch {
-            queue.unshift(next);
-            current = null;
+            settle(true);
             finish();
           }
         };
@@ -687,7 +748,7 @@ function runParseWorkerPool(
         worker.on("error", fail);
         worker.on("exit", fail);
         worker.on("message", (reply: ParseWorkerReply) => {
-          current = null;
+          settle(false);
           if (finished) return;
           // A failed parse is left out and retried inline by the caller.
           if (reply.ok) onResult(reply.id, reply.result!);
@@ -838,10 +899,16 @@ export async function parseTaskBatch(
     // Completion order is not deterministic, so results are inserted into the
     // returned Map in the original task order once the pool is done.
     const completed = new Map<string, ParseResult>();
-    await runParseWorkerPool(otherTasks, workerCount, workerEntry!, (id, result) => {
-      completed.set(id, result);
-      onProgress?.(results.size + completed.size, tasks.length);
-    });
+    await runParseWorkerPool(
+      otherTasks,
+      workerCount,
+      workerEntry!,
+      (id, result) => {
+        completed.set(id, result);
+        onProgress?.(results.size + completed.size, tasks.length);
+      },
+      options.serialParseBytes,
+    );
     // Tasks a worker failed to parse, or left behind by crashing or not loading,
     // run inline with the exact same parsing code.
     for (const task of otherTasks) {
@@ -881,6 +948,9 @@ export {
   resolveFileSizeLimits,
   resolveMaxCodeFileBytes,
   resolveMaxFileBytes,
+  resolveSerialParseBytes,
+  SERIAL_PARSE_BYTES_SETTING,
+  DEFAULT_SERIAL_PARSE_BYTES,
   type FileSizeLimits,
 } from "@openez-graph/core";
 
@@ -1246,12 +1316,16 @@ export async function indexWorkspace(input: {
         `[t] phase2b hash-check: ${Date.now() - _T2}ms (${parseTasks.length} to parse)\n`,
       );
       const _T3 = Date.now();
-      const parseResults = await parseTaskBatch(parseTasks, (done, total) => {
-        reportProgress(
-          `Parsing ${done}/${total} files...`,
-          Math.min(50, 10 + Math.round((done / Math.max(total, 1)) * 40)),
-        );
-      });
+      const parseResults = await parseTaskBatch(
+        parseTasks,
+        (done, total) => {
+          reportProgress(
+            `Parsing ${done}/${total} files...`,
+            Math.min(50, 10 + Math.round((done / Math.max(total, 1)) * 40)),
+          );
+        },
+        { serialParseBytes: await resolveSerialParseBytes(activeRegistry) },
+      );
 
       // A true no-op never changes SQLite write pragmas or FTS triggers.
       process.stderr.write(`[t] phase3 parse: ${Date.now() - _T3}ms\n`);

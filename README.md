@@ -210,7 +210,7 @@ openez serve --mcp          # start the MCP server
 openez serve --web          # start the management UI
 openez setup <agent> [path] # configure an agent integration
 openez config get [key]     # show config (all if no key)
-openez config set <key> <value>  # set a config value (embedding.*, mcp.cross_workspace, index.max_file_bytes, index.max_code_file_bytes)
+openez config set <key> <value>  # set a config value (embedding.*, mcp.cross_workspace, index.max_file_bytes, index.max_code_file_bytes, index.serial_parse_bytes)
 openez config list          # list all DB-stored config overrides
 ```
 
@@ -357,6 +357,7 @@ Valid config keys:
 | `mcp.cross_workspace`       | `true` or `false` (default `false`): let MCP tools read workspaces other than the session's project (also `OPENEZ_MCP_CROSS_WORKSPACE=1`) |
 | `index.max_file_bytes`      | Skip files larger than this many bytes (default `4194304`, 4 MB)                                                                          |
 | `index.max_code_file_bytes` | Skip source code files larger than this many bytes (default `2097152`, 2 MB)                                                              |
+| `index.serial_parse_bytes`  | Parse files larger than this many bytes one at a time to bound memory (default `524288`, 512 KB)                                          |
 
 API keys are encrypted at rest with AES-256-GCM. The master key is stored at `~/.openez/master.key` with file mode `0600`.
 
@@ -378,6 +379,8 @@ Files that usually hold credentials are skipped by default, so their contents ca
 Source files such as `secrets.ts` or `token.go` are indexed as usual. To index one of these files anyway, add a `!` line to `.openezignore`, for example `!docker-compose.yml`. A `!` line cannot bring back a file that `.gitignore` ignores.
 
 Source code files larger than 2 MB and other files larger than 4 MB are skipped too; `openez index` reports how many. Raise them with `openez config set index.max_code_file_bytes <bytes>` (source code) and `openez config set index.max_file_bytes <bytes>` (every file, source code included). A code file uses the lower of the two, so raising the code limit above 4 MB needs both.
+
+Files that are indexed but larger than 512 KB are parsed one at a time, while smaller files are still parsed in parallel. Parsing builds the whole syntax tree in memory, a few hundred times the file's size for dense generated code, so this keeps several large files from adding up. Change the size with `openez config set index.serial_parse_bytes <bytes>`.
 
 OpenEZ has no per-project config file. A `brain.config.*` file is never read or executed.
 

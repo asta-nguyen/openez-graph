@@ -31,6 +31,7 @@ import {
   indexWorkspaceWithGraph,
   resolveFileSizeLimits,
   resolveMaxFileBytes,
+  resolveSerialParseBytes,
 } from "@openez-graph/indexer";
 import {
   analyzeDiffContext,
@@ -457,6 +458,9 @@ program
     console.log(
       `  Max code:  ${Math.min(sizeLimits.maxCodeFileBytes, sizeLimits.maxFileBytes)} bytes (index.max_code_file_bytes)`,
     );
+    console.log(
+      `  Serial parse: ${await resolveSerialParseBytes(registry)} bytes (index.serial_parse_bytes)`,
+    );
     if (workspace.lastIndexedAt) {
       console.log(`  Last indexed: ${workspace.lastIndexedAt}`);
     }
@@ -786,17 +790,19 @@ const EMBEDDING_CONFIG_KEYS = [
 
 /**
  * Non-embedding settings: `mcp.cross_workspace` is read by the MCP server, the `index.*` size
- * limits by the indexer.
+ * settings by the indexer.
  */
 const GENERAL_CONFIG_KEYS = [
   "mcp.cross_workspace",
   "index.max_file_bytes",
   "index.max_code_file_bytes",
+  "index.serial_parse_bytes",
 ] as const;
 const GENERAL_CONFIG_DEFAULTS: Record<(typeof GENERAL_CONFIG_KEYS)[number], string> = {
   "mcp.cross_workspace": "false",
   "index.max_file_bytes": "4194304",
   "index.max_code_file_bytes": "2097152",
+  "index.serial_parse_bytes": "524288",
 };
 const CONFIG_KEYS = [...EMBEDDING_CONFIG_KEYS, ...GENERAL_CONFIG_KEYS] as const;
 
