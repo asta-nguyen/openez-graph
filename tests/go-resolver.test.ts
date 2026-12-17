@@ -4,7 +4,11 @@ import path from "node:path";
 
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { blankGoTrivia, createGoResolver } from "../packages/indexer/src/go-resolver";
+import {
+  blankGoComments,
+  blankGoTrivia,
+  createGoResolver,
+} from "../packages/indexer/src/go-resolver";
 import { rmTempDir } from "./helpers/temp-cleanup";
 
 /**
@@ -341,6 +345,125 @@ describe("blankGoTrivia", () => {
     expect(out).not.toContain("raw");
     expect(out).not.toContain(" x");
   });
+
+  test("matches the old implementation on tricky and random inputs", () => {
+    const oldBlankGo = (source: string, blankStrings: boolean): string => {
+      const out = source.split("");
+      let i = 0;
+      while (i < out.length) {
+        const ch = out[i];
+        if (ch === "/" && out[i + 1] === "/") {
+          while (i < out.length && out[i] !== "\n") out[i++] = " ";
+          continue;
+        }
+        if (ch === "/" && out[i + 1] === "*") {
+          out[i] = " ";
+          out[i + 1] = " ";
+          i += 2;
+          while (i < out.length && !(out[i] === "*" && out[i + 1] === "/")) {
+            if (out[i] !== "\n") out[i] = " ";
+            i++;
+          }
+          if (i < out.length) {
+            out[i] = " ";
+            out[i + 1] = " ";
+            i += 2;
+          }
+          continue;
+        }
+        if (blankStrings && (ch === '"' || ch === "'" || ch === "`")) {
+          const quote = ch;
+          out[i++] = " ";
+          while (i < out.length) {
+            if (quote !== "`" && out[i] === "\\") {
+              out[i] = " ";
+              if (i + 1 < out.length) out[i + 1] = " ";
+              i += 2;
+              continue;
+            }
+            if (out[i] === quote) {
+              out[i++] = " ";
+              break;
+            }
+            if (out[i] !== "\n") out[i] = " ";
+            i++;
+          }
+          continue;
+        }
+        i++;
+      }
+      return out.join("");
+    };
+    const tricky = [
+      "",
+      "a // x\nb /* y\nz */ c",
+      "/* unterminated\ncomment",
+      "// unterminated comment",
+      "/*/ still comment */ x",
+      "/**/x",
+      '"str // not comment /* nor this */"',
+      "`raw\n// line\n/* block */` after",
+      "`unterminated raw\nline",
+      '"escaped \\" quote and \\\\ slash"',
+      '"escaped newline\\\nnext"',
+      '"escaped crlf\\\r\nnext"',
+      "'\\'' and '\"' and 'x'",
+      "'unterminated rune",
+      '"unterminated string\nnext',
+      "a\\\nb outside",
+      'x := "a\\"b" // tail',
+      '/* a "quote" and `raw` inside */',
+      "`raw \\` backslash does not escape`",
+      "\r\n// crlf comment\r\nnext\r\n",
+      "/ / * * not a comment",
+      "/** /* nested */ still */",
+    ];
+    const tokens = [
+      "a",
+      " ",
+      "\t",
+      "\n",
+      "\r\n",
+      "/",
+      "//",
+      "/*",
+      "*/",
+      '"',
+      "'",
+      "`",
+      "\\",
+      "\\\\",
+      '\\"',
+      "\\'",
+      "\\\n",
+      "/* c */",
+      "// c\n",
+      '"s"',
+      "'r'",
+      "`raw`",
+      "b.c(",
+      ".f.m(",
+      "\u2028",
+    ];
+    const check = (src: string) => {
+      expect(blankGoTrivia(src)).toBe(oldBlankGo(src, true));
+      expect(blankGoComments(src)).toBe(oldBlankGo(src, false));
+    };
+    for (const src of tricky) check(src);
+    let seed = 0x12345678;
+    const rand = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 0x100000000;
+    };
+    for (let n = 0; n < 3000; n++) {
+      const count = 1 + Math.floor(rand() * 12);
+      let src = "";
+      for (let k = 0; k < count; k++) {
+        src += tokens[Math.floor(rand() * tokens.length)];
+      }
+      check(src);
+    }
+  });
 });
 
 describe("go-resolver static types for method calls", () => {
@@ -447,5 +570,37 @@ describe("go-resolver static types for method calls", () => {
     expect(names.has("WriteString")).toBe(true);
     expect(names.has("ReadRune")).toBe(true);
     expect(names.has("NewReader")).toBe(false);
+  });
+
+  test("external method scan respects word boundaries, whitespace and field form", () => {
+    const resolver = resolverFor(
+      makeWorkspace({
+        ...files,
+        "app/use2.go": [
+          "package app",
+          "",
+          "import (",
+          '\t"bytes"',
+          '\t"strings"',
+          ")",
+          "",
+          "type Holder struct { buf *bytes.Buffer }",
+          "",
+          "func Use2(sb *strings.Builder, h *Holder) {",
+          '\tsb.WriteString ("x")',
+          '\tmoresb.WriteString("y")',
+          "\tsb .NoCall()",
+          "\th.buf.ReadByte()",
+          "\tbuf.ReadRune()",
+          "}",
+          "",
+        ].join("\n"),
+      }),
+    );
+    const names = resolver.externalMethodNames();
+    expect(names.has("WriteString")).toBe(true);
+    expect(names.has("ReadByte")).toBe(true);
+    expect(names.has("NoCall")).toBe(false);
+    expect(names.has("ReadRune")).toBe(false);
   });
 });
