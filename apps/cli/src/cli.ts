@@ -198,6 +198,14 @@ program
  * index there. From a subdirectory of a project, they work on that project.
  */
 async function requireRegisteredWorkspace(targetPath: string) {
+  if (!fs.existsSync(targetPath)) {
+    console.error(`Error: path does not exist: ${targetPath}`);
+    process.exit(1);
+  }
+  if (!fs.statSync(targetPath).isDirectory()) {
+    console.error(`Error: path is not a directory: ${targetPath}`);
+    process.exit(1);
+  }
   const workspace = await findRegisteredWorkspace(targetPath);
   if (!workspace) {
     console.error(

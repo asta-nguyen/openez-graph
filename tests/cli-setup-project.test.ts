@@ -221,5 +221,15 @@ describe("openez setup registers the Git project", () => {
     });
     expect(await workspaceAt(subdir)).toBeNull();
     expect(fs.existsSync(path.join(subdir, ".openez"))).toBe(false);
+
+    // A missing path or a file inside the project is refused, not mapped to the project.
+    const missing = path.join(project, "missing");
+    const gone = run(["index", missing], project);
+    expect(gone.status).toBe(1);
+    expect(gone.stderr.trim()).toBe(`Error: path does not exist: ${missing}`);
+    const file = path.join(subdir, "a.ts");
+    const notDir = run(["watch", file], project);
+    expect(notDir.status).toBe(1);
+    expect(notDir.stderr.trim()).toBe(`Error: path is not a directory: ${file}`);
   });
 });

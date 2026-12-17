@@ -852,6 +852,7 @@ describe("code_outline", () => {
       });
       const body = toolJson(result) as { error: string; path: string };
 
+      expect(result.isError).toBe(true);
       expect(body.error).toBeTruthy();
       expect(body.error).toContain("src/does-not-exist.ts");
       expect(body.path).toBe("src/does-not-exist.ts");
@@ -923,6 +924,7 @@ describe("remove_workspace", () => {
       arguments: { confirm: true },
     });
 
+    expect(result.isError).toBe(true);
     expect(toolJson(result).error).toBeTruthy();
   });
 });
@@ -1004,6 +1006,7 @@ describe("MCP server instructions and tool list", () => {
         name: "remove_workspace",
         arguments: { workspaceId: "kept", confirm: true },
       });
+      expect(result.isError).toBe(true);
       expect(String(toolJson(result).error)).toMatch(/disabled/);
       expect(await createRegistryRepository().getWorkspace("kept")).not.toBeNull();
       expect(fs.existsSync(path.join(rootPath, ".openez"))).toBe(true);

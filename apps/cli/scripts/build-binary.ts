@@ -44,6 +44,10 @@ function fail(message: string): never {
   process.exit(1);
 }
 
+// Release notes for the dashboard's Changelog page.
+const changelog = path.join(repoRoot, "CHANGELOG.md");
+if (!fs.existsSync(changelog)) fail(`Missing ${changelog}.`);
+
 // OpenEZ native addon (tree-sitter parsers and the fast scanner).
 const nativeAddon = path.join(repoRoot, "packages/native", `index.${napi}.node`);
 if (!fs.existsSync(nativeAddon)) {
@@ -113,10 +117,6 @@ let buildId = "unknown";
 try {
   buildId = execFileSync("git", ["rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim();
 } catch {}
-
-// Release notes for the dashboard's Changelog page.
-const changelog = path.join(repoRoot, "CHANGELOG.md");
-if (!fs.existsSync(changelog)) fail(`Missing ${changelog}.`);
 
 const assets: Array<[string, string]> = [
   ["openez-native.node", nativeAddon],

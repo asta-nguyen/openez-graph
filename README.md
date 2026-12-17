@@ -198,7 +198,7 @@ openez init [path]          # register and index a workspace
 openez index [path]         # update changed files (registered workspace only)
 openez embed [path]         # create configured provider vectors
 openez reindex [path]       # rebuild the index (removes vectors; run embed after)
-openez watch [path]         # keep an index synchronized
+openez watch [path]         # keep an index synchronized (registered workspace only)
 openez status [path]        # show workspace and graph counts
 openez query "<question>"   # code_query from the shell: snippets with line numbers, symbol card (--json)
 openez callers <symbol>     # callers of a symbol with call-site lines (--json, --limit)

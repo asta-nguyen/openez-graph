@@ -400,20 +400,8 @@ type McpServerOptions = {
 /** Tools that change or delete workspace data and are hidden from agents by default. */
 export const ADMIN_TOOL_NAMES: ReadonlySet<string> = new Set(["remove_workspace"]);
 
-/** Every tool name the call handler answers, admin tools and the `memory_query` alias included. */
-const TOOL_NAMES: ReadonlySet<string> = new Set([
-  "code_query",
-  "memory_query",
-  "code_context",
-  "code_outline",
-  "graph_neighbors",
-  "diff_context",
-  "memory_recall",
-  "memory_write",
-  "list_workspaces",
-  "index_workspace",
-  ...ADMIN_TOOL_NAMES,
-]);
+/** Thrown for a tool name the server does not have; it stays a JSON-RPC (protocol) error. */
+class UnknownToolError extends Error {}
 
 function adminToolsEnabledByEnv(): boolean {
   return ["1", "true", "yes"].includes((process.env.OPENEZ_MCP_ADMIN_TOOLS ?? "").toLowerCase());
@@ -439,6 +427,11 @@ function toolErrorMessage(error: unknown): string {
     return `Invalid arguments: ${issues.join("; ")}`;
   }
   return error instanceof Error ? error.message : String(error);
+}
+
+/** A refusal or failure written as `{ error, hint? }`, marked as an error result like a thrown one. */
+function errorJsonResponse(result: { error: string } & Record<string, unknown>) {
+  return { ...jsonResponse(result), isError: true };
 }
 
 function jsonResponse(result: unknown, maxTokens?: number) {
@@ -1050,20 +1043,18 @@ export function createMcpServer(options?: McpServerOptions) {
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest) => {
-    if (!TOOL_NAMES.has(request.params.name)) {
-      // An unknown tool is a protocol error; everything below is a tool result.
-      throw new Error(`Unknown tool: ${request.params.name}`);
-    }
     try {
       return await callTool(request);
     } catch (error) {
+      // An unknown tool is a protocol error; any other failure is a tool result.
+      if (error instanceof UnknownToolError) throw error;
       return toolErrorResponse(error);
     }
   });
 
   async function callTool(request: CallToolRequest) {
     if (!adminTools && ADMIN_TOOL_NAMES.has(request.params.name)) {
-      return jsonResponse({
+      return errorJsonResponse({
         error: `${request.params.name} is an admin tool and is disabled on this MCP server.`,
         hint: "Use the openez CLI instead (e.g. 'openez remove <path>'), or restart the MCP server with OPENEZ_MCP_ADMIN_TOOLS=1.",
       });
@@ -1328,17 +1319,17 @@ export function createMcpServer(options?: McpServerOptions) {
       case "remove_workspace": {
         const input = removeWorkspaceSchema.parse(request.params.arguments ?? {});
         if (input.confirm !== true) {
-          return jsonResponse({
+          return errorJsonResponse({
             error:
               "remove_workspace permanently deletes the registry entry and the workspace's .openez data directory. Requires confirm: true.",
             hint: "Ask the user for approval, then call remove_workspace again with confirm: true.",
           });
         }
         if (input.workspaceId && input.path) {
-          return jsonResponse({ error: "Pass either workspaceId or path, not both." });
+          return errorJsonResponse({ error: "Pass either workspaceId or path, not both." });
         }
         if (!input.workspaceId && !input.path) {
-          return jsonResponse({ error: "Pass an explicit workspaceId or path." });
+          return errorJsonResponse({ error: "Pass an explicit workspaceId or path." });
         }
         const registry = createRegistryRepository();
         const target = input.workspaceId
@@ -1348,7 +1339,7 @@ export function createMcpServer(options?: McpServerOptions) {
           try {
             await resolver.assertWithinSession([target]);
           } catch (err) {
-            return jsonResponse({ error: err instanceof Error ? err.message : String(err) });
+            return errorJsonResponse({ error: err instanceof Error ? err.message : String(err) });
           }
         }
         const report = await removeWorkspace({
@@ -1356,7 +1347,7 @@ export function createMcpServer(options?: McpServerOptions) {
           rootPath: input.path ? path.resolve(input.path) : undefined,
         });
         if (!report) {
-          return jsonResponse({
+          return errorJsonResponse({
             error: "Workspace not found",
             workspaceId: input.workspaceId,
             path: input.path,
@@ -1482,14 +1473,14 @@ export function createMcpServer(options?: McpServerOptions) {
         });
         const workspace = workspaces[0];
         if (!workspace) {
-          return jsonResponse({ error: "No registered workspace found." });
+          return errorJsonResponse({ error: "No registered workspace found." });
         }
         await catchUpWorkspaceIndex(workspace.id);
         const repo = createWorkspaceRepository(workspace.rootPath);
         const outline = await repo.getFileOutline(targetPath);
 
         if (!outline) {
-          return jsonResponse({
+          return errorJsonResponse({
             error: `File not found in index: '${targetPath}'. Ensure the file exists and is indexed.`,
             path: targetPath,
           });
@@ -1498,7 +1489,7 @@ export function createMcpServer(options?: McpServerOptions) {
         return jsonResponse(outline);
       }
       default:
-        throw new Error(`Unknown tool: ${request.params.name}`);
+        throw new UnknownToolError(`Unknown tool: ${request.params.name}`);
     }
   }
 
