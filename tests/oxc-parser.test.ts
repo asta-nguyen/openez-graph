@@ -1,7 +1,11 @@
 import { describe, expect, it } from "bun:test";
 
 import { numberChunk } from "../packages/core/src/source-lines";
-import { MAX_GENERATED_LINE_CHARS, OxcParser } from "../packages/indexer/src/parsers/oxc-parser";
+import {
+  lineAt,
+  MAX_GENERATED_LINE_CHARS,
+  OxcParser,
+} from "../packages/indexer/src/parsers/oxc-parser";
 
 describe("OxcParser", () => {
   it("extracts TS declarations, calls, and import bindings", () => {
@@ -970,5 +974,43 @@ describe("OxcParser top-level gap chunks", () => {
     for (const chunk of result.chunks) {
       expect(numberChunk(chunk.content, Number(chunk.metadata.startLine), lines)).not.toBeNull();
     }
+  });
+});
+
+describe("lineAt", () => {
+  it("matches counting newlines in the prefix, across sources", () => {
+    const sources = [
+      "",
+      "one line",
+      "a\nb\n\nc",
+      "\n\nstart\r\nwindows\r\nend\n",
+      "x".repeat(50) + "\n",
+    ];
+    for (const source of sources) {
+      for (let offset = 0; offset <= source.length + 2; offset += 1) {
+        expect(lineAt(source, offset)).toBe(source.slice(0, offset).split("\n").length);
+      }
+    }
+  });
+
+  it("keeps symbol line numbers right in a large generated file", () => {
+    const lines = Array.from(
+      { length: 3000 },
+      (_, index) => `export function f${index}(a: number) { return a + ${index}; }`,
+    );
+    const parsed = new OxcParser().parse(
+      {
+        relativePath: "generated.ts",
+        absolutePath: "/tmp/generated.ts",
+        content: lines.join("\n") + "\n",
+        targetTokens: 400,
+        overlapTokens: 50,
+      },
+      "typescript",
+      "code",
+    );
+    const last = parsed.definedSymbols.find((symbol) => symbol.name === "f2999");
+    expect(last?.startLine).toBe(3000);
+    expect(last?.endLine).toBe(3000);
   });
 });
