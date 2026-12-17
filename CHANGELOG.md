@@ -7,9 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Security
+## [1.9.0] - 2026-12-17
 
-These change default behavior. Read before upgrading.
+Several defaults change for security: the MCP server only works on projects you registered, tools stay inside the current project, and common secret files and very large files are skipped. Read the Security section before upgrading, then run `openez reindex <path>` on each project so skipped files leave the index and the `oxc-v8` rows rebuild.
+
+### Security
 
 - The MCP server no longer registers a folder on its own. It indexes and watches only a project registered with `openez init` or `openez setup <agent>`; `openez setup <agent>` now registers the Git repository root it runs in. Otherwise the server logs a line asking you to run `openez init`.
 - MCP tools reach only the current project by default. A `workspaceId`, `workspaceIds`, `path` or `paths` naming another project is refused, `list_workspaces` shows only the current project, and the "only one workspace is registered" fallback is off. Turn cross-project access back on with `openez config set mcp.cross_workspace true` or `OPENEZ_MCP_CROSS_WORKSPACE=1` (the variable wins).
@@ -22,6 +24,9 @@ These change default behavior. Read before upgrading.
 - The web dashboard accepts requests only from its own page: the Host must be loopback with the server's port, writes need the server's own Origin or Referer, and every `/api` request needs the per-run `X-Openez-Token` from the page. Scripts calling the dashboard API need that header. The Vite dev port 5173 is accepted only in dev mode, and the Vite dev server injects the token only when it listens on loopback (not with `vite --host`).
 - `memory_recall` returns each note inside `untrustedNote` with a notice, so agents treat notes from earlier sessions as information, not instructions. `memory_write` limits a note to a 200-character title, 4000 characters of content and 20 tags of 50 characters.
 - Updated hono, @hono/node-server, the MCP SDK, zod (now 4.x), seroval and Next.js; `pnpm audit --prod` reports no known vulnerabilities. Removed the unused toml and js-yaml dependencies.
+- `install.sh` and `install.ps1` no longer set up every agent they find on the machine. Name the agent to set it up (`curl -fsSL … | sh -s -- claude`, a PowerShell argument, or `OPENEZ_AGENT`); otherwise they print the next step.
+- Release archives carry GitHub build provenance attestations and the npm packages are published with npm provenance. The install scripts check the attestation with `gh attestation verify` when the GitHub CLI is installed and signed in; versions after 1.8.0 must pass, 1.8.0 and older install with the SHA-256 check only.
+- The release workflow gives each job only the permissions it needs, passes the npm token only to the publish steps, and pins every GitHub Action to a commit SHA, kept current by Dependabot.
 
 ### Added
 
@@ -33,24 +38,22 @@ These change default behavior. Read before upgrading.
 - TS/JS/Markdown/config files are parsed in a pool of worker threads (largest files first) when an index run has at least 64 of them, in the CLI bundle and the standalone binary alike. `OPENEZ_PARSE_WORKERS=<n>` sets the pool size; `0` or `1` parses on the main thread.
 - The oxc AST walkers no longer allocate an `Object.entries` array per node (about 4.8x faster per walk).
 - TS/JS files with a line longer than 20,000 characters (generated or minified code such as base64 WASM wrappers) skip the AST parse and get plain text chunks.
-
-### Fixed
-
-- Parsing a large TS/JS file no longer takes minutes: symbol line numbers and nested-symbol checks were quadratic in file size. A generated 1.9 MB file with 29,000 functions now parses in under a second instead of about 66 seconds.
-- TS/JS code outside functions and classes (`describe`/`it` blocks, exported constants, top-level statements) is now chunked and searchable; import lines are left out. Run `openez reindex <path>` so `oxc-v8` rows rebuild.
+- README and the npm package README: an Agent setup section for every supported CLI agent (command, config file it writes, how to check it, manual configuration), and the npm README no longer says Bun is required. Platform packages get a README pointing to @openez-graph/cli.
+- Landing: the benchmark page and the home comparison are drawn as charts; the language list includes C, Zig, PHP, Kotlin, Swift and Dart.
 
 ### Removed
 
 - `openez setup windsurf`. Windsurf runs only inside its IDE, and OpenEZ setup now covers terminal agents only. An existing `~/.codeium/windsurf/mcp_config.json` entry is left as it is; delete the `openez` server there by hand if you no longer want it.
 
-### Changed
-
-- README and the npm package README: an Agent setup section for every supported CLI agent (command, config file it writes, how to check it, manual configuration), and the npm README no longer says Bun is required. Platform packages get a README pointing to @openez-graph/cli.
-- Landing: the benchmark page and the home comparison are drawn as charts; the language list includes C, Zig, PHP, Kotlin, Swift and Dart.
-
 ### Fixed
 
+- Parsing a large TS/JS file no longer takes minutes: symbol line numbers and nested-symbol checks were quadratic in file size. A generated 1.9 MB file with 29,000 functions now parses in under a second instead of about 66 seconds.
+- TS/JS code outside functions and classes (`describe`/`it` blocks, exported constants, top-level statements) is now chunked and searchable; import lines are left out. Run `openez reindex <path>` so `oxc-v8` rows rebuild.
 - Release workflow: npm publish read `npm-packages/cli-*` as a GitHub shorthand and failed for v1.8.0. Packages are now published by path, versions already on npm are skipped, and the workflow can be run by hand with a tag to publish only the npm packages of an existing release (executables come from that release, checksums verified).
+- A graph built while a full reindex was running was kept as current, with symbols missing; it is now rebuilt from the finished index.
+- `openez watch` and the MCP server's watcher no longer re-index after their own writes to `.openez/` (one edit could start several runs).
+- Removing files in an incremental index no longer scans the full-text index once per chunk (deleting a 300-chunk file: about 2.1 s to 50 ms).
+- File name search no longer rebuilds its path data on every query (30,000 files: 163 ms to 29 ms).
 
 ## [1.8.0] - 2026-12-16
 
@@ -535,7 +538,8 @@ Remediation release — index/graph correctness, data protection, and web flow f
 
 [1.5.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.4.0...v1.5.0
 [1.6.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.5.0...v1.6.0
-[Unreleased]: https://github.com/asta-nguyen/openez-graph/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/asta-nguyen/openez-graph/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.7.1...v1.8.0
 [1.7.1]: https://github.com/asta-nguyen/openez-graph/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.6.1...v1.7.0
