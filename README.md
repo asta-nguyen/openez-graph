@@ -194,7 +194,7 @@ The server also sends MCP server instructions that tell agents to call `code_que
 ## CLI
 
 ```bash
-openez init [path]          # register and index a workspace
+openez init [path]          # register and index a workspace (the call graph builds in the background)
 openez index [path]         # update changed files (registered workspace only)
 openez embed [path]         # create configured provider vectors
 openez reindex [path]       # rebuild the index (removes vectors; run embed after)
