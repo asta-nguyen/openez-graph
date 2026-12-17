@@ -63,8 +63,10 @@ export interface GoResolver {
   /** True when `type` is declared as an interface in its package. */
   isInterface(type: GoTypeRef): boolean;
   /** Method names called on values whose declared type comes from outside
-   *  the workspace (`b *bytes.Buffer`, `r *http.Request`). */
-  externalMethodNames(): Set<string>;
+   *  the workspace (`b *bytes.Buffer`, `r *http.Request`). With `relevant`,
+   *  only names it accepts are looked for (the others are never typed, which is most of the
+   *  cost); the result is cached per `relevant` function. */
+  externalMethodNames(relevant?: (member: string) => boolean): Set<string>;
 }
 
 /** A named type declared in a workspace package directory. */
@@ -814,7 +816,7 @@ export function createGoResolver(options: {
     }
 
     const localNamesByCaller = new Map<string, Set<string>>();
-    for (const sig of scanFuncLocals(triviaBlankedOf(rel) ?? "")) {
+    for (const sig of sigsOf(rel)) {
       const caller = sig.receiverType ? `${sig.receiverType}::${sig.name}` : sig.name;
       const set = localNamesByCaller.get(caller) ?? new Set<string>();
       for (const n of sig.localNames) set.add(n);
@@ -1090,19 +1092,23 @@ export function createGoResolver(options: {
   const isGoIdentStart = (c: number): boolean =>
     (c >= 65 && c <= 90) || c === 95 || (c >= 97 && c <= 122);
 
-  let externalMethods: Set<string> | null = null;
-  function externalMethodNames(): Set<string> {
-    if (externalMethods) return externalMethods;
-    externalMethods = new Set();
+  const externalMethodsCache = new Map<((member: string) => boolean) | undefined, Set<string>>();
+  function externalMethodNames(relevant?: (member: string) => boolean): Set<string> {
+    const cached = externalMethodsCache.get(relevant);
+    if (cached) return cached;
+    const externalMethods = new Set<string>();
+    externalMethodsCache.set(relevant, externalMethods);
     for (const file of goFileSet) {
       if (file.split("/").some((part) => IGNORED_DIR.test(part))) continue;
       const text = triviaBlankedOf(file) ?? "";
-      const externalFields = externalFieldNames(fileDir(file));
+      // Typing a package's struct fields is costly, so it waits for a field access that matters.
+      let externalFields: Set<string> | null = null;
+      const isExternalField = (name: string): boolean =>
+        (externalFields ??= externalFieldNames(fileDir(file))).has(name);
       for (const sig of sigsOf(file)) {
         const caller = callerKey(sig);
         const names = new Set(sig.bindings.map((b) => b.name));
         const body = text.slice(sig.bodyStart, sig.bodyEnd);
-        if (names.size === 0 && externalFields.size === 0) continue;
         const externalBindings = new Map<string, boolean>();
         const isExternalBinding = (name: string): boolean => {
           let external = externalBindings.get(name);
@@ -1124,10 +1130,9 @@ export function createGoResolver(options: {
           while (i < body.length && isGoWordCode(body.charCodeAt(i))) i++;
           if (body.charCodeAt(i) !== 46) continue;
           const token = body.slice(start, i);
-          const isField =
-            start > 0 && body.charCodeAt(start - 1) === 46 && externalFields.has(token);
+          const afterDot = start > 0 && body.charCodeAt(start - 1) === 46;
           const isBinding = names.has(token);
-          if (!isField && !isBinding) continue;
+          if (!afterDot && !isBinding) continue;
           const memberStart = i + 1;
           if (!isGoIdentStart(body.charCodeAt(memberStart))) continue;
           let memberEnd = memberStart + 1;
@@ -1135,9 +1140,11 @@ export function createGoResolver(options: {
           let p = memberEnd;
           while (p < body.length && WS_RE.test(body[p]!)) p++;
           if (body.charCodeAt(p) !== 40) continue;
-          if (isField || isExternalBinding(token)) {
-            externalMethods.add(body.slice(memberStart, memberEnd));
-          }
+          const member = body.slice(memberStart, memberEnd);
+          if (relevant && !relevant(member)) continue;
+          const isField = afterDot && isExternalField(token);
+          if (!isField && !isBinding) continue;
+          if (isField || isExternalBinding(token)) externalMethods.add(member);
         }
       }
     }

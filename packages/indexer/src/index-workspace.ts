@@ -2816,6 +2816,9 @@ export async function buildGraphGeneration(
    * (unexported methods: the caller's own package only). A method in a
    * `_test.go` file is only reached from test files.
    */
+  /** A method name the untyped fallback below may take: distinctive, declared once. */
+  const isGoFallbackMethodName = (member: string): boolean =>
+    member.length >= 8 && /[a-z0-9][A-Z]/.test(member) && goMethodsByName.get(member)?.length === 1;
   function goMethodCall(
     call: { callerName: string; filePath: string },
     callerDir: string,
@@ -2832,8 +2835,8 @@ export async function buildGraphGeneration(
     } else if (hint) {
       return null;
     }
-    if (member.length < 8 || !/[a-z0-9][A-Z]/.test(member)) return null;
-    if (goResolver.externalMethodNames().has(member)) return null;
+    if (!isGoFallbackMethodName(member)) return null;
+    if (goResolver.externalMethodNames(isGoFallbackMethodName).has(member)) return null;
     const candidates = goMethodsByName.get(member);
     if (candidates?.length !== 1) return null;
     const target = candidates[0];

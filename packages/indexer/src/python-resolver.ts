@@ -637,7 +637,19 @@ export function createPythonModuleResolver(pythonFiles: Iterable<string>): Pytho
     return {};
   }
 
+  // The result depends only on the importer's directory and the module path.
+  const resolved = new Map<string, string | null>();
   function resolveModule(importerRel: string, modulePath: string): string | null {
+    const key = `${dirOf(importerRel)}\0${modulePath}`;
+    let file = resolved.get(key);
+    if (file === undefined) {
+      file = resolveModuleUncached(importerRel, modulePath);
+      resolved.set(key, file);
+    }
+    return file;
+  }
+
+  function resolveModuleUncached(importerRel: string, modulePath: string): string | null {
     const importer = normRel(importerRel);
     if (modulePath.startsWith(".")) {
       const m = /^(\.*)(.*)$/.exec(modulePath);
@@ -765,8 +777,8 @@ export function createPythonResolver(options: {
     // 2. Module-scope named re-export bindings (function/class-local
     //    imports are not re-exports).
     const candidates = new Map<string, ResolvedValue>();
-    for (const binding of options.bindingsFor(modFile) ?? []) {
-      if (binding.local !== name || binding.imported === "*") continue;
+    for (const binding of bindingsNamed(modFile, name)) {
+      if (binding.imported === "*") continue;
       if (binding.scopeStart !== undefined) continue;
       const target = resolveModule(modFile, binding.module);
       if (!target) continue;
@@ -809,7 +821,7 @@ export function createPythonResolver(options: {
     local: string,
     callerSym: PythonSymbol | undefined,
   ): ImportBinding | null | "conflict" {
-    const matches = (options.bindingsFor(file) ?? []).filter((b) => b.local === local);
+    const matches = bindingsNamed(file, local);
     if (matches.length === 0) return null;
     const distinct = new Set(matches.map((b) => `${b.module}\0${b.imported}`));
     if (distinct.size > 1) return "conflict";
@@ -830,28 +842,57 @@ export function createPythonResolver(options: {
     return applies ? matches[0] : null;
   }
 
+  // Per-file symbols by full name (`A::B` included), first match first, and bindings by local
+  // name: resolveCall looks names up for every call, and scanning the lists each time was the
+  // whole cost on large files.
+  const symbolsByNameCache = new Map<string, Map<string, PythonSymbol[]>>();
+  function symbolsNamed(file: string, name: string): PythonSymbol[] | undefined {
+    let byName = symbolsByNameCache.get(file);
+    if (!byName) {
+      byName = new Map();
+      for (const sym of options.symbolsFor(file) ?? []) {
+        const list = byName.get(sym.name);
+        if (list) list.push(sym);
+        else byName.set(sym.name, [sym]);
+      }
+      symbolsByNameCache.set(file, byName);
+    }
+    return byName.get(name);
+  }
+  const bindingsByLocalCache = new Map<string, Map<string, ImportBinding[]>>();
+  function bindingsNamed(file: string, local: string): ImportBinding[] {
+    let byLocal = bindingsByLocalCache.get(file);
+    if (!byLocal) {
+      byLocal = new Map();
+      for (const binding of options.bindingsFor(file) ?? []) {
+        const list = byLocal.get(binding.local);
+        if (list) list.push(binding);
+        else byLocal.set(binding.local, [binding]);
+      }
+      bindingsByLocalCache.set(file, byLocal);
+    }
+    return byLocal.get(local) ?? [];
+  }
+
   /** Symbols matching `name` in a file — full `A::B` names included. */
   function symbolCount(file: string, name: string): number {
-    let count = 0;
-    for (const sym of options.symbolsFor(file) ?? []) if (sym.name === name) count++;
-    return count;
+    return symbolsNamed(file, name)?.length ?? 0;
   }
 
   /** Nearest enclosing class symbol of a caller name (`K::m` → `K`), or
    *  null. Class ancestors only — function ancestors are skipped over. */
   function enclosingClass(file: string, callerName: string): string | null {
     const parts = callerName.split("::");
-    const syms = options.symbolsFor(file);
     for (let i = parts.length - 1; i >= 1; i--) {
       const prefix = parts.slice(0, i).join("::");
-      const sym = syms?.find((s) => s.name === prefix);
+      const sym = symbolsNamed(file, prefix)?.[0];
       if (sym && symbolTypeOf(sym) === "class") return prefix;
     }
     return null;
   }
 
   function isFunctionSymbol(file: string, name: string): boolean {
-    const sym = options.symbolsFor(file)?.find((s) => s.name === name);
+    const sym = symbolsNamed(file, name)?.[0];
     return sym ? symbolTypeOf(sym) === "function" : false;
   }
 
@@ -864,7 +905,7 @@ export function createPythonResolver(options: {
     const file = call.filePath;
     const segs = call.calleeName.split(".");
     const root = segs[0];
-    const callerSym = options.symbolsFor(file)?.find((s) => s.name === call.callerName);
+    const callerSym = symbolsNamed(file, call.callerName)?.[0];
 
     if (segs.length === 1) {
       // ── Bare call: enclosing scopes (the caller's own range counts;

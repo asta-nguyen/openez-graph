@@ -60,6 +60,7 @@ export function createDocumentOps(
   streamNow: StreamTimestampHolder,
 ) {
   const chunkOps = createChunkOps(native, stmts, streamNow);
+  let parsedDocumentStmt: ReturnType<NativeDatabase["prepare"]> | undefined;
 
   return {
     async getDocumentCount(): Promise<number> {
@@ -443,9 +444,8 @@ export function createDocumentOps(
       parserVersion: string | null;
       parsedAt: number;
     } | null {
-      const row = native
-        .prepare("SELECT * FROM parsed_documents WHERE document_id = ?")
-        .get(documentId) as any;
+      parsedDocumentStmt ??= native.prepare("SELECT * FROM parsed_documents WHERE document_id = ?");
+      const row = parsedDocumentStmt.get(documentId) as any;
       if (!row) return null;
       return {
         documentId: String(row.document_id),
