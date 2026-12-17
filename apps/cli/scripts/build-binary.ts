@@ -114,8 +114,13 @@ try {
   buildId = execFileSync("git", ["rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim();
 } catch {}
 
+// Release notes for the dashboard's Changelog page.
+const changelog = path.join(repoRoot, "CHANGELOG.md");
+if (!fs.existsSync(changelog)) fail(`Missing ${changelog}.`);
+
 const assets: Array<[string, string]> = [
   ["openez-native.node", nativeAddon],
+  ["CHANGELOG.md", changelog],
   ["oxc-parser.node", oxcAddon],
   ...templates,
   ...wasmFiles,
