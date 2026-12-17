@@ -33,14 +33,22 @@ afterEach(() => {
   delete process.env.EMBEDDING_PROVIDER;
 });
 
-type Row = Record<string, unknown>;
-const rowsById = (rows: Row[]) => new Map(rows.map((row) => [String(row.id), row]));
+interface NodeRow {
+  id: string;
+  label: string;
+}
+interface EdgeRow {
+  id: string;
+  from_node_id: string;
+  to_node_id: string;
+}
+const rowsById = <T extends { id: string }>(rows: T[]) => new Map(rows.map((row) => [row.id, row]));
 
 async function graphRows() {
   const repo = createWorkspaceRepository(workspaceRoot);
   return {
-    nodes: rowsById(await repo.queryRaw("SELECT * FROM graph_nodes")),
-    edges: rowsById(await repo.queryRaw("SELECT * FROM graph_edges")),
+    nodes: rowsById((await repo.queryRaw("SELECT * FROM graph_nodes")) as unknown as NodeRow[]),
+    edges: rowsById((await repo.queryRaw("SELECT * FROM graph_edges")) as unknown as EdgeRow[]),
   };
 }
 
@@ -69,7 +77,8 @@ describe("stable graph ids", () => {
     await ensureGraphReady(workspace.id);
     const second = await graphRows();
 
-    const labels = (rows: Map<string, Row>) => [...rows.values()].map((row) => row.label).sort();
+    const labels = (rows: Map<string, NodeRow>) =>
+      [...rows.values()].map((row) => row.label).sort();
     expect(labels(second.nodes)).toContain("a2");
     expect(labels(second.nodes)).not.toContain("c");
     expect(labels(second.nodes)).not.toContain("c.ts");
@@ -83,16 +92,16 @@ describe("stable graph ids", () => {
     // file's outgoing edges before the graph build re-adds them.)
     const unchangedFrom = [...first.nodes.values()]
       .filter((row) => row.label === "b" || row.label === "b.ts")
-      .map((row) => String(row.id));
+      .map((row) => row.id);
     const kept = [...first.edges.values()].filter((row) =>
-      unchangedFrom.includes(String(row.from_node_id)),
+      unchangedFrom.includes(row.from_node_id),
     );
     expect(kept.length).toBeGreaterThan(0);
-    for (const row of kept) expect(second.edges.get(String(row.id))).toEqual(row);
+    for (const row of kept) expect(second.edges.get(row.id)).toEqual(row);
     // No edge points at a node that is gone.
     for (const edge of second.edges.values()) {
-      expect(second.nodes.has(String(edge.from_node_id))).toBe(true);
-      expect(second.nodes.has(String(edge.to_node_id))).toBe(true);
+      expect(second.nodes.has(edge.from_node_id)).toBe(true);
+      expect(second.nodes.has(edge.to_node_id)).toBe(true);
     }
   });
 
