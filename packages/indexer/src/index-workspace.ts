@@ -1649,6 +1649,11 @@ export async function waitForFts(workspaceId: string): Promise<void> {
 // batch (Python/Go/Rust), inserts graph nodes + edges + call edges.
 // One-time cost (~5s for 2K files). Subsequent queries use cached graph.
 
+/** A graph node or edge ID derived from its identity, so rebuilds reuse it. */
+function stableGraphId(identity: string): string {
+  return crypto.hash("sha1", identity).slice(0, 32);
+}
+
 /**
  * Build graph artifacts for one captured index generation. Graph lifecycle
  * state is intentionally owned by graph-service.ts; this function only
@@ -2291,9 +2296,21 @@ export async function buildGraphGeneration(
     _symMeta.push({ filePath, fileNodeIdx, symNodeStart, symCount: symbols.length });
   }
 
-  // Generate IDs in memory so nodes and edges can be atomically swapped into
-  // the live graph only after the complete snapshot has been assembled.
-  const nodeIds = allNodeInputs.map(() => crypto.randomUUID());
+  // IDs come from what identifies a node in one build (file path, and for a
+  // symbol its label plus the order among same-labelled symbols of that file),
+  // so a rebuild keeps the IDs of unchanged nodes and publishing writes only
+  // the rows that changed.
+  const nodeIds: string[] = new Array(allNodeInputs.length);
+  const symbolOrdinals = new Map<string, number>();
+  for (const meta of _symMeta) {
+    nodeIds[meta.fileNodeIdx] = stableGraphId(`file\0${meta.filePath}`);
+    for (let si = 0; si < meta.symCount; si++) {
+      const key = `symbol\0${meta.filePath}\0${allNodeInputs[meta.symNodeStart + si].label}`;
+      const ordinal = symbolOrdinals.get(key) ?? 0;
+      symbolOrdinals.set(key, ordinal + 1);
+      nodeIds[meta.symNodeStart + si] = stableGraphId(`${key}\0${ordinal}`);
+    }
+  }
 
   // ── Build edges ──
   // Maps for node lookup
@@ -3012,7 +3029,10 @@ export async function buildGraphGeneration(
   const published = repo.replaceGraphArtifacts({
     buildEpoch,
     nodes: allNodeInputs.map((node, index) => ({ ...node, id: nodeIds[index] })),
-    edges: uniqueEdges.map((edge) => ({ ...edge, id: crypto.randomUUID() })),
+    edges: uniqueEdges.map((edge) => ({
+      ...edge,
+      id: stableGraphId(`${edge.fromNodeId}\0${edge.toNodeId}\0${edge.type}`),
+    })),
   });
 
   process.stderr.write(

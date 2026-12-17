@@ -269,6 +269,15 @@ export function createGraphTraversalOps(native: NativeDatabase, _stmts: GraphStm
         if (foreignKeysOn) native.exec("PRAGMA foreign_keys = ON");
       }
 
+      function deleteByIds(table: "graph_nodes" | "graph_edges", ids: string[]): void {
+        for (let index = 0; index < ids.length; index += 500) {
+          const batch = ids.slice(index, index + 500);
+          native
+            .prepare(`DELETE FROM ${table} WHERE id IN (${batch.map(() => "?").join(",")})`)
+            .run(...batch);
+        }
+      }
+
       function replaceInTransaction(): boolean {
         native.exec("BEGIN IMMEDIATE");
         try {
@@ -284,15 +293,83 @@ export function createGraphTraversalOps(native: NativeDatabase, _stmts: GraphStm
             return false;
           }
 
-          native.exec("DELETE FROM graph_edges");
-          native.exec("DELETE FROM graph_nodes");
+          // IDs are stable across builds, so only rows that changed are written: rows whose
+          // ID is gone are deleted, new IDs inserted, changed values updated.
+          const oldNodes = new Map(
+            (
+              native
+                .prepare("SELECT id, type, label, ref_id, metadata FROM graph_nodes")
+                .all() as Array<{
+                id: string;
+                type: string;
+                label: string;
+                ref_id: string | null;
+                metadata: string;
+              }>
+            ).map((row) => [row.id, row]),
+          );
+          const oldEdges = new Map(
+            (
+              native
+                .prepare(
+                  "SELECT id, from_node_id, to_node_id, type, weight, metadata FROM graph_edges",
+                )
+                .all() as Array<{
+                id: string;
+                from_node_id: string;
+                to_node_id: string;
+                type: string;
+                weight: number;
+                metadata: string;
+              }>
+            ).map((row) => [row.id, row]),
+          );
+          const nodeIds = new Set(input.nodes.map((node) => node.id));
+          const edgeIds = new Set(input.edges.map((edge) => edge.id));
+          const goneNodes = [...oldNodes.keys()].filter((id) => !nodeIds.has(id));
+          const goneEdges = [...oldEdges.keys()].filter((id) => !edgeIds.has(id));
+          const newNodes = input.nodes.filter((node) => !oldNodes.has(node.id));
+          const newEdges = input.edges.filter((edge) => !oldEdges.has(edge.id));
+          const changedNodes = input.nodes.filter((node) => {
+            const old = oldNodes.get(node.id);
+            return (
+              old !== undefined &&
+              (old.type !== node.type ||
+                old.label !== node.label ||
+                old.ref_id !== (node.refId ?? null) ||
+                old.metadata !== (node.metadata ?? "{}"))
+            );
+          });
+          const changedEdges = input.edges.filter((edge) => {
+            const old = oldEdges.get(edge.id);
+            return (
+              old !== undefined &&
+              (old.from_node_id !== edge.fromNodeId ||
+                old.to_node_id !== edge.toNodeId ||
+                old.type !== edge.type ||
+                old.weight !== (edge.weight ?? 1) ||
+                old.metadata !== (edge.metadata ?? "{}"))
+            );
+          });
+
+          // Nothing kept (first build, or IDs from before stable IDs): empty the tables and bulk
+          // insert, rebuilding the non-unique indexes afterwards when that is cheaper.
+          const rewriteAll =
+            goneNodes.length === oldNodes.size && goneEdges.length === oldEdges.size;
           const rebuildIndexes =
-            input.nodes.length + input.edges.length >= GRAPH_INDEX_REBUILD_MIN_ROWS;
+            rewriteAll && newNodes.length + newEdges.length >= GRAPH_INDEX_REBUILD_MIN_ROWS;
+          if (rewriteAll) {
+            native.exec("DELETE FROM graph_edges");
+            native.exec("DELETE FROM graph_nodes");
+          } else {
+            deleteByIds("graph_edges", goneEdges);
+            deleteByIds("graph_nodes", goneNodes);
+          }
           if (rebuildIndexes) for (const sql of GRAPH_INDEX_DROP_SQL) native.exec(sql);
           const now = new Date().toISOString();
           const batchSize = 500;
-          for (let index = 0; index < input.nodes.length; index += batchSize) {
-            const batch = input.nodes.slice(index, index + batchSize);
+          for (let index = 0; index < newNodes.length; index += batchSize) {
+            const batch = newNodes.slice(index, index + batchSize);
             const placeholders = batch.map(() => "(?, ?, ?, ?, ?, ?, ?)").join(",");
             const params: unknown[] = [];
             for (const node of batch) {
@@ -313,8 +390,8 @@ export function createGraphTraversalOps(native: NativeDatabase, _stmts: GraphStm
               )
               .run(...params);
           }
-          for (let index = 0; index < input.edges.length; index += batchSize) {
-            const batch = input.edges.slice(index, index + batchSize);
+          for (let index = 0; index < newEdges.length; index += batchSize) {
+            const batch = newEdges.slice(index, index + batchSize);
             const placeholders = batch.map(() => "(?, ?, ?, ?, ?, ?, ?)").join(",");
             const params: unknown[] = [];
             for (const edge of batch) {
@@ -335,6 +412,36 @@ export function createGraphTraversalOps(native: NativeDatabase, _stmts: GraphStm
                VALUES ${placeholders}`,
               )
               .run(...params);
+          }
+          if (changedNodes.length > 0) {
+            const update = native.prepare(
+              "UPDATE graph_nodes SET type = ?, label = ?, ref_id = ?, metadata = ?, updated_at = ? WHERE id = ?",
+            );
+            for (const node of changedNodes) {
+              update.run(
+                node.type,
+                node.label,
+                node.refId ?? null,
+                node.metadata ?? "{}",
+                now,
+                node.id,
+              );
+            }
+          }
+          if (changedEdges.length > 0) {
+            const update = native.prepare(
+              "UPDATE graph_edges SET from_node_id = ?, to_node_id = ?, type = ?, weight = ?, metadata = ? WHERE id = ?",
+            );
+            for (const edge of changedEdges) {
+              update.run(
+                edge.fromNodeId,
+                edge.toNodeId,
+                edge.type,
+                edge.weight ?? 1,
+                edge.metadata ?? "{}",
+                edge.id,
+              );
+            }
           }
           if (rebuildIndexes) for (const sql of GRAPH_INDEX_CREATE_SQL) native.exec(sql);
           if (foreignKeysOn) {
