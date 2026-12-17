@@ -38,6 +38,39 @@ afterEach(() => {
 });
 
 describe("indexWorkspace", () => {
+  it("skips files larger than index.max_file_bytes and drops their earlier copy", async () => {
+    fs.writeFileSync(path.join(workspaceRoot, "small.ts"), "export const small = 1;\n");
+    const bigPath = path.join(workspaceRoot, "big.ts");
+    fs.writeFileSync(bigPath, "export const big = 1;\n");
+    const registry = createRegistryRepository();
+    const workspace = await registry.ensureWorkspace({ rootPath: workspaceRoot });
+
+    // Default limit (4 MB): both files are indexed.
+    const first = await indexWorkspace({ workspaceId: workspace.id });
+    expect(first.maxFileBytes).toBe(4 * 1024 * 1024);
+    expect(first.skippedLargeFiles).toEqual([]);
+
+    fs.writeFileSync(bigPath, `export const big = "${"x".repeat(200)}";\n`);
+    const bigBytes = fs.statSync(bigPath).size;
+    await registry.setSetting("index.max_file_bytes", "100");
+    const second = await indexWorkspace({ workspaceId: workspace.id });
+    expect(second.maxFileBytes).toBe(100);
+    expect(second.skippedLargeFiles).toEqual([{ path: "big.ts", bytes: bigBytes }]);
+    expect(second.filesScanned).toBe(1);
+    const paths = (await createWorkspaceRepository(workspaceRoot).listDocuments()).map(
+      (document) => document.path,
+    );
+    expect(paths).toEqual(["small.ts"]);
+
+    // Invalid values fall back to the default.
+    for (const value of ["0", "-5", "4mb", ""]) {
+      await registry.setSetting("index.max_file_bytes", value);
+      const summary = await indexWorkspace({ workspaceId: workspace.id });
+      expect(summary.maxFileBytes).toBe(4 * 1024 * 1024);
+      expect(summary.skippedLargeFiles).toEqual([]);
+    }
+  });
+
   it("keeps embedding materialization explicit", async () => {
     fs.writeFileSync(path.join(workspaceRoot, "a.ts"), "export function a() { return 1; }\n");
     const registry = createRegistryRepository();

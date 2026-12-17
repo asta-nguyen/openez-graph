@@ -27,6 +27,7 @@ import {
   ensureOpenezIgnore,
   indexWorkspace,
   indexWorkspaceWithGraph,
+  resolveMaxFileBytes,
 } from "@openez-graph/indexer";
 import {
   analyzeDiffContext,
@@ -181,7 +182,26 @@ program
     // so a one-file update stays fast (about 0.3 s instead of 0.95 s on excalidraw).
     const summary = await indexWorkspace({ rootPath: resolvedPath });
     console.log(JSON.stringify(summary, null, 2));
+    warnSkippedLargeFiles(summary);
   });
+
+// Printed to stderr so the JSON summary on stdout stays parseable.
+function warnSkippedLargeFiles(summary: {
+  maxFileBytes: number;
+  skippedLargeFiles: Array<{ path: string; bytes: number }>;
+}): void {
+  const skipped = summary.skippedLargeFiles;
+  if (skipped.length === 0) return;
+  const examples = skipped
+    .slice(0, 3)
+    .map((file) => `${file.path} (${file.bytes} bytes)`)
+    .join(", ");
+  console.error(
+    `Skipped ${skipped.length} file(s) larger than ${summary.maxFileBytes} bytes: ${examples}` +
+      `${skipped.length > 3 ? ", ..." : ""}\n` +
+      "Raise the limit with: openez config set index.max_file_bytes <bytes>",
+  );
+}
 
 // ── openez embed [path] ──
 
@@ -243,6 +263,7 @@ program
       onProgress: (p) => console.log(`[${p.progress}%] ${p.message}`),
     });
     console.log(JSON.stringify(summary, null, 2));
+    warnSkippedLargeFiles(summary);
   });
 
 // ── openez watch [path] ──
@@ -386,6 +407,7 @@ program
     console.log(`  Chunks:    ${chunkCountResult}`);
     console.log(`  Nodes:     ${nodeCount}`);
     console.log(`  Edges:     ${edgeCount}`);
+    console.log(`  Max file:  ${await resolveMaxFileBytes(registry)} bytes (index.max_file_bytes)`);
     if (workspace.lastIndexedAt) {
       console.log(`  Last indexed: ${workspace.lastIndexedAt}`);
     }
