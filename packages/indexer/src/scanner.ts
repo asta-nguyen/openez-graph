@@ -88,6 +88,15 @@ yarn.lock
 *key*.asc
 *private*.asc
 *secret*.asc
+*.p8
+*.ppk
+*.jceks
+*.bks
+*.keytab
+*.kdbx
+*.ovpn
+*.secret
+*.secrets
 
 # Credential and auth files
 .npmrc
@@ -99,6 +108,19 @@ _netrc
 .git-credentials
 .dockercfg
 **/.docker/config.json
+.s3cfg
+.boto
+.my.cnf
+.mylogin.cnf
+.vault-token
+.terraformrc
+terraform.rc
+.dev.vars
+.yarnrc
+.yarnrc.yml
+sftp-config.json
+/auth.json
+*kubeconfig*.{yaml,yml,json}
 
 # App and infrastructure config that often carries passwords
 appsettings*.json
@@ -111,11 +133,25 @@ appsettings*.json
 *.tfstate.*
 docker-compose*.yml
 docker-compose*.yaml
+compose.{yml,yaml}
+compose.*.{yml,yaml}
+local.settings.json
+application-*.{yml,yaml,properties}
+**/config/application.yml
+**/config/initializers/secret_token.rb
+vault.{yml,yaml}
+wp-config.php
+local_settings.py
+google-services.json
+GoogleService-Info.plist
+*firebase-adminsdk*.json
 
 # Config files named like credentials or secrets (secrets.ts and other source stay searchable)
 *credentials*.{json,yaml,yml,toml}
 *secret*.{json,yaml,yml,toml}
 service-account*.json
+service_account*.json
+serviceaccount*.json
 `;
 
 // Extensions of files that are code or prose, never a key or a settings file.
@@ -140,6 +176,7 @@ const SECRET_CONFIG_EXTENSIONS = new Set([
   ".conf",
   ".cfg",
   ".env",
+  ".txt",
 ]);
 
 const SSH_PRIVATE_KEY = /^id_(?:rsa|dsa|ecdsa|ed25519)(?:$|[._-])/i;
@@ -152,9 +189,10 @@ function isSshPrivateKey(name: string): boolean {
 }
 
 /**
- * Config files whose name says they hold a password, token, credential, secret or private key,
- * such as db-password.yaml or apiToken.json. "token" must be a whole word so tokenizer.json
- * and design tokens (tokens.json) stay searchable.
+ * Config files whose name says they hold a password, token, credential, secret or key, such as
+ * db-password.yaml, apiToken.json or gcp-key.json. "token" must be a whole word so
+ * tokenizer.json and design tokens (tokens.json) stay searchable, and "key" must end the name
+ * (or be "apikey") so keymap.json, keys.json and key-bindings.json stay searchable.
  */
 function isSecretNamedConfig(name: string): boolean {
   const ext = path.extname(name).toLowerCase();
@@ -163,7 +201,9 @@ function isSecretNamedConfig(name: string): boolean {
   const lower = stem.toLowerCase();
   if (/password|passwd|credential|secret|private[_-]?key/.test(lower)) return true;
   const words = stem.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
-  return /(?:^|[^a-z0-9])token(?:$|[^a-z0-9])/.test(words);
+  if (/(?:^|[^a-z0-9])token(?:$|[^a-z0-9])/.test(words)) return true;
+  if (/(?:^|[^a-z0-9])api[_ -]?key/.test(words)) return true;
+  return /(?:^|[^a-z0-9])key$/.test(words);
 }
 
 function basenameRule(test: (name: string) => boolean): IgnoreRule {

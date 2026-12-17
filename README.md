@@ -355,10 +355,11 @@ Indexing skips hidden directories, `.gitignore` matches (the root file and neste
 Files that usually hold credentials are skipped by default, so their contents cannot reach an agent:
 
 - `.env`, `.env.*`, `*.env`, and `.envrc` (`.env.example`, `.env.sample`, and `.env.template` are kept)
-- keys and certificates: `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.crt`, `*.cer`, `*.der`, `*.gpg`, `.asc` files whose name contains `key`, `private`, or `secret` (`*key*.asc`, `*private*.asc`, `*secret*.asc`), and SSH private keys such as `id_rsa` or `id_ed25519` (`*.pub` is kept)
-- `.npmrc`, `.pypirc`, `.netrc`, `.pgpass`, `.htpasswd`, `.git-credentials`, `.dockercfg`, `.docker/config.json`
-- `appsettings*.json`, `config/database.yml`, `config/master.key`, `config/credentials*`, `*.tfvars`, `*.tfstate`, and `docker-compose*.yml`
-- config files (JSON, YAML, TOML, INI, properties, XML, conf, cfg, env) whose name contains `password`, `passwd`, `credential`, `secret`, `private_key`, or the word `token`, plus `service-account*.json`
+- keys and certificates: `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.crt`, `*.cer`, `*.der`, `*.gpg`, `.asc` files whose name contains `key`, `private`, or `secret` (`*key*.asc`, `*private*.asc`, `*secret*.asc`), `*.p8`, `*.ppk`, `*.jceks`, `*.bks`, `*.keytab`, `*.kdbx`, `*.ovpn`, `*.secret`, and SSH private keys such as `id_rsa` or `id_ed25519` (`*.pub` is kept)
+- `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `.pypirc`, `.netrc`, `.pgpass`, `.htpasswd`, `.git-credentials`, `.dockercfg`, `.docker/config.json`, `.s3cfg`, `.boto`, `.my.cnf`, `.vault-token`, `.terraformrc`, `terraform.rc`, `.dev.vars`, `sftp-config.json`, a root `auth.json` (Composer), and `*kubeconfig*.yaml`
+- `appsettings*.json`, `local.settings.json`, Spring profile files `application-*.yml` (the base `application.yml` is kept), `config/application.yml`, `config/database.yml`, `config/master.key`, `config/credentials*`, `config/initializers/secret_token.rb`, `wp-config.php`, `local_settings.py`, `vault.yml`, `*.tfvars`, `*.tfstate`, `docker-compose*.yml`, and `compose*.yml`
+- Firebase and Google Cloud keys: `google-services.json`, `GoogleService-Info.plist`, `*firebase-adminsdk*.json`, `service-account*.json`, `service_account*.json`, and `serviceAccount*.json`
+- config files (JSON, YAML, TOML, INI, properties, XML, conf, cfg, env, txt) whose name contains `password`, `passwd`, `credential`, `secret`, `private_key`, `apikey`, or the word `token`, or ends in the word `key` (such as `gcp-key.json`)
 
 Source files such as `secrets.ts` or `token.go` are indexed as usual. To index one of these files anyway, add a `!` line to `.openezignore`, for example `!docker-compose.yml`. A `!` line cannot bring back a file that `.gitignore` ignores.
 

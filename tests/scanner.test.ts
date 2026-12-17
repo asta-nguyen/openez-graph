@@ -209,6 +209,70 @@ describe("scanWorkspaceFiles", () => {
     }
   });
 
+  it("skips framework and cloud credential files and keeps ordinary config", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "openez-scan-"));
+    try {
+      const secrets = [
+        "wp-config.php",
+        "mysite/local_settings.py",
+        "config/application.yml",
+        "config/initializers/secret_token.rb",
+        "src/main/resources/application-prod.yml",
+        "src/main/resources/application-local.yaml",
+        "functions/local.settings.json",
+        "android/app/google-services.json",
+        "ios/GoogleService-Info.plist",
+        "myapp-firebase-adminsdk-abc12.json",
+        "serviceAccountKey.json",
+        "service_account.json",
+        "gcp-key.json",
+        "deploy/apiKey.yaml",
+        "keys/api_key.toml",
+        "notes/password.txt",
+        "kubeconfig.yaml",
+        "clusters/prod-kubeconfig.yml",
+        "compose.yaml",
+        "compose.prod.yml",
+        "group_vars/all/vault.yml",
+        "sftp-config.json",
+        "auth.json",
+        "terraform.rc",
+        "certs/AuthKey_ABC123.p8",
+        "keys/server.ppk",
+        "vpn/office.ovpn",
+        "krb/service.keytab",
+        "jwt.secret",
+      ];
+      const kept = [
+        "wp-config-sample.php",
+        "mysite/settings.py",
+        "src/main/resources/application.yml",
+        "firebase.json",
+        "keymap.json",
+        "locales/en/keys.json",
+        "settings/key-bindings.json",
+        "locales/en/auth.json",
+        "src/kubeconfig.ts",
+        "src/compose.ts",
+        "src/vault.ts",
+        "package.json",
+      ];
+      for (const file of [...secrets, ...kept]) {
+        fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        fs.writeFileSync(path.join(root, file), "x\n");
+      }
+
+      const all = await scanWorkspaceFiles({ rootPath: root, include: "**/*" });
+      expect(all.map((f) => f.relativePath).sort()).toEqual([...kept].sort());
+
+      // Default include: same answer for the indexed file types.
+      const byDefault = (await scanWorkspaceFiles({ rootPath: root })).map((f) => f.relativePath);
+      expect(byDefault.sort()).toEqual([...kept].sort());
+    } finally {
+      rmTempDir(root);
+    }
+  });
+
   it("re-includes a default-skipped file with a ! line in .openezignore", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "openez-scan-"));
     try {
