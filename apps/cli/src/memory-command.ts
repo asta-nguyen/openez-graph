@@ -36,12 +36,14 @@ async function resolveMemoryWorkspace(options: WorkspaceOptions) {
 
 /**
  * One line of note text for the terminal: control characters (including
- * escape sequences an agent may have stored) become spaces, runs of
+ * escape sequences an agent may have stored) become spaces, bidi overrides
+ * and isolates and zero-width format characters are dropped, runs of
  * whitespace collapse, and long text is cut with an ellipsis.
  */
 export function terminalLine(text: string, maxChars: number): string {
   const flat = text
     .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
+    .replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "")
     .replace(/\s+/g, " ")
     .trim();
   return flat.length > maxChars ? `${flat.slice(0, maxChars - 1).trimEnd()}…` : flat;

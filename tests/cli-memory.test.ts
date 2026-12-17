@@ -159,4 +159,9 @@ describe("CLI memory list and rm", () => {
     expect(terminalLine("a\n\tb\u001b[2Jc", 20)).toBe("a b [2Jc");
     expect(terminalLine("x".repeat(30), 10)).toBe(`${"x".repeat(9)}…`);
   });
+
+  test("terminalLine drops bidi controls and zero-width characters", () => {
+    expect(terminalLine("safe\u202egnp.exe", 40)).toBe("safegnp.exe");
+    expect(terminalLine("\u2066a\u2069\u200bb\u200fc\u2060d\ufeff", 40)).toBe("abcd");
+  });
 });
