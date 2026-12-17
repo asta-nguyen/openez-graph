@@ -13,7 +13,8 @@ export const DEFAULT_MAX_FILE_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_MAX_CODE_FILE_BYTES = 2 * 1024 * 1024;
 
 /** Per-call cache of workspace files split into lines. A file that cannot be
- *  read (deleted, outside the workspace, larger than `maxBytes`) yields null. */
+ *  read (deleted, outside the workspace, larger than `maxBytes`) yields null.
+ *  Callers pass the configured limit (resolveMaxFileBytes) so every indexed file can be read. */
 export function createSourceReader(rootPath: string, maxBytes = DEFAULT_MAX_FILE_BYTES) {
   const cache = new Map<string, string[] | null>();
   const root = path.resolve(rootPath);

@@ -128,6 +128,18 @@ describe("local workspace config", () => {
     expect(fs.existsSync(path.join(target, "stolen.sqlite"))).toBe(false);
   });
 
+  it("refuses any symlink inside .openez, including the template copy's temporary file", () => {
+    const target = makeDir("target");
+    const linkedTmp = makeDir("linked-tmp");
+    fs.mkdirSync(path.join(linkedTmp, ".openez"));
+    fs.symlinkSync(
+      path.join(target, "stolen.sqlite"),
+      path.join(linkedTmp, ".openez", `index.sqlite.${process.pid}.tmp`),
+    );
+    expect(() => getWorkspaceDb(linkedTmp)).toThrow(/symlink/);
+    expect(fs.existsSync(path.join(target, "stolen.sqlite"))).toBe(false);
+  });
+
   it("adds .openez/ to .git/info/exclude and leaves .gitignore alone", async () => {
     const repo = makeDir("repo");
     fs.mkdirSync(path.join(repo, ".git", "info"), { recursive: true });
@@ -138,6 +150,67 @@ describe("local workspace config", () => {
       "# local\n.openez/\n",
     );
     expect(fs.existsSync(path.join(repo, ".gitignore"))).toBe(false);
+  });
+
+  it("does not follow a symlinked .git, info or exclude when writing the exclude entry", async () => {
+    const outside = makeDir("outside");
+    fs.mkdirSync(path.join(outside, "info"));
+    fs.writeFileSync(path.join(outside, "HEAD"), "ref: refs/heads/main\n");
+    fs.writeFileSync(path.join(outside, "target"), "keep\n");
+
+    const linkedGit = makeDir("linked-git");
+    fs.symlinkSync(outside, path.join(linkedGit, ".git"));
+    await writeLocalWorkspaceConfig({ id: "a", name: "a", rootPath: linkedGit });
+
+    const linkedInfo = makeDir("linked-info");
+    fs.mkdirSync(path.join(linkedInfo, ".git"));
+    fs.symlinkSync(path.join(outside, "info"), path.join(linkedInfo, ".git", "info"));
+    await writeLocalWorkspaceConfig({ id: "b", name: "b", rootPath: linkedInfo });
+
+    const linkedExclude = makeDir("linked-exclude");
+    fs.mkdirSync(path.join(linkedExclude, ".git", "info"), { recursive: true });
+    fs.symlinkSync(
+      path.join(outside, "target"),
+      path.join(linkedExclude, ".git", "info", "exclude"),
+    );
+    await writeLocalWorkspaceConfig({ id: "c", name: "c", rootPath: linkedExclude });
+
+    expect(fs.readdirSync(path.join(outside, "info"))).toEqual([]);
+    expect(fs.readFileSync(path.join(outside, "target"), "utf8")).toBe("keep\n");
+  });
+
+  it("creates .git/info when a repository has none", async () => {
+    const repo = makeDir("repo");
+    fs.mkdirSync(path.join(repo, ".git"));
+    await writeLocalWorkspaceConfig({ id: "repo", name: "repo", rootPath: repo });
+    expect(fs.readFileSync(path.join(repo, ".git", "info", "exclude"), "utf8")).toBe(".openez/\n");
+  });
+
+  it("excludes .openez/ of a workspace below the repository root, anchored to its path", async () => {
+    const repo = makeDir("repo");
+    fs.mkdirSync(path.join(repo, ".git", "info"), { recursive: true });
+    const nested = path.join(repo, "sub", "dir");
+    fs.mkdirSync(nested, { recursive: true });
+    await writeLocalWorkspaceConfig({ id: "nested", name: "nested", rootPath: nested });
+    await writeLocalWorkspaceConfig({ id: "nested", name: "nested", rootPath: nested });
+    expect(fs.readFileSync(path.join(repo, ".git", "info", "exclude"), "utf8")).toBe(
+      "/sub/dir/.openez/\n",
+    );
+  });
+
+  it("writes a linked worktree's entry to the shared .git/info/exclude", async () => {
+    const main = makeDir("main");
+    const gitDir = path.join(main, ".git");
+    fs.mkdirSync(path.join(gitDir, "info"), { recursive: true });
+    fs.writeFileSync(path.join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+    const worktreeGitDir = path.join(gitDir, "worktrees", "wt");
+    fs.mkdirSync(worktreeGitDir, { recursive: true });
+    fs.writeFileSync(path.join(worktreeGitDir, "HEAD"), "ref: refs/heads/wt\n");
+    fs.writeFileSync(path.join(worktreeGitDir, "commondir"), "../..\n");
+    const worktree = makeDir("wt");
+    fs.writeFileSync(path.join(worktree, ".git"), `gitdir: ${worktreeGitDir}\n`);
+    await writeLocalWorkspaceConfig({ id: "wt", name: "wt", rootPath: worktree });
+    expect(fs.readFileSync(path.join(gitDir, "info", "exclude"), "utf8")).toBe(".openez/\n");
   });
 });
 

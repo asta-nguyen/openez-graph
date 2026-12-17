@@ -11,7 +11,7 @@ import { getEmbeddedAssets } from "@openez-graph/config";
 import {
   createRegistryRepository,
   createWorkspaceRepository,
-  findLocalWorkspaceConfig,
+  findRegisteredWorkspace,
   getLocalWorkspaceDir,
   isFilesystemRoot,
   isSensitiveKey,
@@ -30,6 +30,7 @@ import {
   indexWorkspace,
   indexWorkspaceWithGraph,
   resolveFileSizeLimits,
+  resolveMaxFileBytes,
 } from "@openez-graph/indexer";
 import {
   analyzeDiffContext,
@@ -91,22 +92,6 @@ function createOpenezIgnore(rootPath: string): void {
   );
 }
 
-/**
- * The registered workspace that holds `start`: through the nearest `.openez/workspace.json`
- * when its registry entry is that same directory, else a registry entry at exactly `start`.
- * A workspace ID in a cloned repository's `.openez` folder never selects another project.
- */
-async function findRegisteredWorkspace(start: string) {
-  const registry = createRegistryRepository();
-  const localConfig = await findLocalWorkspaceConfig(start);
-  if (localConfig) {
-    const workspace = await registry.getWorkspace(localConfig.workspaceId);
-    if (registryWorkspaceMatchesRoot(workspace, localConfig.rootPath)) return workspace;
-  }
-  const byPath = await registry.getWorkspaceByPath(start);
-  return registryWorkspaceMatchesRoot(byPath, start) ? byPath : null;
-}
-
 /** Nearest ancestor (or self) holding `.git`: a directory, or a file in a linked worktree. */
 function findGitRoot(startPath: string): string | null {
   for (let dir = path.resolve(startPath); ; dir = path.dirname(dir)) {
@@ -115,15 +100,28 @@ function findGitRoot(startPath: string): string | null {
   }
 }
 
+/** The Git root `openez setup` registers for `targetPath`, or null (no Git, or home / filesystem root). */
+function setupProjectRoot(targetPath: string): string | null {
+  const projectRoot = findGitRoot(targetPath);
+  if (!projectRoot || isFilesystemRoot(projectRoot) || projectRoot === os.homedir()) return null;
+  return projectRoot;
+}
+
 /**
  * `openez setup` registers the Git project it runs in, so the agent's MCP server indexes it on
  * first start. The MCP server itself never registers a folder on its own.
  */
 async function registerSetupProject(targetPath: string): Promise<void> {
-  const projectRoot = findGitRoot(targetPath);
-  if (!projectRoot || isFilesystemRoot(projectRoot) || projectRoot === os.homedir()) return;
-  if (await findRegisteredWorkspace(projectRoot)) return;
-  const workspace = await createRegistryRepository().ensureWorkspace({ rootPath: projectRoot });
+  const projectRoot = setupProjectRoot(targetPath);
+  if (!projectRoot) return;
+  // Only a workspace at this exact root counts: in a nested repository, the registered parent
+  // project must not stop the Git root itself from being registered.
+  const registry = createRegistryRepository();
+  const existing =
+    (await registry.getWorkspaceByPath(projectRoot)) ??
+    (await findRegisteredWorkspace(projectRoot));
+  if (registryWorkspaceMatchesRoot(existing, projectRoot)) return;
+  const workspace = await registry.ensureWorkspace({ rootPath: projectRoot });
   await writeLocalWorkspaceConfig(workspace);
   console.log(
     `Registered workspace '${workspace.name}' (${workspace.id}) at ${projectRoot}. ` +
@@ -602,7 +600,7 @@ program
         reference: symbol,
         maxTokens: 0,
         listLimit: limit,
-        readLines: createSourceReader(workspace.rootPath),
+        readLines: createSourceReader(workspace.rootPath, await resolveMaxFileBytes()),
       });
     });
     if (!card) {
@@ -946,7 +944,8 @@ const setup = program
   )
   .hook("preAction", async (_setup, action) => {
     const targetPath = path.resolve(String(action.processedArgs[0] ?? process.cwd()));
-    createOpenezIgnore(targetPath);
+    // Seed .openezignore where the indexer reads it: the registered project root.
+    createOpenezIgnore(setupProjectRoot(targetPath) ?? targetPath);
     await registerSetupProject(targetPath);
   });
 

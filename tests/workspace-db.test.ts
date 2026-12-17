@@ -26,6 +26,19 @@ afterEach(() => {
 });
 
 describe("createWorkspaceRepository", () => {
+  it("indexes memories.supersedes_id on new and existing databases", async () => {
+    const indexRows = (repo: ReturnType<typeof createWorkspaceRepository>) =>
+      repo.queryRaw(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_memories_supersedes_id'",
+      );
+    const repo = createWorkspaceRepository(tempRoot);
+    expect(await indexRows(repo)).toHaveLength(1);
+
+    await repo.queryRaw("DROP INDEX idx_memories_supersedes_id");
+    closeAllWorkspaceDbs();
+    expect(await indexRows(createWorkspaceRepository(tempRoot))).toHaveLength(1);
+  });
+
   it("inserts and retrieves documents", async () => {
     const repo = createWorkspaceRepository(tempRoot);
 

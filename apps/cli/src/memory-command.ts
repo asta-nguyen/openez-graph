@@ -3,7 +3,7 @@ import path from "node:path";
 import type { Command } from "commander";
 
 import { memoryDelete, memoryList } from "@openez-graph/core";
-import { createRegistryRepository, findLocalWorkspaceConfig } from "@openez-graph/db";
+import { createRegistryRepository, findRegisteredWorkspace } from "@openez-graph/db";
 
 // ── openez memory list / openez memory rm ──
 // Lets the user see and delete the notes that agents saved with memory_write.
@@ -25,10 +25,8 @@ async function resolveMemoryWorkspace(options: WorkspaceOptions) {
     return workspace;
   }
   const start = path.resolve(options.path ?? process.cwd());
-  const localConfig = await findLocalWorkspaceConfig(start);
-  const workspace = localConfig
-    ? await registry.getWorkspace(localConfig.workspaceId)
-    : await registry.getWorkspaceByPath(start);
+  // A workspace ID from a cloned repository's .openez folder never selects another project.
+  const workspace = await findRegisteredWorkspace(start);
   if (!workspace) {
     console.error(`Error: ${start} is not in an OpenEZ workspace. Run 'openez init' there first.`);
     process.exit(1);
@@ -38,12 +36,14 @@ async function resolveMemoryWorkspace(options: WorkspaceOptions) {
 
 /**
  * One line of note text for the terminal: control characters (including
- * escape sequences an agent may have stored) become spaces, runs of
+ * escape sequences an agent may have stored) become spaces, bidi overrides
+ * and isolates and zero-width format characters are dropped, runs of
  * whitespace collapse, and long text is cut with an ellipsis.
  */
 export function terminalLine(text: string, maxChars: number): string {
   const flat = text
     .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
+    .replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "")
     .replace(/\s+/g, " ")
     .trim();
   return flat.length > maxChars ? `${flat.slice(0, maxChars - 1).trimEnd()}…` : flat;

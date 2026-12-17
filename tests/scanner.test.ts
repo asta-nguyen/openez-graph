@@ -93,6 +93,27 @@ describe("detectTranslatedDocs", () => {
 });
 
 describe("scanWorkspaceFiles", () => {
+  it("treats an escaped \\! in an anchored ignore pattern as a literal character", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "openez-scan-"));
+    try {
+      for (const file of ["!gen/out.ts", "gen/out.ts", "src/a.ts"]) {
+        fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        fs.writeFileSync(path.join(root, file), "export const x = 1;\n");
+      }
+      for (const ignoreFile of [".gitignore", ".openezignore"]) {
+        fs.writeFileSync(path.join(root, ignoreFile), "\\!gen/out.ts\n");
+        const files = await scanWorkspaceFiles({ rootPath: root });
+        expect(files.map((f) => f.relativePath).filter((p) => p.endsWith(".ts"))).toEqual([
+          "gen/out.ts",
+          "src/a.ts",
+        ]);
+        fs.rmSync(path.join(root, ignoreFile));
+      }
+    } finally {
+      rmTempDir(root);
+    }
+  });
+
   it("never scans config files named like credentials or secrets", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "openez-scan-"));
     try {

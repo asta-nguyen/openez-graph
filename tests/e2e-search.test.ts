@@ -9,7 +9,7 @@ import {
   closeAllWorkspaceDbs,
   closeRegistryDb,
 } from "../packages/db/src/sqlite/index";
-import { memoryRecall, memoryWrite } from "../packages/core/src/memory";
+import { memoryList, memoryRecall, memoryWrite } from "../packages/core/src/memory";
 import { codeQuery } from "../packages/core/src/retrieval";
 import { ensureGraphReady } from "../packages/indexer/src/graph-service";
 
@@ -309,11 +309,33 @@ describe("end-to-end search pipeline", () => {
       memoryWrite({ workspaceId: "test-e2e", title: "ok", content: "ok", tags: ["x".repeat(51)] }),
     ).rejects.toThrow("each tag must be at most 50 characters");
 
+    await expect(
+      memoryWrite({ workspaceId: "test-e2e", title: "ok", content: "ok", tags: ["a,b"] }),
+    ).rejects.toThrow("tags must not contain commas");
+
     const atLimit = await memoryWrite({
       workspaceId: "test-e2e",
       title: "t".repeat(200),
       content: "c".repeat(4000),
     });
     expect(atLimit.id).toBeTruthy();
+  });
+
+  it("stores the trimmed note it validated", async () => {
+    await setupWorkspaceWithContent();
+
+    const written = await memoryWrite({
+      workspaceId: "test-e2e",
+      title: `  ${"t".repeat(200)}  `,
+      content: `\n${"c".repeat(4000)}\n`,
+      tags: [" padded ", "  "],
+    });
+    expect(written.title).toBe("t".repeat(200));
+
+    const result = await memoryList({ workspaceId: "test-e2e" });
+    const stored = result.memories.find((memory) => memory.id === written.id)!;
+    expect(stored.title).toBe("t".repeat(200));
+    expect(stored.content).toBe("c".repeat(4000));
+    expect(stored.tags).toEqual(["padded"]);
   });
 });

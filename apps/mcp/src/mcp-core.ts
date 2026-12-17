@@ -26,10 +26,9 @@ import {
 import {
   createRegistryRepository,
   createWorkspaceRepository,
-  findLocalWorkspaceConfig,
+  findRegisteredWorkspace,
   isFilesystemRoot,
   isSameRealPath,
-  registryWorkspaceMatchesRoot,
   removeWorkspace,
 } from "@openez-graph/db";
 import {
@@ -107,7 +106,8 @@ const memoryWriteSchema = z.object({
         .max(
           MEMORY_LIMITS.tagMaxChars,
           `each tag must be at most ${MEMORY_LIMITS.tagMaxChars} characters`,
-        ),
+        )
+        .refine((tag) => !tag.includes(","), "tags must not contain commas"),
     )
     .max(MEMORY_LIMITS.maxTags, `at most ${MEMORY_LIMITS.maxTags} tags are allowed`)
     .optional(),
@@ -256,23 +256,8 @@ function createWorkspaceResolver(options?: { defaultPath?: string; crossWorkspac
 
   /** The project this MCP session runs in, or null when the session is outside any project. */
   async function findSessionWorkspace(): Promise<WorkspaceLike | null> {
-    const registry = createRegistryRepository();
-    const searchRoot = defaultPath ?? process.cwd();
-    const localConfig = await findLocalWorkspaceConfig(searchRoot);
-
-    if (localConfig) {
-      const workspace = await registry.getWorkspace(localConfig.workspaceId);
-      // The local file is only a hint: the registry entry must be this same directory.
-      if (registryWorkspaceMatchesRoot(workspace, localConfig.rootPath)) {
-        return workspace;
-      }
-    }
-
-    const byPath = await registry.getWorkspaceByPath(path.resolve(searchRoot));
-    if (byPath && registryWorkspaceMatchesRoot(byPath, searchRoot)) {
-      return byPath;
-    }
-    return null;
+    // The local workspace.json is only a hint: the registry entry must be that same directory.
+    return findRegisteredWorkspace(defaultPath ?? process.cwd());
   }
 
   async function resolveDefaultWorkspace(): Promise<WorkspaceLike> {
@@ -1485,24 +1470,6 @@ const WATCH_DEBOUNCE_MS = 2000;
 const WATCH_ENABLED = ["1", "true", "yes"].includes(
   (process.env.OPENEZ_MCP_WATCH ?? "").toLowerCase(),
 );
-
-/**
- * The registered workspace that contains `searchRoot`: through the nearest `.openez/workspace.json`
- * whose registry entry is that same directory, or a registry entry at exactly this path.
- */
-async function findRegisteredWorkspace(searchRoot: string) {
-  const registry = createRegistryRepository();
-  const localConfig = await findLocalWorkspaceConfig(searchRoot);
-  if (localConfig) {
-    const workspace = await registry.getWorkspace(localConfig.workspaceId);
-    if (workspace && registryWorkspaceMatchesRoot(workspace, localConfig.rootPath)) {
-      return workspace;
-    }
-  }
-  const byPath = await registry.getWorkspaceByPath(searchRoot);
-  if (byPath && registryWorkspaceMatchesRoot(byPath, searchRoot)) return byPath;
-  return null;
-}
 
 export async function autoIndexAndSync(searchRoot: string): Promise<void> {
   const resolvedRoot = path.resolve(searchRoot);

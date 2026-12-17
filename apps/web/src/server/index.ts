@@ -49,7 +49,7 @@ import {
   setRegistryWorkspacePinned,
 } from "./sqlite";
 
-import { LOCAL_EMBEDDING_MODELS, codeQuery } from "@openez-graph/core";
+import { LOCAL_EMBEDDING_MODELS, codeQuery, normalizeMemoryInput } from "@openez-graph/core";
 import {
   createRegistryRepository,
   createWorkspaceRepository,
@@ -810,13 +810,26 @@ app.post("/api/memories", async (c) => {
     }>();
     if (!body.title?.trim()) return c.json({ ok: false, error: "title is required" }, 400);
     if (!body.content?.trim()) return c.json({ ok: false, error: "content is required" }, 400);
+    if (
+      body.tags !== undefined &&
+      !(Array.isArray(body.tags) && body.tags.every((tag) => typeof tag === "string"))
+    ) {
+      return c.json({ ok: false, error: "tags must be a list of strings" }, 400);
+    }
+    // Same limits as the memory_write MCP tool; the note is stored trimmed.
+    let note: ReturnType<typeof normalizeMemoryInput>;
+    try {
+      note = normalizeMemoryInput({ title: body.title, content: body.content, tags: body.tags });
+    } catch (err) {
+      return c.json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 400);
+    }
     const ws = resolveActiveWorkspace();
     if (!ws) return c.json({ ok: false, error: "No workspace registered" }, 400);
     const id = insertWorkspaceMemory({
       rootPath: ws.rootPath,
-      title: body.title.trim(),
-      content: body.content.trim(),
-      tags: body.tags ?? [],
+      title: note.title,
+      content: note.content,
+      tags: note.tags,
       source: body.source ?? "user",
       supersedesId: body.supersedesId,
     });
