@@ -182,7 +182,6 @@ export function createFtsOps(native: NativeDatabase, stmts: FtsStmts, deps: FtsO
       native.exec("DROP INDEX IF EXISTS idx_chunks_content_hash");
       native.exec("DROP INDEX IF EXISTS idx_graph_nodes_type");
       native.exec("DROP INDEX IF EXISTS idx_graph_nodes_label");
-      native.exec("DROP INDEX IF EXISTS idx_graph_edges_from");
       native.exec("DROP INDEX IF EXISTS idx_graph_edges_to");
       native.exec("DROP INDEX IF EXISTS idx_graph_edges_type");
       native.exec("DROP INDEX IF EXISTS idx_embeddings_chunk_id");
@@ -193,7 +192,6 @@ export function createFtsOps(native: NativeDatabase, stmts: FtsStmts, deps: FtsO
       native.exec("CREATE INDEX IF NOT EXISTS idx_chunks_content_hash ON chunks(content_hash)");
       native.exec("CREATE INDEX IF NOT EXISTS idx_graph_nodes_type ON graph_nodes(type)");
       native.exec("CREATE INDEX IF NOT EXISTS idx_graph_nodes_label ON graph_nodes(label)");
-      native.exec("CREATE INDEX IF NOT EXISTS idx_graph_edges_from ON graph_edges(from_node_id)");
       native.exec("CREATE INDEX IF NOT EXISTS idx_graph_edges_to ON graph_edges(to_node_id)");
       native.exec("CREATE INDEX IF NOT EXISTS idx_graph_edges_type ON graph_edges(type)");
       native.exec("CREATE INDEX IF NOT EXISTS idx_embeddings_chunk_id ON embeddings(chunk_id)");

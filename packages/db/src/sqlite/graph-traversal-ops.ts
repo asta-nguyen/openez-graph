@@ -2,6 +2,24 @@ import type { NativeDatabase } from "./shared-types";
 import { safeParseJson } from "./utils";
 import { type GraphStmts } from "./graph-ops-shared";
 
+// Maintaining these indexes during the bulk insert of a graph replace costs more than
+// rebuilding them once afterwards; small graphs do not pay for the four CREATE INDEX
+// statements, so they keep the indexes live. The unique indexes enforce correctness and
+// are never dropped.
+const GRAPH_INDEX_REBUILD_MIN_ROWS = 2000;
+const GRAPH_INDEX_DROP_SQL = [
+  "DROP INDEX IF EXISTS idx_graph_nodes_type",
+  "DROP INDEX IF EXISTS idx_graph_nodes_label",
+  "DROP INDEX IF EXISTS idx_graph_edges_to",
+  "DROP INDEX IF EXISTS idx_graph_edges_type",
+];
+const GRAPH_INDEX_CREATE_SQL = [
+  "CREATE INDEX IF NOT EXISTS idx_graph_nodes_type ON graph_nodes(type)",
+  "CREATE INDEX IF NOT EXISTS idx_graph_nodes_label ON graph_nodes(label)",
+  "CREATE INDEX IF NOT EXISTS idx_graph_edges_to ON graph_edges(to_node_id)",
+  "CREATE INDEX IF NOT EXISTS idx_graph_edges_type ON graph_edges(type)",
+];
+
 /** Graph traversal only. Graph lifecycle and construction live in the indexer. */
 /** Split `path#label` or `path:label` (path must end in a file extension)
  *  into its parts; other references come back without a path. */
@@ -268,6 +286,9 @@ export function createGraphTraversalOps(native: NativeDatabase, _stmts: GraphStm
 
           native.exec("DELETE FROM graph_edges");
           native.exec("DELETE FROM graph_nodes");
+          const rebuildIndexes =
+            input.nodes.length + input.edges.length >= GRAPH_INDEX_REBUILD_MIN_ROWS;
+          if (rebuildIndexes) for (const sql of GRAPH_INDEX_DROP_SQL) native.exec(sql);
           const now = new Date().toISOString();
           const batchSize = 500;
           for (let index = 0; index < input.nodes.length; index += batchSize) {
@@ -315,6 +336,7 @@ export function createGraphTraversalOps(native: NativeDatabase, _stmts: GraphStm
               )
               .run(...params);
           }
+          if (rebuildIndexes) for (const sql of GRAPH_INDEX_CREATE_SQL) native.exec(sql);
           if (foreignKeysOn) {
             const dangling = native.prepare("PRAGMA foreign_key_check(graph_edges)").all();
             if (dangling.length > 0) {
