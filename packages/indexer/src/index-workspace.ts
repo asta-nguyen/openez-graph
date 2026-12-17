@@ -1517,7 +1517,7 @@ export async function indexWorkspace(input: {
       embeddingsWritten: 0,
       embeddingFailures: 0,
       maxFileBytes,
-      maxCodeFileBytes,
+      maxCodeFileBytes: Math.min(maxCodeFileBytes, maxFileBytes),
       skippedLargeFiles: skippedLargeFiles.sort((left, right) =>
         left.path.localeCompare(right.path),
       ),

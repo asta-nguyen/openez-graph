@@ -32,7 +32,8 @@ export interface IndexWorkspaceSummary {
   embeddingFailures: number;
   /** Size limit in bytes used for this run (`index.max_file_bytes`, default 4 MB). */
   maxFileBytes: number;
-  /** Size limit for source code files (`index.max_code_file_bytes`, default 2 MB). */
+  /** Size limit applied to source code files: the lower of `index.max_code_file_bytes`
+   *  (default 2 MB) and `index.max_file_bytes`. */
   maxCodeFileBytes: number;
   /** Files left out because they are larger than their limit, sorted by path. */
   skippedLargeFiles: Array<{ path: string; bytes: number; limit: number }>;

@@ -147,6 +147,7 @@ describe("indexWorkspace", () => {
     await registry.setSetting("index.max_code_file_bytes", "100000");
     await registry.setSetting("index.max_file_bytes", "200");
     const capped = await indexWorkspace({ workspaceId: workspace.id });
+    expect(capped.maxCodeFileBytes).toBe(200);
     expect(capped.skippedLargeFiles.map((file) => [file.path, file.limit])).toEqual([
       ["code.ts", 200],
       ["notes.md", 200],

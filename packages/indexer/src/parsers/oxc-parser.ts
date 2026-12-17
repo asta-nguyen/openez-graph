@@ -126,9 +126,17 @@ function extractHeritage(node: OxcNode): Array<{ kind: "extends" | "implements";
   return heritage;
 }
 
-/** Offsets of every "\n" in the last source seen, so line lookups are a binary search. */
+/**
+ * Offsets of every "\n" in the source being parsed, so line lookups are a binary search.
+ * `OxcParser.parse` clears it when it returns, so no source stays alive between files.
+ */
 let lineIndexSource: string | undefined;
 let lineIndexOffsets: number[] = [];
+
+function clearLineIndex(): void {
+  lineIndexSource = undefined;
+  lineIndexOffsets = [];
+}
 
 /**
  * 1-based line of `offset` in `source`, the same as `source.slice(0, offset).split("\n").length`
@@ -1442,7 +1450,15 @@ export class OxcParser implements CodeParser {
     return kind === "code" && language !== null && TS_LANGUAGES.has(language);
   }
 
-  parse(input: ParseInput, language: string | null, _kind: string): ParsedDocument {
+  parse(input: ParseInput, language: string | null, kind: string): ParsedDocument {
+    try {
+      return this.parseSource(input, language, kind);
+    } finally {
+      clearLineIndex();
+    }
+  }
+
+  private parseSource(input: ParseInput, language: string | null, _kind: string): ParsedDocument {
     const counter = input.counter ?? exactTokenCounter;
     const oxc = getOxc();
     if (!oxc) {

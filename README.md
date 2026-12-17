@@ -362,7 +362,7 @@ Files that usually hold credentials are skipped by default, so their contents ca
 
 Source files such as `secrets.ts` or `token.go` are indexed as usual. To index one of these files anyway, add a `!` line to `.openezignore`, for example `!docker-compose.yml`. A `!` line cannot bring back a file that `.gitignore` ignores.
 
-Source code files larger than 2 MB and other files larger than 4 MB are skipped too; `openez index` reports how many. Raise the limits with `openez config set index.max_code_file_bytes <bytes>` (source code) or `openez config set index.max_file_bytes <bytes>` (all files).
+Source code files larger than 2 MB and other files larger than 4 MB are skipped too; `openez index` reports how many. Raise them with `openez config set index.max_code_file_bytes <bytes>` (source code) and `openez config set index.max_file_bytes <bytes>` (every file, source code included). A code file uses the lower of the two, so raising the code limit above 4 MB needs both.
 
 OpenEZ has no per-project config file. A `brain.config.*` file is never read or executed.
 
