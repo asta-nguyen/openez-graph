@@ -59,7 +59,9 @@ still indexed. Keep secrets in files that are skipped or ignored.
 Source code files larger than 2 MB and other files larger than 4 MB are skipped, because parsing a
 dense generated file can take gigabytes of memory. Change the limits with
 `openez config set index.max_code_file_bytes <bytes>` and
-`openez config set index.max_file_bytes <bytes>`.
+`openez config set index.max_file_bytes <bytes>`. Source code files use the lower of the two
+limits, so indexing code files above 4 MB needs both settings raised. A `.openezignore` entry
+does not bring back a file that is over its limit.
 
 ### Websites in your browser
 
@@ -67,7 +69,7 @@ The web dashboard (`openez serve --web`) listens on 127.0.0.1 and answers only i
 
 - the Host header must be a loopback name with the server's own port, which stops DNS rebinding
 - writes need the server's own `Origin` or `Referer`, which stops cross-site form posts
-- every `/api` request needs the `X-Openez-Token` header with a token the server creates when it
+- every `/api` request except a CORS preflight (`OPTIONS`) needs the `X-Openez-Token` header with a token the server creates when it
   starts and puts in the page, so another website cannot read the API
 
 ### Installing
