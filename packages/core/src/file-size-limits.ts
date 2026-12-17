@@ -7,6 +7,19 @@ export const MAX_FILE_BYTES_SETTING = "index.max_file_bytes";
 /** Registry setting that overrides DEFAULT_MAX_CODE_FILE_BYTES; invalid values are ignored. */
 export const MAX_CODE_FILE_BYTES_SETTING = "index.max_code_file_bytes";
 
+/**
+ * Registry setting that overrides DEFAULT_SERIAL_PARSE_BYTES: files larger than this many bytes
+ * are parsed one at a time instead of in parallel; invalid values are ignored.
+ */
+export const SERIAL_PARSE_BYTES_SETTING = "index.serial_parse_bytes";
+
+/**
+ * Parsing a TS/JS file builds its whole AST as JS objects, which costs a few hundred times the
+ * file's size in memory (a dense 1.9 MB file peaks near 430 MB). Files above this size are parsed
+ * by one worker at a time so several of them cannot add up; smaller files stay in parallel.
+ */
+export const DEFAULT_SERIAL_PARSE_BYTES = 512 * 1024;
+
 type SettingReader = Pick<ReturnType<typeof createRegistryRepository>, "getSetting">;
 
 async function readByteSetting(registry: SettingReader, key: string, fallback: number) {
@@ -50,4 +63,10 @@ export async function resolveFileSizeLimits(
     maxFileBytes: await resolveMaxFileBytes(registry),
     maxCodeFileBytes: await resolveMaxCodeFileBytes(registry),
   };
+}
+
+export async function resolveSerialParseBytes(
+  registry: SettingReader = createRegistryRepository(),
+): Promise<number> {
+  return readByteSetting(registry, SERIAL_PARSE_BYTES_SETTING, DEFAULT_SERIAL_PARSE_BYTES);
 }
