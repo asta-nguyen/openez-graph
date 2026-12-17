@@ -2006,6 +2006,7 @@ export async function buildGraphGeneration(
         })
       : null;
 
+  const moduleSpecifierCache = new Map<string, string | null>();
   const uniqueImportTargets = new Map<string, Set<string>>();
   const uniqueExportTargets = new Map<string, Set<string>>();
   const dartPackages = new Map<string, string | null>();
@@ -2429,6 +2430,17 @@ export async function buildGraphGeneration(
    *  the file that contains it: tsconfig-aware for TS/TSX, the workspace
    *  resolver for everything else. */
   function resolveModuleSpecifier(fromFile: string, specifier: string): string | null {
+    // The result depends only on the importer and the specifier, and neither
+    // the file set nor the resolvers' own caches change during a build — so
+    // one lookup per pair, misses included.
+    const cacheKey = `${fromFile}\0${specifier}`;
+    if (moduleSpecifierCache.has(cacheKey)) return moduleSpecifierCache.get(cacheKey)!;
+    const resolved = resolveModuleSpecifierUncached(fromFile, specifier);
+    moduleSpecifierCache.set(cacheKey, resolved);
+    return resolved;
+  }
+
+  function resolveModuleSpecifierUncached(fromFile: string, specifier: string): string | null {
     const language = parsedFiles.get(fromFile)?.language ?? "";
     // C# importPaths carry full using-directive text — only a binding that
     // resolves to exactly one in-workspace file produces an imports edge.
