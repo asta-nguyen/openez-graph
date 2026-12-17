@@ -171,7 +171,14 @@ Retrieval defaults to FTS + exact symbol-name lookup + graph expansion. Embeddin
 
 ## Release Workflow
 
-When the user asks to "release", "publish", "deploy cli", or "bump version", follow this tight loop — every step has a checkable gate before moving on.
+Branch flow (details in `CONTRIBUTING.md`):
+
+- Every change goes into `beta` through a pull request from a branch based on `beta`. Never push directly to `main` or `beta`, and never force-push them.
+- `main` only changes through a `Release vX.Y.Z` pull request from `beta`, or a hotfix. Vercel deploys the website from `main`.
+- Pull requests say `Closes #N`. GitHub only acts on that when a pull request merges into `main`, so the release pull request repeats every `Closes #N` it ships, and the issues close when it merges.
+- Only the maintainer merges into `main` and creates `v*` tags. An agent prepares the release and stops before both.
+
+When the user asks to "release", "publish", "deploy cli", or "bump version", follow this loop. Every step has a checkable gate before moving on.
 
 ### 1. Determine the version bump
 
@@ -183,13 +190,9 @@ Read `apps/cli/package.json` for the current version. Classify changes since las
 
 Default to **minor** when multiple fixes ship together. Ask the user if unsure.
 
-### 2. Bump version
+### 2. Bump the version and CHANGELOG on `beta`
 
-Edit `apps/cli/package.json` — update the `"version"` field only.
-
-### 3. Update CHANGELOG.md
-
-Add a new `## [X.Y.Z] - YYYY-MM-DD` section at the top of `CHANGELOG.md` using [Keep a Changelog](https://keepachangelog.com/) groups:
+On a branch from `beta`, edit `apps/cli/package.json` (the `"version"` field only) and turn the `## [Unreleased]` entries of `CHANGELOG.md` into a `## [X.Y.Z] - YYYY-MM-DD` section, using [Keep a Changelog](https://keepachangelog.com/) groups:
 
 - `### Added` — new features, routes, UI pages
 - `### Changed` — changes to existing functionality
@@ -197,74 +200,55 @@ Add a new `## [X.Y.Z] - YYYY-MM-DD` section at the top of `CHANGELOG.md` using [
 - `### Fixed` — bug fixes, security patches
 - `### Security` — security-relevant fixes
 
-Each entry is one bullet. Add a compare link at the bottom.
+Each entry is one bullet. Add a compare link at the bottom. Commit both files together as `chore(cli): release vX.Y.Z` and merge the pull request into `beta`.
 
-### 4. Fetch native binaries
+### 3. Verify `beta`
 
-The CLI ships the three CI-built `.node` binaries in `dist/native/`. They are
-not committed to Git — download them from GitHub Actions before building:
-
-```bash
-# Use the successful native.yml run for the release commit. If that commit has
-# no run (native.yml is path-filtered), fall back to the run for the last
-# commit that touched packages/native/ — its binaries are identical.
-NATIVE_SHA=$(git log -1 --format=%H origin/main -- packages/native)
-RUN_ID=$(gh run list --workflow native.yml --commit "$NATIVE_SHA" --status success --limit 1 --json databaseId -q '.[0].databaseId')
-
-gh run download "$RUN_ID" -n native-linux-x64-gnu -D packages/native
-gh run download "$RUN_ID" -n native-darwin-arm64 -D packages/native
-gh run download "$RUN_ID" -n native-win32-x64-msvc -D packages/native
-```
-
-Then require exactly these three files and no other `index.*.node` in
-`packages/native/`:
+Run from the monorepo root, in order:
 
 ```bash
-ls packages/native/index.linux-x64-gnu.node \
-   packages/native/index.darwin-arm64.node \
-   packages/native/index.win32-x64-msvc.node
-ls packages/native/index.*.node | wc -l   # must print 3
-```
-
-Fewer than three binaries is a stop condition — do not publish unless the user
-explicitly accepts a reduced platform list.
-
-### 5. Build and verify
-
-Run from monorepo root, in order:
-
-```bash
+pnpm typecheck
+pnpm test
 pnpm build:web    # rebuild frontend (CLI bundles it)
 pnpm build:cli    # build CLI with tsup
 bun apps/cli/dist/cli.cjs --version   # must print the new version
 bun apps/cli/dist/cli.cjs --help      # must list all commands
-ls apps/cli/dist/native/              # must contain index.js + the three index.*.node files
 ```
 
-Then smoke test in a temp dir: `init` + `status` must succeed.
+Then smoke test in a temp dir: `init` + `status` must succeed. The `binary` workflow run for the `beta` push must be green on every platform.
 
-### 6. Publish to npm
+### 4. Open the release pull request
+
+Open a pull request from `beta` into `main` titled `Release vX.Y.Z`, with the CHANGELOG section as its description, followed by one `Closes #N` line for every issue closed by the pull requests it releases (`git log origin/main..origin/beta --merges` lists them). The maintainer merges it with a **merge commit** (not squash or rebase), so `main` keeps the history of `beta` and the listed issues close.
+
+### 5. Tag `main`
+
+The maintainer tags the merge commit and pushes the tag:
 
 ```bash
-cd apps/cli && npm publish --access public
+git fetch origin main
+git tag vX.Y.Z origin/main
+git push origin vX.Y.Z
 ```
 
-If npm requires OTP (2FA), tell the user to run with `--otp=<6-digit-code>`.
+The tag runs `.github/workflows/release.yml`: it checks that the tag matches `apps/cli/package.json`, builds the five standalone executables, creates the GitHub release with checksums and the Scoop manifest, and publishes the npm packages (`@openez-graph/cli` and the platform packages) using the `NPM_TOKEN` secret. To republish npm for an existing tag, run the workflow by hand with that tag.
 
-### 7. Commit and push
+### 6. Check the release and sync `beta`
 
-```bash
-git add apps/cli/package.json CHANGELOG.md
-git commit -m "chore(cli): release v<VERSION>"
-git push
-```
+- The GitHub release has all assets and `install.sh` installs the new version.
+- `npm view @openez-graph/cli version` prints the new version.
+- Fast-forward `beta` to `main` so both branches point at the released commit.
+
+### Hotfix
+
+For an urgent fix to a released version: branch from `main`, open the pull request into `main`, then bump, tag and check as in steps 2, 5 and 6. Afterwards merge `main` back into `beta`.
 
 ### Pitfalls
 
 - Always run `pnpm build:web` before `pnpm build:cli` — CLI bundles stale frontend otherwise.
-- Fetch the `native.yml` artifacts before `pnpm build:cli` — a build without `packages/native/*.node` succeeds but ships no native acceleration on any platform.
-- Check `--version` output before publishing — npm rejects re-publishing the same version.
+- The tag must equal the `apps/cli/package.json` version on `main`, or the release workflow stops. npm rejects re-publishing the same version.
 - Always commit `package.json` and `CHANGELOG.md` together to avoid changelog drift.
+- Do not publish from a local machine with `npm publish`; the release workflow is the only publish path.
 
 ## Agent Workflow
 
