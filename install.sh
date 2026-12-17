@@ -1,6 +1,7 @@
 #!/bin/sh
 # OpenEZ Graph install script (macOS, Linux): downloads the standalone openez executable from
-# the latest GitHub release, checks its SHA-256 and puts it in ~/.local/bin. No Bun or Node needed.
+# the latest GitHub release, checks its SHA-256 (and, when the GitHub CLI is available, its build
+# provenance) and puts it in ~/.local/bin. No Bun or Node needed.
 #   curl -fsSL https://raw.githubusercontent.com/asta-nguyen/openez-graph/main/install.sh | sh
 #   curl -fsSL .../install.sh | sh -s -- claude      # also run `openez setup claude`
 # Without an agent argument the script configures nothing and prints the `openez setup` command.
@@ -13,6 +14,8 @@ set -eu
 
 REPO="asta-nguyen/openez-graph"
 INSTALL_DIR="${OPENEZ_INSTALL_DIR:-$HOME/.local/bin}"
+# Last release published without build provenance attestations (see "Build provenance" below).
+LAST_UNATTESTED_VERSION="1.8.0"
 agent="${1:-}"
 
 BOLD="\033[1m"
@@ -49,19 +52,42 @@ fi
 target="$os-$arch"
 archive="openez-$target.tar.gz"
 
+# Succeeds when version $1 is newer than version $2 (major.minor.patch; a -prerelease suffix is
+# ignored, so 1.9.0-rc.1 counts as newer than 1.8.0).
+version_gt() {
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    split(a, x, /[.-]/); split(b, y, /[.-]/)
+    for (i = 1; i <= 3; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 }
+    exit 1
+  }'
+}
+
+# Resolve "latest" to a version once, so the archive, SHA256SUMS and the provenance check all
+# refer to the same release. With a mirror and no OPENEZ_VERSION the version stays unknown.
+version="${OPENEZ_VERSION:-}"
+version="${version#v}"
+if [ -z "$version" ] && [ -z "${OPENEZ_DOWNLOAD_BASE:-}" ]; then
+  latest=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest") || latest=""
+  version="${latest##*/releases/tag/v}"
+  case "$version" in
+    "" | */*)
+      error "Could not find the latest release of $REPO."
+      echo "  Set OPENEZ_VERSION, or install with npm: npm install -g @openez-graph/cli"
+      exit 1
+      ;;
+  esac
+fi
 if [ -n "${OPENEZ_DOWNLOAD_BASE:-}" ]; then
   base="$OPENEZ_DOWNLOAD_BASE"
-elif [ -n "${OPENEZ_VERSION:-}" ]; then
-  base="https://github.com/$REPO/releases/download/v${OPENEZ_VERSION#v}"
 else
-  base="https://github.com/$REPO/releases/latest/download"
+  base="https://github.com/$REPO/releases/download/v$version"
 fi
 
 # ── Download and verify ──
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-echo "Downloading $archive..."
+echo "Downloading $archive${version:+ (v$version)}..."
 if ! curl -fsSL "$base/$archive" -o "$work/$archive"; then
   error "Download failed: $base/$archive"
   echo "  Check that a release exists for $target, or install with npm: npm install -g @openez-graph/cli"
@@ -80,6 +106,41 @@ if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
   exit 1
 fi
 info "Checksum verified"
+
+# ── Build provenance ──
+# Releases after v$LAST_UNATTESTED_VERSION carry a GitHub build provenance attestation for every
+# archive, signed by .github/workflows/release.yml. GitHub looks attestations up by the file's
+# digest, so a tampered archive and a release that predates attestations get the same answer
+# ("no attestations found"). Skipping whenever GitHub reports none would therefore let a tampered
+# archive through; the decision goes by version instead. For versions after
+# LAST_UNATTESTED_VERSION, and for a mirror whose version is unknown, a failed check stops the
+# install; older versions install with a notice and the SHA-256 check only. The check needs the
+# GitHub CLI signed in to github.com; without it the script says so and relies on the SHA-256.
+if ! command -v gh >/dev/null 2>&1; then
+  warn "GitHub CLI (gh) not found; build provenance not checked (SHA-256 only)."
+elif [ -n "$version" ] && ! version_gt "$version" "$LAST_UNATTESTED_VERSION"; then
+  warn "v$version predates build attestations; checked SHA-256 only."
+elif ! gh auth status --hostname github.com >/dev/null 2>&1; then
+  warn "gh is not signed in to github.com; build provenance not checked (SHA-256 only)."
+  echo "  Run 'gh auth login' to have this script verify it."
+else
+  source_ref=""
+  if [ -n "$version" ]; then
+    source_ref="--source-ref=refs/tags/v$version"
+  fi
+  if gh attestation verify "$work/$archive" --hostname github.com --repo "$REPO" \
+    --signer-workflow "$REPO/.github/workflows/release.yml" ${source_ref:+"$source_ref"} \
+    >"$work/attestation.log" 2>&1; then
+    info "Build provenance verified (gh attestation verify)"
+  else
+    error "Build provenance check failed for $archive; not installing."
+    sed 's/^/  /' "$work/attestation.log" >&2
+    if [ -z "$version" ]; then
+      echo "  For a release up to v$LAST_UNATTESTED_VERSION from a mirror, set OPENEZ_VERSION." >&2
+    fi
+    exit 1
+  fi
+fi
 
 tar -xzf "$work/$archive" -C "$work"
 mkdir -p "$INSTALL_DIR"
