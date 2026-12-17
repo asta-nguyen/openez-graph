@@ -1,6 +1,7 @@
 import { getDefaultSettings } from "@openez-graph/config";
 import { createRegistryRepository, createWorkspaceRepository, queryTerms } from "@openez-graph/db";
 
+import { resolveMaxFileBytes } from "./file-size-limits";
 import { embeddingStorageModel, formatEmbeddingInput, getEmbeddingProvider } from "./embeddings";
 import type { EmbeddingProvider } from "./embeddings";
 import { symbolCard } from "./graph";
@@ -726,7 +727,7 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
     ];
   }
 
-  const readLines = createSourceReader(workspace.rootPath);
+  const readLines = createSourceReader(workspace.rootPath, await resolveMaxFileBytes(registry));
 
   // A query that names a symbol gets a symbol card first: where it is defined,
   // who calls it (with call-site lines), what it calls, and its numbered

@@ -126,6 +126,43 @@ function extractHeritage(node: OxcNode): Array<{ kind: "extends" | "implements";
   return heritage;
 }
 
+/**
+ * Offsets of every "\n" in the source being parsed, so line lookups are a binary search.
+ * `OxcParser.parse` clears it when it returns, so no source stays alive between files.
+ */
+let lineIndexSource: string | undefined;
+let lineIndexOffsets: number[] = [];
+
+function clearLineIndex(): void {
+  lineIndexSource = undefined;
+  lineIndexOffsets = [];
+}
+
+/**
+ * 1-based line of `offset` in `source`, the same as `source.slice(0, offset).split("\n").length`
+ * without copying the prefix: that cost grew with file size for every symbol, which made
+ * large generated files take minutes.
+ */
+export function lineAt(source: string, offset: number): number {
+  if (lineIndexSource !== source) {
+    const offsets: number[] = [];
+    for (let index = source.indexOf("\n"); index !== -1; index = source.indexOf("\n", index + 1)) {
+      offsets.push(index);
+    }
+    lineIndexSource = source;
+    lineIndexOffsets = offsets;
+  }
+  // Count newlines before `offset`.
+  let low = 0;
+  let high = lineIndexOffsets.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (lineIndexOffsets[mid]! < offset) low = mid + 1;
+    else high = mid;
+  }
+  return low + 1;
+}
+
 function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
   const results: SymbolAst[] = [];
 
@@ -163,8 +200,8 @@ function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
             : FUNCTION_NODE_TYPES.has(decl.type)
               ? "function"
               : "variable";
-          const startLine = source.slice(0, decl.start).split("\n").length;
-          const endLine = source.slice(0, decl.end).split("\n").length;
+          const startLine = lineAt(source, decl.start);
+          const endLine = lineAt(source, decl.end);
           const heritage = isClass ? extractHeritage(decl) : [];
           results.push({
             symbol: {
@@ -204,8 +241,8 @@ function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
           const declName = decl.id.name;
           const fn = initializerFunction(decl.init as OxcNode | undefined);
           if (fn) {
-            const startLine = source.slice(0, decl.start).split("\n").length;
-            const endLine = source.slice(0, decl.end).split("\n").length;
+            const startLine = lineAt(source, decl.start);
+            const endLine = lineAt(source, decl.end);
             // Associate the symbol with the function node so its body subtree
             // is walked for call extraction.
             const bodyNode = fn;
@@ -252,8 +289,8 @@ function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
         continue;
     }
 
-    const startLine = source.slice(0, node.start).split("\n").length;
-    const endLine = source.slice(0, node.end).split("\n").length;
+    const startLine = lineAt(source, node.start);
+    const endLine = lineAt(source, node.end);
     const heritage = extractHeritage(node);
     results.push({
       symbol: {
@@ -309,8 +346,8 @@ function extractClassMethods(classNode: OxcNode, className: string, source: stri
         : `${staticPrefix}${methodName}`;
       if (addedNames.has(qualifiedName)) continue;
       addedNames.add(qualifiedName);
-      const startLine = source.slice(0, value.start).split("\n").length;
-      const endLine = source.slice(0, value.end).split("\n").length;
+      const startLine = lineAt(source, value.start);
+      const endLine = lineAt(source, value.end);
       methods.push({
         symbol: {
           name: qualifiedName,
@@ -338,8 +375,8 @@ function extractClassMethods(classNode: OxcNode, className: string, source: stri
         member.static === true ? `${className}.static.${propName}` : `${className}.${propName}`;
       if (addedNames.has(qualifiedName)) continue;
       addedNames.add(qualifiedName);
-      const startLine = source.slice(0, init.start).split("\n").length;
-      const endLine = source.slice(0, init.end).split("\n").length;
+      const startLine = lineAt(source, init.start);
+      const endLine = lineAt(source, init.end);
       methods.push({
         symbol: {
           name: qualifiedName,
@@ -677,6 +714,9 @@ function extractCalls(
         },
       ]
     : symbolAsts;
+  // Every symbol's node, built once: a walk from one symbol stops at the others (the walk's own
+  // root is let through below). Building a set per symbol made this quadratic in symbol count.
+  const skippedScopes = new WeakSet<object>(symbolAsts.map((entry) => entry.node));
   for (const { symbol, node, capturesClassThis } of owners) {
     // Only function-like symbols, classes and the module can contain calls.
     if (
@@ -686,9 +726,6 @@ function extractCalls(
       symbol.symbolType !== "module"
     )
       continue;
-    const skippedScopes = new WeakSet<object>(
-      symbolAsts.filter((entry) => entry.node !== node).map((entry) => entry.node),
-    );
     const state: ScopedWalkState = {
       scopes: [],
       fnScopeStack: [],
@@ -991,8 +1028,8 @@ function discoverNestedCallables(topLevel: SymbolAst[], source: string): SymbolA
   return candidates.map((candidate) => {
     const qualifiedName = qualify(candidate);
     const bodyNode = candidate.node;
-    const startLine = source.slice(0, bodyNode.start).split("\n").length;
-    const endLine = source.slice(0, bodyNode.end).split("\n").length;
+    const startLine = lineAt(source, bodyNode.start);
+    const endLine = lineAt(source, bodyNode.end);
     return {
       symbol: {
         name: qualifiedName,
@@ -1042,8 +1079,8 @@ function symbolAstFromValue(name: string, value: OxcNode, source: string): Symbo
   ) {
     return null;
   }
-  const startLine = source.slice(0, value.start).split("\n").length;
-  const endLine = source.slice(0, value.end).split("\n").length;
+  const startLine = lineAt(source, value.start);
+  const endLine = lineAt(source, value.end);
   return {
     symbol: {
       name,
@@ -1367,10 +1404,7 @@ function makeGapChunks(
   for (const symbol of symbols) cover(symbol.startLine, symbol.endLine);
   for (const node of body) {
     if (node.type !== "ImportDeclaration") continue;
-    cover(
-      source.slice(0, node.start).split("\n").length,
-      source.slice(0, node.end).split("\n").length,
-    );
+    cover(lineAt(source, node.start), lineAt(source, node.end));
   }
   const chunks: IndexedChunk[] = [];
   for (let line = 1; line <= lines.length; ) {
@@ -1416,7 +1450,15 @@ export class OxcParser implements CodeParser {
     return kind === "code" && language !== null && TS_LANGUAGES.has(language);
   }
 
-  parse(input: ParseInput, language: string | null, _kind: string): ParsedDocument {
+  parse(input: ParseInput, language: string | null, kind: string): ParsedDocument {
+    try {
+      return this.parseSource(input, language, kind);
+    } finally {
+      clearLineIndex();
+    }
+  }
+
+  private parseSource(input: ParseInput, language: string | null, _kind: string): ParsedDocument {
     const counter = input.counter ?? exactTokenCounter;
     const oxc = getOxc();
     if (!oxc) {

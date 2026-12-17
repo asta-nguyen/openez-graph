@@ -1,13 +1,20 @@
 import fg from "fast-glob";
 import fsAsync from "node:fs/promises";
 import path from "node:path";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
 
 // @ts-expect-error — picomatch v4 ships no type declarations
 import picomatch from "picomatch";
 
 import type { FileToIndex } from "./types";
 import { loadNativeBinding } from "./native-binding";
+import {
+  createIgnoreMatcher,
+  loadIgnoreRules,
+  parseIgnoreLines,
+  pruneGlobsFromIgnoreFile,
+  type IgnoreRule,
+} from "./ignore-rules";
 import {
   codeExtensions,
   configExtensions,
@@ -47,23 +54,182 @@ const EXCLUDED_DIRS = new Set([
   "target",
 ]);
 
-const DEFAULT_EXCLUDE_PATTERNS = [
-  ...[...EXCLUDED_DIRS].flatMap((dir) => [`**/${dir}`, `**/${dir}/**`]),
-  "**/pnpm-lock.yaml",
-  "**/package-lock.json",
-  "**/yarn.lock",
-  // Secrets: indexed text can be returned to an agent and sent to its model provider. Only
-  // config extensions, so source files such as secrets.ts stay searchable.
-  "**/*credentials*.{json,yaml,yml,toml}",
-  "**/*secret*.{json,yaml,yml,toml}",
-  "**/service-account*.json",
+// Directories never indexed, on either scan path. Not re-includable with `!`.
+const EXCLUDED_DIR_GLOBS = [...EXCLUDED_DIRS].flatMap((dir) => [`**/${dir}`, `**/${dir}/**`]);
+
+// Files skipped by default, in .gitignore syntax and matched case-insensitively. Indexed text can
+// be returned to an agent and sent to its model provider, so files that usually hold
+// credentials stay out. A `!pattern` line in .openezignore re-includes one.
+const DEFAULT_EXCLUDE_LINES = `
+pnpm-lock.yaml
+package-lock.json
+yarn.lock
+
+# Environment files; examples and templates stay searchable
+.env
+.env.*
+*.env
+!.env*.example
+!.env*.sample
+!.env*.template
+.envrc
+
+# Keys and certificates
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.crt
+*.cer
+*.der
+*.gpg
+*key*.asc
+*private*.asc
+*secret*.asc
+*.p8
+*.ppk
+*.jceks
+*.bks
+*.keytab
+*.kdbx
+*.ovpn
+*.secret
+*.secrets
+
+# Credential and auth files
+.npmrc
+.pypirc
+.netrc
+_netrc
+.pgpass
+.htpasswd
+.git-credentials
+.dockercfg
+**/.docker/config.json
+.s3cfg
+.boto
+.my.cnf
+.mylogin.cnf
+.vault-token
+.terraformrc
+terraform.rc
+.dev.vars
+.yarnrc
+.yarnrc.yml
+sftp-config.json
+/auth.json
+kubeconfig.{yaml,yml,json}
+kubeconfig[-_.]*.{yaml,yml}
+*[-_.]kubeconfig.{yaml,yml}
+
+# App and infrastructure config that often carries passwords
+appsettings*.json
+**/config/database.yml
+**/config/master.key
+**/config/credentials*
+*.tfvars
+*.tfvars.json
+*.tfstate
+*.tfstate.*
+docker-compose*.yml
+docker-compose*.yaml
+compose.{yml,yaml}
+compose.*.{yml,yaml}
+local.settings.json
+application-*.{yml,yaml,properties}
+**/config/application.yml
+**/config/initializers/secret_token.rb
+vault.{yml,yaml}
+wp-config.php
+local_settings.py
+google-services.json
+GoogleService-Info.plist
+*firebase-adminsdk*.json
+
+# Config files named like credentials or secrets (secrets.ts and other source stay searchable)
+*credentials*.{json,yaml,yml,toml}
+*secret*.{json,yaml,yml,toml}
+service-account*.json
+service_account*.json
+serviceaccount*.json
+`;
+
+// Extensions of files that are code or prose, never a key or a settings file.
+const SOURCE_EXTENSIONS = new Set(
+  [
+    ...codeExtensions.keys(),
+    ...markdownExtensions,
+    ...styleExtensions.keys(),
+    ...templateExtensions.keys(),
+    ...scriptExtensions.keys(),
+  ].map((ext) => ext.toLowerCase()),
+);
+
+const SECRET_CONFIG_EXTENSIONS = new Set([
+  ".json",
+  ".yaml",
+  ".yml",
+  ".toml",
+  ".ini",
+  ".properties",
+  ".xml",
+  ".conf",
+  ".cfg",
+  ".env",
+  ".txt",
+]);
+
+const SSH_PRIVATE_KEY = /^id_(?:rsa|dsa|ecdsa|ed25519)(?:$|[._-])/i;
+
+/** SSH private keys such as id_rsa or id_ed25519_work; public keys and source files stay. */
+function isSshPrivateKey(name: string): boolean {
+  if (!SSH_PRIVATE_KEY.test(name)) return false;
+  const ext = path.extname(name).toLowerCase();
+  return ext !== ".pub" && !SOURCE_EXTENSIONS.has(ext);
+}
+
+/**
+ * Config files whose name says they hold a password, token, credential, secret or key, such as
+ * db-password.yaml, apiToken.json or gcp-key.json. "token" and "key" must be the last word of
+ * the name (or "apikey", "api_key", "api-key" anywhere), so tokenizer.json, tokens.json, semantic_token_rules.json,
+ * keymap.json, keys.json and key-bindings.json stay searchable.
+ */
+function isSecretNamedConfig(name: string): boolean {
+  const ext = path.extname(name).toLowerCase();
+  if (!SECRET_CONFIG_EXTENSIONS.has(ext)) return false;
+  const stem = name.slice(0, name.length - ext.length);
+  const lower = stem.toLowerCase();
+  if (/password|passwd|credential|secret|private[_-]?key/.test(lower)) return true;
+  const words = stem.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
+  if (/(?:^|[^a-z0-9])token$/.test(words)) return true;
+  if (/api[_ -]?key/.test(words)) return true;
+  return /(?:^|[^a-z0-9])key$/.test(words);
+}
+
+function basenameRule(test: (name: string) => boolean): IgnoreRule {
+  return {
+    negate: false,
+    dirOnly: false,
+    base: "",
+    test: (relativePath) => test(relativePath.slice(relativePath.lastIndexOf("/") + 1)),
+  };
+}
+
+const DEFAULT_EXCLUDE_RULES: IgnoreRule[] = [
+  ...parseIgnoreLines(DEFAULT_EXCLUDE_LINES, "", { nocase: true }),
+  basenameRule(isSshPrivateKey),
+  basenameRule(isSecretNamedConfig),
 ];
 
 // Written by `openez init` / `openez setup` when a project has no .openezignore yet. Only
-// patterns the scanner does not already skip (DEFAULT_EXCLUDE_PATTERNS, .gitignore, hidden dirs).
+// patterns the scanner does not already skip (DEFAULT_EXCLUDE_LINES, .gitignore, hidden dirs).
 const DEFAULT_OPENEZIGNORE = `# Paths OpenEZ should not index. Same syntax as .gitignore; edit freely.
 # Already skipped without listing: .gitignore matches, hidden directories,
-# node_modules, dist, build, coverage, target, and lock files.
+# node_modules, dist, build, coverage, target, lock files, and common secret
+# files (.env, keys, credentials). Re-include one with a ! line, e.g.
+# !docker-compose.yml
 
 # Vendored dependencies
 vendor/
@@ -172,40 +338,13 @@ export function ensureOpenezIgnore(rootPath: string): boolean {
   return true;
 }
 
-// .gitignore-style file at the workspace root: `.gitignore`, or `.openezignore` for paths that
-// stay in Git but should not be indexed (agent plans, archives, generated docs).
-function loadIgnoreFile(rootPath: string, fileName: string): string[] {
-  const gitignorePath = path.join(rootPath, fileName);
-  if (!existsSync(gitignorePath)) return [];
-
-  try {
-    const content = readFileSync(gitignorePath, "utf8");
-    if (!content) return [];
-
-    return (
-      content
+function splitPatterns(value: string | undefined): string[] {
+  return value
+    ? value
         .split("\n")
-        .map((line) => line.trim())
-        // ponytail: re-include (`!pattern`) lines are dropped, not honored: as a picomatch pattern
-        // a leading `!` matches every other path and ignored the whole workspace. Honor them if a
-        // project needs to re-include something its own ignore file excludes.
-        .filter((line) => line && !line.startsWith("#") && !line.startsWith("!"))
-        .flatMap((pattern) => {
-          const hasSlash = pattern.replace(/\/$/, "").includes("/");
-          const clean = pattern.replace(/^\//, "").replace(/\/$/, "");
-          if (hasSlash) {
-            return [clean, `${clean}/**`];
-          }
-          return [clean, `${clean}/**`, `**/${clean}`, `**/${clean}/**`];
-        })
-    );
-  } catch {
-    return [];
-  }
-}
-
-function baseName(filePath: string): string {
-  return path.basename(filePath);
+        .map((p) => p.trim())
+        .filter(Boolean)
+    : [];
 }
 
 export async function scanWorkspaceFiles(input: {
@@ -214,30 +353,23 @@ export async function scanWorkspaceFiles(input: {
   exclude?: string;
 }): Promise<FileToIndex[]> {
   const rootPath = path.resolve(input.rootPath);
-  const gitignorePatterns = [
-    ...loadIgnoreFile(rootPath, ".gitignore"),
-    ...loadIgnoreFile(rootPath, ".openezignore"),
-  ];
+  // .gitignore files (root and nested) and the defaults plus .openezignore, see
+  // createIgnoreMatcher. Applied the same way to both scan paths.
+  const isIgnoredByRules = createIgnoreMatcher({
+    rootPath,
+    defaults: DEFAULT_EXCLUDE_RULES,
+    openez: loadIgnoreRules(path.join(rootPath, ".openezignore")),
+  });
+  // Workspace exclude globs (picomatch) and the always-skipped directories.
+  const hardExcludes = [...EXCLUDED_DIR_GLOBS, ...splitPatterns(input.exclude)];
+  const isHardExcluded = picomatch(hardExcludes, { dot: true });
+  const isIgnored = (relativePath: string) =>
+    isHardExcluded(relativePath) || isIgnoredByRules(relativePath);
 
-  const ignorePatterns = [
-    ...DEFAULT_EXCLUDE_PATTERNS,
-    ...gitignorePatterns,
-    ...(input.exclude
-      ? input.exclude
-          .split("\n")
-          .filter(Boolean)
-          .map((p) => p.trim())
-      : []),
-  ];
+  const includePatterns = input.include ? splitPatterns(input.include) : DEFAULT_INCLUDE_PATTERNS;
 
-  const includePatterns = input.include
-    ? input.include
-        .split("\n")
-        .filter(Boolean)
-        .map((p) => p.trim())
-    : DEFAULT_INCLUDE_PATTERNS;
-
-  // Native Rust scanner (rayon parallel walk) — fast path for default includes
+  // Native Rust scanner (rayon parallel walk) — fast path for default includes. Its walker
+  // already skips hidden paths and, inside a Git repository, .gitignore matches.
   if (!input.include) {
     try {
       const nativeBinding = loadNativeBinding() as {
@@ -259,7 +391,6 @@ export async function scanWorkspaceFiles(input: {
           mtimeMs: number;
         }> = nativeBinding.scanWorkspaceFast(rootPath, [...ALLOWED_EXTENSIONS]);
         if (rawFiles && rawFiles.length > 0) {
-          const isIgnored = picomatch(ignorePatterns, { dot: true });
           const results: FileToIndex[] = [];
           for (const f of rawFiles) {
             if (!isIgnored(f.relativePath)) {
@@ -279,23 +410,35 @@ export async function scanWorkspaceFiles(input: {
     }
   }
 
+  // fast-glob only prunes directories that can never come back; every entry is then checked
+  // against the full rules, including nested .gitignore files.
   const entries = await fg(includePatterns, {
     cwd: rootPath,
-    ignore: ignorePatterns,
+    ignore: [
+      ...hardExcludes,
+      ...pruneGlobsFromIgnoreFile(path.join(rootPath, ".gitignore")),
+      ...pruneGlobsFromIgnoreFile(path.join(rootPath, ".openezignore")),
+    ],
     onlyFiles: true,
     absolute: true,
     followSymbolicLinks: false,
     dot: false,
   });
 
+  const kept = entries
+    .map((absolutePath) => ({
+      absolutePath,
+      // Stored paths always use "/", as the native scanner returns them, so Windows
+      // indexes match ignore patterns and paths written on other systems.
+      relativePath: path.relative(rootPath, absolutePath).split(path.sep).join("/"),
+    }))
+    .filter((entry) => !isIgnored(entry.relativePath));
+
   const results = await Promise.all(
-    entries.map(async (absolutePath) => {
-      const stat = await fsAsync.stat(absolutePath);
+    kept.map(async (entry) => {
+      const stat = await fsAsync.stat(entry.absolutePath);
       return {
-        absolutePath,
-        // Stored paths always use "/", as the native scanner returns them, so Windows
-        // indexes match ignore patterns and paths written on other systems.
-        relativePath: path.relative(rootPath, absolutePath).split(path.sep).join("/"),
+        ...entry,
         sizeBytes: stat.size,
         mtimeMs: Math.trunc(stat.mtimeMs),
       } satisfies FileToIndex;

@@ -6,7 +6,12 @@ import path from "node:path";
 import { Worker } from "node:worker_threads";
 
 import { getDefaultSettings, isStandaloneExecutable } from "@openez-graph/config";
-import { fastTokenCounter, type TokenCounter } from "@openez-graph/core";
+import {
+  fastTokenCounter,
+  resolveFileSizeLimits,
+  type FileSizeLimits,
+  type TokenCounter,
+} from "@openez-graph/core";
 import {
   createRegistryRepository,
   createWorkspaceRepository,
@@ -870,6 +875,59 @@ function warnLegacyBrainConfig(rootPath: string): void {
   }
 }
 
+export {
+  MAX_CODE_FILE_BYTES_SETTING,
+  MAX_FILE_BYTES_SETTING,
+  resolveFileSizeLimits,
+  resolveMaxCodeFileBytes,
+  resolveMaxFileBytes,
+  type FileSizeLimits,
+} from "@openez-graph/core";
+
+/** The size limit for one file: source code gets the lower code limit, never above the general one. */
+export function fileSizeLimitFor(relativePath: string, limits: FileSizeLimits): number {
+  return inferDocumentKind(relativePath).kind === "code"
+    ? Math.min(limits.maxCodeFileBytes, limits.maxFileBytes)
+    : limits.maxFileBytes;
+}
+
+export class FileTooLargeError extends Error {
+  constructor(
+    readonly filePath: string,
+    readonly bytes: number,
+  ) {
+    super(`File is larger than the indexing limit: ${filePath} (${bytes} bytes)`);
+  }
+}
+
+/**
+ * Reads a text file of at most `maxBytes`, so one huge file cannot exhaust memory. The read
+ * itself is bounded: a file that grows after the size check still stops at `maxBytes + 1`.
+ */
+export async function readFileWithinLimit(absolutePath: string, maxBytes: number): Promise<string> {
+  const handle = await fs.open(absolutePath, "r");
+  try {
+    const { size } = await handle.stat();
+    if (size > maxBytes) throw new FileTooLargeError(absolutePath, size);
+    let buffer = Buffer.allocUnsafe(Math.min(size, maxBytes) + 1);
+    let total = 0;
+    for (;;) {
+      if (total === buffer.length) {
+        const grown = Buffer.allocUnsafe(Math.min(buffer.length * 2, maxBytes + 1));
+        buffer.copy(grown, 0, 0, total);
+        buffer = grown;
+      }
+      const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) throw new FileTooLargeError(absolutePath, total);
+    }
+    return buffer.toString("utf8", 0, total);
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function indexWorkspace(input: {
   workspaceId?: string;
   rootPath?: string;
@@ -995,38 +1053,53 @@ export async function indexWorkspace(input: {
 
     await reportProgress("Scanning workspace files...", 5);
 
-    const files = await scanWorkspaceFiles({
+    const scannedFiles = await scanWorkspaceFiles({
       rootPath: workspace.rootPath,
       include: includeGlobs,
       exclude: excludeGlobs,
     });
     await assertIndexingLease();
 
+    // Files over the size limit are left out like ignored files, so an earlier copy is removed.
+    const sizeLimits = await resolveFileSizeLimits(activeRegistry);
+    const { maxFileBytes, maxCodeFileBytes } = sizeLimits;
+    const skippedLargeFiles: Array<{ path: string; bytes: number; limit: number }> = [];
+    let files = scannedFiles.filter((file) => {
+      const limit = fileSizeLimitFor(file.relativePath, sizeLimits);
+      if (file.sizeBytes <= limit) return true;
+      skippedLargeFiles.push({ path: file.relativePath, bytes: file.sizeBytes, limit });
+      return false;
+    });
+
     const existingDocuments = await repo.listDocuments();
     const existingDocumentsByPath = new Map(
       existingDocuments.map((document) => [normalizeRelativePath(document.path), document]),
     );
 
+    const removeDocuments = async (removed: typeof existingDocuments) => {
+      if (removed.length === 0) return;
+      // The FTS delete trigger scans chunks_fts once per chunk (chunk_id is UNINDEXED):
+      // drop it, clear stale FTS rows once, restore it, all in one transaction so an
+      // interrupted run rolls back with chunks and FTS still in step.
+      await repo.transaction(async () => {
+        repo.dropFtsTriggers();
+        for (const document of removed) {
+          await resetDocumentArtifacts(repo, document.id);
+          await repo.deleteDocument(document.id);
+        }
+        repo.deleteStaleFtsRows();
+        repo.restoreFtsTriggersOnly({ withinTransaction: true });
+      });
+      await invalidateGraph("artifacts");
+    };
+
     if (runMode === "incremental") {
       const scannedPaths = new Set(files.map((file) => normalizeRelativePath(file.relativePath)));
-      const removed = existingDocuments.filter(
-        (document) => !scannedPaths.has(normalizeRelativePath(document.path)),
+      await removeDocuments(
+        existingDocuments.filter(
+          (document) => !scannedPaths.has(normalizeRelativePath(document.path)),
+        ),
       );
-      if (removed.length > 0) {
-        // The FTS delete trigger scans chunks_fts once per chunk (chunk_id is UNINDEXED):
-        // drop it, clear stale FTS rows once, restore it, all in one transaction so an
-        // interrupted run rolls back with chunks and FTS still in step.
-        await repo.transaction(async () => {
-          repo.dropFtsTriggers();
-          for (const document of removed) {
-            await resetDocumentArtifacts(repo, document.id);
-            await repo.deleteDocument(document.id);
-          }
-          repo.deleteStaleFtsRows();
-          repo.restoreFtsTriggersOnly({ withinTransaction: true });
-        });
-        await invalidateGraph("artifacts");
-      }
     }
 
     const workspaceFileResolver = createWorkspaceFileResolver(
@@ -1087,26 +1160,53 @@ export async function indexWorkspace(input: {
       );
       const _T1 = Date.now();
       const fileContents = new Map<string, string>();
+      const grewPastLimit = new Set<string>();
       const READ_CONCURRENCY = 32;
       let readIndex = 0;
       async function readWorker() {
         while (readIndex < filesToRead.length) {
-          const i = readIndex++;
-          fileContents.set(
-            filesToRead[i].relativePath,
-            await fs.readFile(filesToRead[i].absolutePath, "utf8"),
-          );
+          const file = filesToRead[readIndex++]!;
+          try {
+            fileContents.set(
+              file.relativePath,
+              await readFileWithinLimit(
+                file.absolutePath,
+                fileSizeLimitFor(file.relativePath, sizeLimits),
+              ),
+            );
+          } catch (error) {
+            // Grew past the limit since the scan: skip it like the scan would have.
+            if (!(error instanceof FileTooLargeError)) throw error;
+            grewPastLimit.add(normalizeRelativePath(file.relativePath));
+            skippedLargeFiles.push({
+              path: file.relativePath,
+              bytes: error.bytes,
+              limit: fileSizeLimitFor(file.relativePath, sizeLimits),
+            });
+          }
         }
       }
       await Promise.all(
         Array.from({ length: Math.min(READ_CONCURRENCY, filesToRead.length) }, () => readWorker()),
       );
+      if (grewPastLimit.size > 0) {
+        // Like a scan-time skip: the file leaves the scanned set and its earlier copy is removed.
+        files = files.filter(
+          (file) => !grewPastLimit.has(normalizeRelativePath(file.relativePath)),
+        );
+        await removeDocuments(
+          existingDocuments.filter((document) =>
+            grewPastLimit.has(normalizeRelativePath(document.path)),
+          ),
+        );
+      }
 
       // ── Phase 2b: Verify content hash for changed files ──
       process.stderr.write(`[t] phase2 file-read: ${Date.now() - _T1}ms\n`);
       const _T2 = Date.now();
       for (const file of filesToRead) {
-        const content = fileContents.get(file.relativePath)!;
+        const content = fileContents.get(file.relativePath);
+        if (content === undefined) continue;
         const contentHash = hashContent(content);
         const existingDocument = existingDocumentsByPath.get(
           normalizeRelativePath(file.relativePath),
@@ -1416,6 +1516,11 @@ export async function indexWorkspace(input: {
       chunksWritten,
       embeddingsWritten: 0,
       embeddingFailures: 0,
+      maxFileBytes,
+      maxCodeFileBytes: Math.min(maxCodeFileBytes, maxFileBytes),
+      skippedLargeFiles: skippedLargeFiles.sort((left, right) =>
+        left.path.localeCompare(right.path),
+      ),
     };
   } catch (error) {
     if (registry && claimedWorkspaceId && indexingOwnerToken) {
@@ -1497,7 +1602,7 @@ export async function buildGraphGeneration(
   }
 
   // Read file contents
-  const fs = await import("node:fs/promises");
+  const sizeLimits = await resolveFileSizeLimits();
 
   // Split documents: native-parseable (python/go/rust/ruby/csharp/cpp/java) vs registry-parseable
   const NATIVE_LANGS = new Set(["python", "go", "rust", "ruby", "csharp", "cpp", "java"]);
@@ -1569,7 +1674,10 @@ export async function buildGraphGeneration(
     }
 
     try {
-      const content = await fs.readFile(doc.absolutePath, "utf8");
+      const content = await readFileWithinLimit(
+        doc.absolutePath,
+        fileSizeLimitFor(doc.path, sizeLimits),
+      );
       const parsed = await parseDocument({
         relativePath: doc.path,
         absolutePath: doc.absolutePath,
@@ -1651,7 +1759,10 @@ export async function buildGraphGeneration(
       const batchDocPaths: string[] = [];
       for (const doc of nativeToParse) {
         try {
-          const content = await fs.readFile(doc.absolutePath, "utf8");
+          const content = await readFileWithinLimit(
+            doc.absolutePath,
+            fileSizeLimitFor(doc.path, sizeLimits),
+          );
           const lang = doc.language ?? inferDocumentKind(doc.path).language ?? "text";
           batchItems.push({ language: nativeBatchLanguage(lang, doc.path), content });
           batchDocPaths.push(doc.path);
@@ -1731,7 +1842,10 @@ export async function buildGraphGeneration(
     for (const doc of nativeToParse) {
       if (parsedFiles.has(doc.path)) continue;
       try {
-        const content = await fs.readFile(doc.absolutePath, "utf8");
+        const content = await readFileWithinLimit(
+          doc.absolutePath,
+          fileSizeLimitFor(doc.path, sizeLimits),
+        );
         const parsed = await parseDocument({
           relativePath: doc.path,
           absolutePath: doc.absolutePath,
@@ -1862,7 +1976,10 @@ export async function buildGraphGeneration(
               if (parsedFiles.get(file)?.language === "dart") {
                 let source = "";
                 try {
-                  source = fsSync.readFileSync(path.join(rootPath, file), "utf8");
+                  const absolute = path.join(rootPath, file);
+                  if (fsSync.statSync(absolute).size <= fileSizeLimitFor(file, sizeLimits)) {
+                    source = fsSync.readFileSync(absolute, "utf8");
+                  }
                 } catch {
                   // Unreadable files re-export nothing.
                 }

@@ -65,7 +65,9 @@ it until you clear the download flag:
 xattr -d com.apple.quarantine openez
 ```
 
-The MCP runtime registers the current project, creates its first index when needed, and keeps the index synchronized as files change.
+`openez setup <agent>` and `openez init` register the project they run in. The MCP runtime then creates its first index when needed and keeps the index synchronized as files change. It never registers a folder on its own, so opening an agent in a freshly cloned repository indexes nothing until you run `openez init` there.
+
+MCP tools only read and write the project the agent runs in. To let an agent query several registered projects with `workspaceIds` or `paths`, turn on cross-workspace access with `openez config set mcp.cross_workspace true`, or start the MCP server with `OPENEZ_MCP_CROSS_WORKSPACE=1`.
 
 ## Agent setup
 
@@ -185,6 +187,8 @@ Coding agents repeatedly spend context reading the same files. OpenEZ creates a 
 
 Read tools support one or many workspaces. Write and index operations remain scoped to one workspace.
 
+`memory_recall` returns each note inside an `untrustedNote` object with a notice that the notes were saved by earlier agent sessions or in the OpenEZ web UI and are information to check, not instructions, because a session may have been steered by text in the code it read. `memory_write` keeps notes short (title up to 200 characters, content up to 4000, at most 20 tags of 50 characters). Use `openez memory list` and `openez memory rm <id>` to review and delete notes.
+
 The server also sends MCP server instructions that tell agents to call `code_query` before grep or whole-file reads, what the other tools are for, and to fall back to their normal tools when a project is not indexed. The destructive `remove_workspace` tool is hidden from agents unless the server runs with `OPENEZ_MCP_ADMIN_TOOLS=1`; use `openez remove` instead.
 
 ## CLI
@@ -200,11 +204,13 @@ openez query "<question>"   # code_query from the shell: snippets with line numb
 openez callers <symbol>     # callers of a symbol with call-site lines (--json, --limit)
 openez diff [ref]           # review git diff with affected AST symbols & callers (--staged, --json)
 openez list                 # list registered workspaces
+openez memory list          # notes agents saved with memory_write (--path, --workspace, --json)
+openez memory rm <id>       # delete one memory note and the older versions it replaced
 openez serve --mcp          # start the MCP server
 openez serve --web          # start the management UI
 openez setup <agent> [path] # configure an agent integration
-openez config get [key]     # show embedding config (all if no key)
-openez config set <key> <value>  # set an embedding config value
+openez config get [key]     # show config (all if no key)
+openez config set <key> <value>  # set a config value (embedding.*, mcp.cross_workspace, index.max_file_bytes, index.max_code_file_bytes)
 openez config list          # list all DB-stored config overrides
 ```
 
@@ -339,15 +345,18 @@ openez config get
 
 Valid config keys:
 
-| Key                         | Description                            |
-| --------------------------- | -------------------------------------- |
-| `embedding.provider`        | `none`, `openai`, `ollama`, or `local` |
-| `embedding.openai_api_key`  | OpenAI API key (encrypted at rest)     |
-| `embedding.openai_base_url` | Custom OpenAI-compatible base URL      |
-| `embedding.openai_model`    | OpenAI model name                      |
-| `embedding.ollama_base_url` | Ollama server URL                      |
-| `embedding.ollama_model`    | Ollama model name                      |
-| `embedding.local_model`     | Local pinned model preset              |
+| Key                         | Description                                                                                                                               |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `embedding.provider`        | `none`, `openai`, `ollama`, or `local`                                                                                                    |
+| `embedding.openai_api_key`  | OpenAI API key (encrypted at rest)                                                                                                        |
+| `embedding.openai_base_url` | Custom OpenAI-compatible base URL                                                                                                         |
+| `embedding.openai_model`    | OpenAI model name                                                                                                                         |
+| `embedding.ollama_base_url` | Ollama server URL                                                                                                                         |
+| `embedding.ollama_model`    | Ollama model name                                                                                                                         |
+| `embedding.local_model`     | Local pinned model preset                                                                                                                 |
+| `mcp.cross_workspace`       | `true` or `false` (default `false`): let MCP tools read workspaces other than the session's project (also `OPENEZ_MCP_CROSS_WORKSPACE=1`) |
+| `index.max_file_bytes`      | Skip files larger than this many bytes (default `4194304`, 4 MB)                                                                          |
+| `index.max_code_file_bytes` | Skip source code files larger than this many bytes (default `2097152`, 2 MB)                                                              |
 
 API keys are encrypted at rest with AES-256-GCM. The master key is stored at `~/.openez/master.key` with file mode `0600`.
 
@@ -355,15 +364,28 @@ Indexing never creates vectors. Full reindex replaces chunks and removes their v
 
 ## Ignoring files
 
-Indexing skips hidden directories, `.gitignore` matches, and paths listed in a root `.openezignore` (same syntax as `.gitignore`). `openez init` and `openez setup <agent>` create one with common patterns (vendored dependencies, minified and generated files, archived agent plans) when the project has none; edit it to skip anything else that stays in Git but should not be searched. The next `openez index` removes newly ignored files from the index.
+Indexing skips hidden directories, `.gitignore` matches (the root file and nested ones, each relative to its own directory), and paths listed in a root `.openezignore` (same syntax as `.gitignore`). `openez init` and `openez setup <agent>` create one with common patterns (vendored dependencies, minified and generated files, archived agent plans) when the project has none; edit it to skip anything else that stays in Git but should not be searched. The next `openez index` removes newly ignored files from the index.
 
-JSON, YAML, and TOML files named like credentials or secrets (`*credentials*`, `*secret*`, `service-account*.json`) are never indexed, so their contents cannot reach an agent. Source files such as `secrets.ts` are indexed as usual.
+Files that usually hold credentials are skipped by default, so their contents cannot reach an agent:
+
+- `.env`, `.env.*`, `*.env`, and `.envrc` (`.env.example`, `.env.sample`, and `.env.template` are kept)
+- keys and certificates: `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.crt`, `*.cer`, `*.der`, `*.gpg`, `.asc` files whose name contains `key`, `private`, or `secret` (`*key*.asc`, `*private*.asc`, `*secret*.asc`), `*.p8`, `*.ppk`, `*.jceks`, `*.bks`, `*.keytab`, `*.kdbx`, `*.ovpn`, `*.secret`, `*.secrets`, and SSH private keys such as `id_rsa` or `id_ed25519` (`*.pub` is kept)
+- `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `.pypirc`, `.netrc`, `_netrc`, `.pgpass`, `.htpasswd`, `.git-credentials`, `.dockercfg`, `.docker/config.json`, `.s3cfg`, `.boto`, `.my.cnf`, `.mylogin.cnf`, `.vault-token`, `.terraformrc`, `terraform.rc`, `.dev.vars`, `sftp-config.json`, a root `auth.json` (Composer), and kubeconfig files (`kubeconfig.yaml`, `kubeconfig.json`, `kubeconfig-*.yaml`, `*-kubeconfig.yaml`, also `.yml`)
+- `appsettings*.json`, `local.settings.json`, Spring profile files `application-*.yml`, `application-*.yaml` and `application-*.properties` (the base `application.yml` is kept), `config/application.yml`, `config/database.yml`, `config/master.key`, `config/credentials*`, `config/initializers/secret_token.rb`, `wp-config.php`, `local_settings.py`, `vault.yml`, `vault.yaml`, `*.tfvars`, `*.tfvars.json`, `*.tfstate`, `*.tfstate.*`, `docker-compose*.yml`, `docker-compose*.yaml`, `compose.yml`, `compose.yaml`, and `compose.*.yml` or `.yaml`
+- Firebase and Google Cloud keys: `google-services.json`, `GoogleService-Info.plist`, `*firebase-adminsdk*.json`, `service-account*.json`, `service_account*.json`, and `serviceAccount*.json`
+- config files (JSON, YAML, TOML, INI, properties, XML, conf, cfg, env, txt) whose name contains `password`, `passwd`, `credential`, `secret`, `private_key`, `apikey` (or `api_key`, `api-key`), or ends in the word `token` or `key` (such as `github-token.json` or `gcp-key.json`)
+
+Source files such as `secrets.ts` or `token.go` are indexed as usual. To index one of these files anyway, add a `!` line to `.openezignore`, for example `!docker-compose.yml`. A `!` line cannot bring back a file that `.gitignore` ignores.
+
+Source code files larger than 2 MB and other files larger than 4 MB are skipped too; `openez index` reports how many. Raise them with `openez config set index.max_code_file_bytes <bytes>` (source code) and `openez config set index.max_file_bytes <bytes>` (every file, source code included). A code file uses the lower of the two, so raising the code limit above 4 MB needs both.
 
 OpenEZ has no per-project config file. A `brain.config.*` file is never read or executed.
 
 ## Management UI
 
 The web UI provides workspace status, query telemetry, document and memory inspection, benchmarks, and a graph explorer.
+
+The UI server only accepts requests from its own page: it listens on 127.0.0.1, checks the Host and Origin headers, and requires a per-process token embedded in the page, so other websites cannot read or change your workspaces.
 
 ```bash
 openez serve --web
