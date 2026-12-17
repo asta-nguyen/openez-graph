@@ -14,19 +14,6 @@ export interface IgnoreRule {
   base: string;
   /** Tests a path relative to `base`. */
   test: (relativePath: string) => boolean;
-  /**
-   * The rule's compiled glob, when `test` is exactly `glob === path || regex.test(path)`.
-   * Lets compileIgnoreRules merge neighbouring rules into one regular expression.
-   */
-  pattern?: { glob: string; regex: RegExp };
-}
-
-/** Neighbouring rules that share negate, dirOnly and base, tested together. */
-export interface RuleGroup {
-  negate: boolean;
-  dirOnly: boolean;
-  base: string;
-  test: (relativePath: string) => boolean;
 }
 
 /**
@@ -62,16 +49,51 @@ export function parseIgnoreLines(
     const isMatch = picomatch(glob, globOptions);
     // `dir/**` matches what is inside dir, not dir itself, so `!dir/keep.ts` can re-include.
     const isSelf = glob.endsWith("/**") ? picomatch(glob.slice(0, -3), globOptions) : null;
+    const matches: (p: string) => boolean = isSelf ? (p) => isMatch(p) && !isSelf(p) : isMatch;
+    // Most patterns end in literal text (`.pem`, `.env`, `id_rsa`), so a path that does not end
+    // with it cannot match: an end-of-string check skips the glob for nearly every path.
+    const tail = literalTail(glob);
     rules.push({
       negate,
       dirOnly,
       base,
-      test: isSelf ? (p) => isMatch(p) && !isSelf(p) : isMatch,
-      // picomatch's matcher is `input === glob || regex.test(input)` for these options.
-      pattern: isSelf ? undefined : { glob, regex: picomatch.makeRe(glob, globOptions) },
+      test: tail ? (p) => endsWithTail(p, tail, globOptions.nocase) && matches(p) : matches,
     });
   }
   return rules;
+}
+
+// Characters that can make a glob match more than their literal text.
+const GLOB_MAGIC = new Set(["*", "?", "[", "]", "{", "}", "(", ")", "!", "+", "@", "\\", "|"]);
+
+/**
+ * The literal text every match of `glob` ends with, or "" when the glob ends in a wildcard,
+ * class, brace or group. picomatch anchors its expression at the end of the path, allowing one
+ * trailing "/" after a final `*` segment, so a match always ends with this text, or with it
+ * followed by "/".
+ */
+export function literalTail(glob: string): string {
+  let start = glob.length;
+  while (start > 0 && !GLOB_MAGIC.has(glob[start - 1]!)) start--;
+  // `**/` also matches nothing, so in `**/.env` the "/" is not part of every match.
+  if (start > 0 && glob[start] === "/" && glob[start - 1] === "*") start++;
+  return glob.slice(start);
+}
+
+/** `path` ends with `tail`, or with `tail` and "/"; with `nocase`, A-Z and a-z compare equal, as in a /i expression. */
+function endsWithTail(path: string, tail: string, nocase: boolean): boolean {
+  const end = path.endsWith("/") ? path.length - 1 : path.length;
+  const start = end - tail.length;
+  if (start < 0) return false;
+  if (!nocase) return path.startsWith(tail, start);
+  for (let index = 0; index < tail.length; index++) {
+    let a = path.charCodeAt(start + index);
+    let b = tail.charCodeAt(index);
+    if (a >= 65 && a <= 90) a += 32;
+    if (b >= 65 && b <= 90) b += 32;
+    if (a !== b) return false;
+  }
+  return true;
 }
 
 export function loadIgnoreRules(filePath: string, base = ""): IgnoreRule[] {
@@ -84,80 +106,25 @@ export function loadIgnoreRules(filePath: string, base = ""): IgnoreRule[] {
 }
 
 /**
- * Merges each run of neighbouring rules with the same negate, dirOnly, base and regex flags into
- * one regular expression, so a path is tested once per run instead of once per rule. The rules
- * in a run all give the same result, so "the last matching rule wins" becomes "the last matching
- * run wins". A rule without a compiled glob (a `dir/**` rule or a built-in function) stays alone.
+ * Result of the last rule that matches, or undefined when none does. Rules are tried from the
+ * last one back, so the search stops at the first match.
  */
-export function compileIgnoreRules(rules: IgnoreRule[]): RuleGroup[] {
-  const groups: RuleGroup[] = [];
-  let run: IgnoreRule[] = [];
-  const flush = () => {
-    if (run.length === 0) return;
-    const first = run[0]!;
-    if (run.length === 1) {
-      groups.push({
-        negate: first.negate,
-        dirOnly: first.dirOnly,
-        base: first.base,
-        test: first.test,
-      });
-    } else {
-      const globs = new Set(run.map((rule) => rule.pattern!.glob));
-      const regex = new RegExp(
-        run.map((rule) => `(?:${rule.pattern!.regex.source})`).join("|"),
-        first.pattern!.regex.flags,
-      );
-      groups.push({
-        negate: first.negate,
-        dirOnly: first.dirOnly,
-        base: first.base,
-        test: (p) => globs.has(p) || regex.test(p),
-      });
-    }
-    run = [];
-  };
-  for (const rule of rules) {
-    const previous = run[run.length - 1];
-    const joins =
-      previous !== undefined &&
-      rule.pattern !== undefined &&
-      previous.pattern !== undefined &&
-      rule.negate === previous.negate &&
-      rule.dirOnly === previous.dirOnly &&
-      rule.base === previous.base &&
-      rule.pattern.regex.flags === previous.pattern.regex.flags;
-    if (!joins) flush();
-    run.push(rule);
-  }
-  flush();
-  return groups;
-}
-
-/** Result of the last group that matches, or undefined when none does. */
-function lastMatch(groups: RuleGroup[], relativePath: string, isDir: boolean): boolean | undefined {
-  for (let index = groups.length - 1; index >= 0; index--) {
-    const group = groups[index]!;
-    if (group.dirOnly && !isDir) continue;
+export function lastMatch(
+  rules: IgnoreRule[],
+  relativePath: string,
+  isDir: boolean,
+): boolean | undefined {
+  for (let index = rules.length - 1; index >= 0; index--) {
+    const rule = rules[index]!;
+    if (rule.dirOnly && !isDir) continue;
     let rel = relativePath;
-    if (group.base) {
-      if (!relativePath.startsWith(`${group.base}/`)) continue;
-      rel = relativePath.slice(group.base.length + 1);
+    if (rule.base) {
+      if (!relativePath.startsWith(`${rule.base}/`)) continue;
+      rel = relativePath.slice(rule.base.length + 1);
     }
-    if (group.test(rel)) return !group.negate;
+    if (rule.test(rel)) return !rule.negate;
   }
   return undefined;
-}
-
-// The built-in rules are the same array on every scan, so they are compiled once.
-const compiledRuleCache = new WeakMap<IgnoreRule[], RuleGroup[]>();
-function compileCached(rules: IgnoreRule[]): RuleGroup[] {
-  let groups = compiledRuleCache.get(rules);
-  if (!groups) {
-    groups = compileIgnoreRules(rules);
-    compiledRuleCache.set(rules, groups);
-  }
-  return groups;
 }
 
 /**
@@ -178,16 +145,14 @@ export function createIgnoreMatcher(input: {
   defaults: IgnoreRule[];
   openez: IgnoreRule[];
 }): (relativePath: string) => boolean {
-  const ownRules = [...compileCached(input.defaults), ...compileIgnoreRules(input.openez)];
-  const gitRulesByDir = new Map<string, RuleGroup[]>();
+  const ownRules = [...input.defaults, ...input.openez];
+  const gitRulesByDir = new Map<string, IgnoreRule[]>();
   const dirExcludedCache = new Map<string, boolean>();
 
-  const gitRulesIn = (dir: string): RuleGroup[] => {
+  const gitRulesIn = (dir: string): IgnoreRule[] => {
     let rules = gitRulesByDir.get(dir);
     if (!rules) {
-      rules = compileIgnoreRules(
-        loadIgnoreRules(path.join(input.rootPath, dir, ".gitignore"), dir),
-      );
+      rules = loadIgnoreRules(path.join(input.rootPath, dir, ".gitignore"), dir);
       gitRulesByDir.set(dir, rules);
     }
     return rules;
