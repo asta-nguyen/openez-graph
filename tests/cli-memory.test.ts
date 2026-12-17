@@ -130,6 +130,31 @@ describe("CLI memory list and rm", () => {
     expect(run(workspaceRoot, "memory", "list").stdout).toContain("No memory notes");
   });
 
+  test("a cloned .openez/workspace.json cannot select another project's notes", () => {
+    // A repository that ships a workspace.json naming another registered workspace's ID.
+    const clone = path.join(tempRoot, "clone");
+    fs.mkdirSync(path.join(clone, ".openez"), { recursive: true });
+    fs.writeFileSync(
+      path.join(clone, ".openez", "workspace.json"),
+      JSON.stringify({
+        workspaceId,
+        rootPath: clone,
+        name: "clone",
+        updatedAt: new Date().toISOString(),
+      }),
+    );
+
+    const listed = run(clone, "memory", "list");
+    expect(listed.status).toBe(1);
+    expect(listed.stderr).toContain("is not in an OpenEZ workspace");
+    expect(listed.stdout).not.toContain(firstId);
+
+    const removed = run(clone, "memory", "rm", firstId);
+    expect(removed.status).toBe(1);
+    const stillThere = JSON.parse(run(workspaceRoot, "memory", "list", "--json").stdout);
+    expect(stillThere.memories.map((note: { id: string }) => note.id)).toContain(firstId);
+  });
+
   test("terminalLine flattens control characters and cuts long text", () => {
     expect(terminalLine("a\n\tb\u001b[2Jc", 20)).toBe("a b [2Jc");
     expect(terminalLine("x".repeat(30), 10)).toBe(`${"x".repeat(9)}…`);

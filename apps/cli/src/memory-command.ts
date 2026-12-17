@@ -3,7 +3,7 @@ import path from "node:path";
 import type { Command } from "commander";
 
 import { memoryDelete, memoryList } from "@openez-graph/core";
-import { createRegistryRepository, findLocalWorkspaceConfig } from "@openez-graph/db";
+import { createRegistryRepository, findRegisteredWorkspace } from "@openez-graph/db";
 
 // ── openez memory list / openez memory rm ──
 // Lets the user see and delete the notes that agents saved with memory_write.
@@ -25,10 +25,8 @@ async function resolveMemoryWorkspace(options: WorkspaceOptions) {
     return workspace;
   }
   const start = path.resolve(options.path ?? process.cwd());
-  const localConfig = await findLocalWorkspaceConfig(start);
-  const workspace = localConfig
-    ? await registry.getWorkspace(localConfig.workspaceId)
-    : await registry.getWorkspaceByPath(start);
+  // A workspace ID from a cloned repository's .openez folder never selects another project.
+  const workspace = await findRegisteredWorkspace(start);
   if (!workspace) {
     console.error(`Error: ${start} is not in an OpenEZ workspace. Run 'openez init' there first.`);
     process.exit(1);

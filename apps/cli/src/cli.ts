@@ -11,11 +11,10 @@ import { getEmbeddedAssets } from "@openez-graph/config";
 import {
   createRegistryRepository,
   createWorkspaceRepository,
-  findLocalWorkspaceConfig,
+  findRegisteredWorkspace,
   getLocalWorkspaceDir,
   isFilesystemRoot,
   isSensitiveKey,
-  registryWorkspaceMatchesRoot,
   removeWorkspace,
   writeLocalWorkspaceConfig,
   readLocalWorkspaceConfig,
@@ -89,22 +88,6 @@ function createOpenezIgnore(rootPath: string): void {
         ? `To index English only, uncomment them at the end of ${ignorePath}.`
         : `To index English only, add them to ${ignorePath}.`),
   );
-}
-
-/**
- * The registered workspace that holds `start`: through the nearest `.openez/workspace.json`
- * when its registry entry is that same directory, else a registry entry at exactly `start`.
- * A workspace ID in a cloned repository's `.openez` folder never selects another project.
- */
-async function findRegisteredWorkspace(start: string) {
-  const registry = createRegistryRepository();
-  const localConfig = await findLocalWorkspaceConfig(start);
-  if (localConfig) {
-    const workspace = await registry.getWorkspace(localConfig.workspaceId);
-    if (registryWorkspaceMatchesRoot(workspace, localConfig.rootPath)) return workspace;
-  }
-  const byPath = await registry.getWorkspaceByPath(start);
-  return registryWorkspaceMatchesRoot(byPath, start) ? byPath : null;
 }
 
 /** Nearest ancestor (or self) holding `.git`: a directory, or a file in a linked worktree. */
