@@ -155,7 +155,7 @@ const features = [
   {
     icon: Workflow,
     title: "Synced and safe by default",
-    desc: "openez setup registers your Git project; the MCP server indexes it and catches up on changed files before it answers. By default, agents stay inside the current project and secret files such as .env, keys and kubeconfig are skipped; the local dashboard answers only its own page.",
+    desc: "openez setup registers your Git project; the MCP server indexes it and catches up on changed files before it answers. By default, agents stay inside the current project and secret files such as .env, keys and kubeconfig files (kubeconfig-prod.yaml too) are skipped; the local dashboard answers only its own page.",
   },
   {
     icon: Radio,
