@@ -341,9 +341,19 @@ Indexing never creates vectors. Full reindex replaces chunks and removes their v
 
 ## Ignoring files
 
-Indexing skips hidden directories, `.gitignore` matches, and paths listed in a root `.openezignore` (same syntax as `.gitignore`). `openez init` and `openez setup <agent>` create one with common patterns (vendored dependencies, minified and generated files, archived agent plans) when the project has none; edit it to skip anything else that stays in Git but should not be searched. The next `openez index` removes newly ignored files from the index.
+Indexing skips hidden directories, `.gitignore` matches (the root file and nested ones, each relative to its own directory), and paths listed in a root `.openezignore` (same syntax as `.gitignore`). `openez init` and `openez setup <agent>` create one with common patterns (vendored dependencies, minified and generated files, archived agent plans) when the project has none; edit it to skip anything else that stays in Git but should not be searched. The next `openez index` removes newly ignored files from the index.
 
-JSON, YAML, and TOML files named like credentials or secrets (`*credentials*`, `*secret*`, `service-account*.json`) are never indexed, so their contents cannot reach an agent. Source files such as `secrets.ts` are indexed as usual.
+Files that usually hold credentials are skipped by default, so their contents cannot reach an agent:
+
+- `.env`, `.env.*`, `*.env`, and `.envrc` (`.env.example`, `.env.sample`, and `.env.template` are kept)
+- keys and certificates: `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.crt`, `*.cer`, `*.der`, `*.gpg`, key `*.asc` files, and SSH private keys such as `id_rsa` or `id_ed25519` (`*.pub` is kept)
+- `.npmrc`, `.pypirc`, `.netrc`, `.pgpass`, `.htpasswd`, `.git-credentials`, `.dockercfg`, `.docker/config.json`
+- `appsettings*.json`, `config/database.yml`, `config/master.key`, `config/credentials*`, `*.tfvars`, `*.tfstate`, and `docker-compose*.yml`
+- config files (JSON, YAML, TOML, INI, properties, XML, conf, cfg, env) whose name contains `password`, `passwd`, `credential`, `secret`, `private_key`, or the word `token`, plus `service-account*.json`
+
+Source files such as `secrets.ts` or `token.go` are indexed as usual. To index one of these files anyway, add a `!` line to `.openezignore`, for example `!docker-compose.yml`. A `!` line cannot bring back a file that `.gitignore` ignores.
+
+Files larger than 4 MB are skipped too; `openez index` reports how many. Raise the limit with `openez config set index.max_file_bytes <bytes>`.
 
 OpenEZ has no per-project config file. A `brain.config.*` file is never read or executed.
 
