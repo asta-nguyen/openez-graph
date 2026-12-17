@@ -12,6 +12,7 @@ import {
   createRegistryRepository,
   createWorkspaceRepository,
   findRegisteredWorkspace,
+  findRegisteredWorkspaceAt,
   getLocalWorkspaceDir,
   isFilesystemRoot,
   isSensitiveKey,
@@ -200,7 +201,8 @@ program
   .action(async (targetPath) => {
     const resolvedPath = path.resolve(targetPath);
 
-    // Fast path: read workspace.json directly (avoids opening registry DB)
+    // Fast path: read workspace.json directly (avoids opening registry DB). Its workspace ID
+    // is never used to choose what gets indexed: indexWorkspace below works from the path.
     let workspace = await readLocalWorkspaceConfig(resolvedPath);
 
     if (!workspace) {
@@ -257,27 +259,17 @@ program
   .option("--force", "delete and rebuild vectors for the active provider/model")
   .action(async (targetPath, options) => {
     const resolvedPath = path.resolve(targetPath);
-    let workspace = await readLocalWorkspaceConfig(resolvedPath);
-    if (!workspace) {
-      const registry = createRegistryRepository();
-      const registered = await registry.getWorkspaceByPath(resolvedPath);
-      if (!registered) {
-        console.error(
-          `Error: no workspace registered at ${resolvedPath}. Run 'openez init' first.`,
-        );
-        process.exit(1);
-      }
-      await writeLocalWorkspaceConfig(registered);
-      workspace = {
-        workspaceId: registered.id,
-        rootPath: registered.rootPath,
-        name: registered.name,
-        updatedAt: new Date().toISOString(),
-      };
+    // The workspace ID in .openez/workspace.json is trusted only when the registry entry with
+    // that ID is this same directory, so a cloned repository cannot point embed at another project.
+    const registered = await findRegisteredWorkspaceAt(resolvedPath);
+    if (!registered) {
+      console.error(`Error: no workspace registered at ${resolvedPath}. Run 'openez init' first.`);
+      process.exit(1);
     }
+    await writeLocalWorkspaceConfig(registered);
 
     const summary = await embedWorkspace({
-      workspaceId: workspace.workspaceId,
+      workspaceId: registered.id,
       force: options.force,
       onProgress: (progress) => console.log(`[${progress.progress}%] ${progress.message}`),
     });

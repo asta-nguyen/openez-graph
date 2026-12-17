@@ -1,6 +1,10 @@
 import path from "node:path";
 
-import { findLocalWorkspaceConfig, registryWorkspaceMatchesRoot } from "./local-workspace";
+import {
+  findLocalWorkspaceConfig,
+  readLocalWorkspaceConfig,
+  registryWorkspaceMatchesRoot,
+} from "./local-workspace";
 import { createRegistryRepository } from "./repository";
 import type { RegistryWorkspace } from "./types";
 
@@ -21,4 +25,25 @@ export async function findRegisteredWorkspace(start: string): Promise<RegistryWo
   }
   const byPath = await registry.getWorkspaceByPath(searchRoot);
   return byPath && registryWorkspaceMatchesRoot(byPath, searchRoot) ? byPath : null;
+}
+
+/**
+ * The registered workspace whose root is exactly `rootPath`. The directory's own
+ * `.openez/workspace.json` is only a hint: its workspace ID is used when the registry entry
+ * with that ID has this same root. Otherwise the registry is looked up by path, so a cloned
+ * repository's `.openez` folder cannot make a command such as `openez embed` act on another
+ * registered project.
+ */
+export async function findRegisteredWorkspaceAt(
+  rootPath: string,
+): Promise<RegistryWorkspace | null> {
+  const root = path.resolve(rootPath);
+  const registry = createRegistryRepository();
+  const localConfig = await readLocalWorkspaceConfig(root);
+  if (localConfig) {
+    const workspace = await registry.getWorkspace(localConfig.workspaceId);
+    if (workspace && registryWorkspaceMatchesRoot(workspace, root)) return workspace;
+  }
+  const byPath = await registry.getWorkspaceByPath(root);
+  return byPath && registryWorkspaceMatchesRoot(byPath, root) ? byPath : null;
 }

@@ -73,6 +73,8 @@ const VITE_DEV_PORT = 5173;
 const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 export const WEB_TOKEN_HEADER = "X-Openez-Token";
+// A fresh secret per server process, written into the dashboard page. Another website cannot
+// read the page across origins, so it cannot learn the token or call the API with it.
 const WEB_TOKEN = randomBytes(32).toString("hex");
 const WEB_TOKEN_BYTES = Buffer.from(WEB_TOKEN);
 
@@ -121,6 +123,7 @@ function requestPageOrigin(c: Context): string | null {
   }
 }
 
+/** Compares in constant time, so response timing does not reveal how much of a guess matched. */
 function hasValidToken(c: Context): boolean {
   const sent = Buffer.from(c.req.header(WEB_TOKEN_HEADER) ?? "");
   return sent.length === WEB_TOKEN_BYTES.length && timingSafeEqual(sent, WEB_TOKEN_BYTES);
@@ -141,10 +144,14 @@ function useSecurityChecks(server: Hono, serverPort: number, devMode: boolean): 
   const origins = allowedOrigins(serverPort, devMode);
 
   server.use("*", async (c, next) => {
+    // DNS rebinding: a website can point its own hostname at 127.0.0.1, but the browser still
+    // sends that hostname as Host, so only our loopback names with our own port get through.
     if (!authorities.includes(requestAuthority(c))) {
       return forbidden(c, "request was not addressed to the local OpenEZ server");
     }
     if (!SAFE_METHODS.has(c.req.method)) {
+      // CSRF: a form on another website can post here without reading the answer, so every
+      // write must come from our own page.
       const origin = requestPageOrigin(c);
       if (!origin || !origins.has(origin)) {
         return forbidden(c, "request did not come from the local OpenEZ UI");
@@ -162,6 +169,7 @@ function useSecurityChecks(server: Hono, serverPort: number, devMode: boolean): 
   );
 
   server.use("/api/*", async (c, next) => {
+    // Reads are guarded too: without the page's token a request learns nothing about workspaces.
     if (c.req.method !== "OPTIONS" && !hasValidToken(c)) {
       return forbidden(c, "missing or invalid dashboard token");
     }

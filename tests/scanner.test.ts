@@ -232,6 +232,8 @@ describe("scanWorkspaceFiles", () => {
         "notes/password.txt",
         "kubeconfig.yaml",
         "clusters/prod-kubeconfig.yml",
+        "clusters/kubeconfig-prod.json",
+        "clusters/staging-kubeconfig.json",
         "compose.yaml",
         "compose.prod.yml",
         "group_vars/all/vault.yml",

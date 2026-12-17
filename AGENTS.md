@@ -134,15 +134,17 @@ This configures MCP server access. After setup, the agent automatically sees `co
 
 ## MCP Expectations
 
-MCP should be multi-workspace aware.
+MCP should be multi-workspace aware, with the current project as the only one reachable by default.
 
-- `code_query`, `code_context`, `graph_neighbors`, and `memory_recall` should support one or many workspaces
+- `code_query`, `code_context`, `graph_neighbors`, and `memory_recall` should support one or many workspaces; workspaces other than the current project are refused unless `mcp.cross_workspace` (or `OPENEZ_MCP_CROSS_WORKSPACE=1`) is on
 - `code_outline`, `memory_write`, `index_workspace`, and `remove_workspace` remain single-workspace operations
-- `list_workspaces` should expose the registered workspace inventory
+- `list_workspaces` shows only the current project by default, and the registered workspace inventory when cross-workspace access is on
+- `memory_recall` returns notes inside `untrustedNote`, so agents treat them as data and not as instructions
 - `workspaceId` is the canonical internal key
 
 ## Indexing Expectations
 
+- The scanner skips common secret files by default (`DEFAULT_EXCLUDE_LINES`, SSH private keys and config files named like passwords, tokens, keys or secrets in `packages/indexer/src/scanner.ts`; the README lists every pattern), source code files over `index.max_code_file_bytes` (2 MB) and other files over `index.max_file_bytes` (4 MB). Source code files use the lower of the two limits. A `!pattern` line in `.openezignore` re-includes a default-skipped secret file but cannot override `.gitignore` or a size limit. When you add a skip pattern, add it to the scanner test and the README list too.
 - TS/JS: richest indexing path via oxc-parser (Rust-based, 13x faster than Babel). Extracts top-level functions (including ones passed to a wrapper call such as `const Row = memo(function Row() {})`), nested functions, class declarations, and class methods as first-class graph symbols.
 - JavaScript call edges resolve through static module bindings instead of a global name lookup: ESM default/named/aliased/namespace imports and re-exports, and static CommonJS `require`/`exports` forms (`exports.name`, `module.exports.name`, object-literal `module.exports` whose property maps to one local declaration). A call resolves only to a unique exported symbol in the bound workspace module — external packages, computed/dynamic requires, and unresolved or ambiguous exports produce no call edge. The 30-symbol and 20-call graph caps are removed for JavaScript only.
 - TypeScript/TSX call edges use the same binding-based resolution with TypeScript-aware module lookup: relative specifiers, `paths` mappings and `baseUrl` from the nearest workspace `tsconfig.json` (one relative `extends` hop, JSONC tolerated), and `.js`→`.ts/.tsx/.d.ts` extension substitution, then workspace packages for bare specifiers that `paths`/`baseUrl` miss (a `package.json` in the workspace whose `name` matches; entry from `exports` with every condition tried and source paths before `dist/`/`build/`, then `source`/`module`/`main`/`types`, then `src/index`/`index`; a name declared twice resolves to nothing). Inside a class method a bare call never resolves to a member of that class (that needs `this.`). `import type`/`export type` specifiers never produce `calls` edges (they still join file-level `imports` edges), a local parameter or variable shadows an imported name, and TS callers may resolve exports in any TS/JS module — while JS/JSX callers still drop targets outside `javascript`/`jsx`. The 30-symbol and 20-call graph caps are removed for TypeScript as well.

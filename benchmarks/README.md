@@ -82,8 +82,9 @@ grep counts for the symbols match.
 | CodeGraph |       90 s |           8.2 s |     546 MB |
 | Graphify  |      105 s |            66 s |     343 MB |
 
-One run each (zed is large); update is the median of three for OpenEZ and CodeGraph, one run for
-Graphify (`graphify update .`). OpenEZ's misses before this were calls inside macros
+Full index is the median of three runs for OpenEZ (v1.9.0) and one run for CodeGraph and Graphify
+(zed is large); update is the median of three for OpenEZ and CodeGraph, one run for Graphify
+(`graphify update .`). OpenEZ's misses before this were calls inside macros
 (`assert_eq!(f(x), …)`), method calls on a local or a field (`editor.f()`), calls on a call result
 (`a().f()`), and calls into another workspace crate. The one remaining miss is a method on a call
 result in another crate, which OpenEZ does not place by name because builder types from
@@ -126,7 +127,7 @@ type. The fallback never fires for a value whose type comes from outside the wor
 such a value, for a package outside the workspace (`binary.PutUvarint`), or from non-test code into
 a `_test.go` file. The 6 calls OpenEZ still misses sit in function literals inside a package-level
 `var` initializer, which OpenEZ does not attribute to any caller. Full index went from 5.2 s to
-6.8 s with the type work.
+6.8 s with the type work (7.0 s on v1.9.0).
 
 ### Finding the right file
 

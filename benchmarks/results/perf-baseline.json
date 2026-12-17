@@ -5,7 +5,7 @@
       "indexMs": 3621,
       "firstQueryMs": 434,
       "updateOneFileMs": 312,
-      "sizeMb": 64,
+      "sizeMb": 78,
       "queryP50Ms": 45,
       "queryP95Ms": 245
     },
