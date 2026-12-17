@@ -48,6 +48,7 @@ describe("indexWorkspace", () => {
     // Default limit (4 MB): both files are indexed.
     const first = await indexWorkspace({ workspaceId: workspace.id });
     expect(first.maxFileBytes).toBe(4 * 1024 * 1024);
+    expect(first.maxCodeFileBytes).toBe(2 * 1024 * 1024);
     expect(first.skippedLargeFiles).toEqual([]);
 
     fs.writeFileSync(bigPath, `export const big = "${"x".repeat(200)}";\n`);
@@ -55,7 +56,7 @@ describe("indexWorkspace", () => {
     await registry.setSetting("index.max_file_bytes", "100");
     const second = await indexWorkspace({ workspaceId: workspace.id });
     expect(second.maxFileBytes).toBe(100);
-    expect(second.skippedLargeFiles).toEqual([{ path: "big.ts", bytes: bigBytes }]);
+    expect(second.skippedLargeFiles).toEqual([{ path: "big.ts", bytes: bigBytes, limit: 100 }]);
     expect(second.filesScanned).toBe(1);
     const paths = (await createWorkspaceRepository(workspaceRoot).listDocuments()).map(
       (document) => document.path,
@@ -69,6 +70,36 @@ describe("indexWorkspace", () => {
       expect(summary.maxFileBytes).toBe(4 * 1024 * 1024);
       expect(summary.skippedLargeFiles).toEqual([]);
     }
+  });
+
+  it("gives source code files the lower index.max_code_file_bytes limit", async () => {
+    const body = `${"y".repeat(300)}\n`;
+    fs.writeFileSync(
+      path.join(workspaceRoot, "code.ts"),
+      `export const value = "${body.trim()}";\n`,
+    );
+    fs.writeFileSync(path.join(workspaceRoot, "notes.md"), `# Notes\n\n${body}`);
+    const codeBytes = fs.statSync(path.join(workspaceRoot, "code.ts")).size;
+    const registry = createRegistryRepository();
+    const workspace = await registry.ensureWorkspace({ rootPath: workspaceRoot });
+
+    await registry.setSetting("index.max_code_file_bytes", "200");
+    const summary = await indexWorkspace({ workspaceId: workspace.id });
+    expect(summary.maxCodeFileBytes).toBe(200);
+    expect(summary.skippedLargeFiles).toEqual([{ path: "code.ts", bytes: codeBytes, limit: 200 }]);
+    const paths = (await createWorkspaceRepository(workspaceRoot).listDocuments()).map(
+      (document) => document.path,
+    );
+    expect(paths).toEqual(["notes.md"]);
+
+    // The code limit never raises a file above the general limit.
+    await registry.setSetting("index.max_code_file_bytes", "100000");
+    await registry.setSetting("index.max_file_bytes", "200");
+    const capped = await indexWorkspace({ workspaceId: workspace.id });
+    expect(capped.skippedLargeFiles.map((file) => [file.path, file.limit])).toEqual([
+      ["code.ts", 200],
+      ["notes.md", 200],
+    ]);
   });
 
   it("keeps embedding materialization explicit", async () => {

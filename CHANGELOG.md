@@ -18,7 +18,7 @@ These change default behavior. Read before upgrading.
 - `.openez/` is added to `.git/info/exclude` instead of the tracked `.gitignore`.
 - Indexing skips common secret files by default: `.env` files (`.example`, `.sample` and `.template` are kept), keys and certificates, SSH private keys, `.npmrc`, `.pypirc`, `.netrc`, `.git-credentials`, `appsettings*.json`, `config/database.yml`, Terraform state and vars, `docker-compose*.yml`, and config files named like passwords, tokens or secrets. Run `openez reindex <path>` to drop ones indexed before.
 - `.openezignore` accepts `!pattern` lines to index a default-skipped file again (for example `!docker-compose.yml`); they cannot override `.gitignore`. Nested `.gitignore` files are honoured on every scan path, including folders outside a Git repository.
-- Files larger than 4 MB are skipped and listed by `openez index`. Raise the limit with `openez config set index.max_file_bytes <bytes>`.
+- Source code files larger than 2 MB and other files larger than 4 MB are skipped and listed by `openez index`. Parsing a dense generated code file costs far more memory than reading text of the same size. Raise the limits with `openez config set index.max_code_file_bytes <bytes>` or `openez config set index.max_file_bytes <bytes>`.
 - The web dashboard accepts requests only from its own page: the Host must be loopback with the server's port, writes need the server's own Origin, and every `/api` request needs the per-run `X-Openez-Token` from the page. Scripts calling the dashboard API need that header. The Vite dev port 5173 is accepted only in dev mode.
 - `memory_recall` returns each note inside `untrustedNote` with a notice, so agents treat notes from earlier sessions as information, not instructions. `memory_write` limits a note to a 200-character title, 4000 characters of content and 20 tags of 50 characters.
 - Updated hono, @hono/node-server, the MCP SDK, zod (now 4.x), seroval and Next.js; `pnpm audit --prod` reports no known vulnerabilities. Removed the unused toml and js-yaml dependencies.
@@ -26,7 +26,7 @@ These change default behavior. Read before upgrading.
 ### Added
 
 - `openez memory list` and `openez memory rm <id>` to review and delete saved notes.
-- `openez config` keys `mcp.cross_workspace` and `index.max_file_bytes`.
+- `openez config` keys `mcp.cross_workspace`, `index.max_file_bytes` and `index.max_code_file_bytes`.
 
 ### Changed
 
@@ -36,6 +36,7 @@ These change default behavior. Read before upgrading.
 
 ### Fixed
 
+- Parsing a large TS/JS file no longer takes minutes: symbol line numbers and nested-symbol checks were quadratic in file size. A generated 1.9 MB file with 29,000 functions now parses in under a second instead of about 66 seconds.
 - TS/JS code outside functions and classes (`describe`/`it` blocks, exported constants, top-level statements) is now chunked and searchable; import lines are left out. Run `openez reindex <path>` so `oxc-v8` rows rebuild.
 
 ### Removed

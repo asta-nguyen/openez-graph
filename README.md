@@ -196,7 +196,7 @@ openez serve --mcp          # start the MCP server
 openez serve --web          # start the management UI
 openez setup <agent> [path] # configure an agent integration
 openez config get [key]     # show config (all if no key)
-openez config set <key> <value>  # set a config value (embedding.*, mcp.cross_workspace, index.max_file_bytes)
+openez config set <key> <value>  # set a config value (embedding.*, mcp.cross_workspace, index.max_file_bytes, index.max_code_file_bytes)
 openez config list          # list all DB-stored config overrides
 ```
 
@@ -359,7 +359,7 @@ Files that usually hold credentials are skipped by default, so their contents ca
 
 Source files such as `secrets.ts` or `token.go` are indexed as usual. To index one of these files anyway, add a `!` line to `.openezignore`, for example `!docker-compose.yml`. A `!` line cannot bring back a file that `.gitignore` ignores.
 
-Files larger than 4 MB are skipped too; `openez index` reports how many. Raise the limit with `openez config set index.max_file_bytes <bytes>`.
+Source code files larger than 2 MB and other files larger than 4 MB are skipped too; `openez index` reports how many. Raise the limits with `openez config set index.max_code_file_bytes <bytes>` (source code) or `openez config set index.max_file_bytes <bytes>` (all files).
 
 OpenEZ has no per-project config file. A `brain.config.*` file is never read or executed.
 

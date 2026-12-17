@@ -6,7 +6,12 @@ import path from "node:path";
 import { Worker } from "node:worker_threads";
 
 import { getDefaultSettings, isStandaloneExecutable } from "@openez-graph/config";
-import { DEFAULT_MAX_FILE_BYTES, fastTokenCounter, type TokenCounter } from "@openez-graph/core";
+import {
+  DEFAULT_MAX_CODE_FILE_BYTES,
+  DEFAULT_MAX_FILE_BYTES,
+  fastTokenCounter,
+  type TokenCounter,
+} from "@openez-graph/core";
 import {
   createRegistryRepository,
   createWorkspaceRepository,
@@ -872,15 +877,14 @@ function warnLegacyBrainConfig(rootPath: string): void {
 
 /** Registry setting that overrides DEFAULT_MAX_FILE_BYTES; invalid values are ignored. */
 export const MAX_FILE_BYTES_SETTING = "index.max_file_bytes";
+/** Registry setting that overrides DEFAULT_MAX_CODE_FILE_BYTES; invalid values are ignored. */
+export const MAX_CODE_FILE_BYTES_SETTING = "index.max_code_file_bytes";
 
-export async function resolveMaxFileBytes(
-  registry: Pick<
-    ReturnType<typeof createRegistryRepository>,
-    "getSetting"
-  > = createRegistryRepository(),
-): Promise<number> {
+type SettingReader = Pick<ReturnType<typeof createRegistryRepository>, "getSetting">;
+
+async function readByteSetting(registry: SettingReader, key: string, fallback: number) {
   try {
-    const raw = (await registry.getSetting(MAX_FILE_BYTES_SETTING))?.trim();
+    const raw = (await registry.getSetting(key))?.trim();
     if (raw && /^\d+$/.test(raw)) {
       const value = Number(raw);
       if (Number.isSafeInteger(value) && value > 0) return value;
@@ -888,7 +892,40 @@ export async function resolveMaxFileBytes(
   } catch {
     // Fall back to the default when the registry cannot be read.
   }
-  return DEFAULT_MAX_FILE_BYTES;
+  return fallback;
+}
+
+export async function resolveMaxFileBytes(
+  registry: SettingReader = createRegistryRepository(),
+): Promise<number> {
+  return readByteSetting(registry, MAX_FILE_BYTES_SETTING, DEFAULT_MAX_FILE_BYTES);
+}
+
+export async function resolveMaxCodeFileBytes(
+  registry: SettingReader = createRegistryRepository(),
+): Promise<number> {
+  return readByteSetting(registry, MAX_CODE_FILE_BYTES_SETTING, DEFAULT_MAX_CODE_FILE_BYTES);
+}
+
+export interface FileSizeLimits {
+  maxFileBytes: number;
+  maxCodeFileBytes: number;
+}
+
+export async function resolveFileSizeLimits(
+  registry: SettingReader = createRegistryRepository(),
+): Promise<FileSizeLimits> {
+  return {
+    maxFileBytes: await resolveMaxFileBytes(registry),
+    maxCodeFileBytes: await resolveMaxCodeFileBytes(registry),
+  };
+}
+
+/** The size limit for one file: source code gets the lower code limit, never above the general one. */
+export function fileSizeLimitFor(relativePath: string, limits: FileSizeLimits): number {
+  return inferDocumentKind(relativePath).kind === "code"
+    ? Math.min(limits.maxCodeFileBytes, limits.maxFileBytes)
+    : limits.maxFileBytes;
 }
 
 class FileTooLargeError extends Error {
@@ -1040,11 +1077,13 @@ export async function indexWorkspace(input: {
     await assertIndexingLease();
 
     // Files over the size limit are left out like ignored files, so an earlier copy is removed.
-    const maxFileBytes = await resolveMaxFileBytes(activeRegistry);
-    const skippedLargeFiles: Array<{ path: string; bytes: number }> = [];
+    const sizeLimits = await resolveFileSizeLimits(activeRegistry);
+    const { maxFileBytes, maxCodeFileBytes } = sizeLimits;
+    const skippedLargeFiles: Array<{ path: string; bytes: number; limit: number }> = [];
     const files = scannedFiles.filter((file) => {
-      if (file.sizeBytes <= maxFileBytes) return true;
-      skippedLargeFiles.push({ path: file.relativePath, bytes: file.sizeBytes });
+      const limit = fileSizeLimitFor(file.relativePath, sizeLimits);
+      if (file.sizeBytes <= limit) return true;
+      skippedLargeFiles.push({ path: file.relativePath, bytes: file.sizeBytes, limit });
       return false;
     });
 
@@ -1141,12 +1180,19 @@ export async function indexWorkspace(input: {
           try {
             fileContents.set(
               file.relativePath,
-              await readFileWithinLimit(file.absolutePath, maxFileBytes),
+              await readFileWithinLimit(
+                file.absolutePath,
+                fileSizeLimitFor(file.relativePath, sizeLimits),
+              ),
             );
           } catch (error) {
             // Grew past the limit since the scan: skip it like the scan would have.
             if (!(error instanceof FileTooLargeError)) throw error;
-            skippedLargeFiles.push({ path: file.relativePath, bytes: error.bytes });
+            skippedLargeFiles.push({
+              path: file.relativePath,
+              bytes: error.bytes,
+              limit: fileSizeLimitFor(file.relativePath, sizeLimits),
+            });
           }
         }
       }
@@ -1470,6 +1516,7 @@ export async function indexWorkspace(input: {
       embeddingsWritten: 0,
       embeddingFailures: 0,
       maxFileBytes,
+      maxCodeFileBytes,
       skippedLargeFiles: skippedLargeFiles.sort((left, right) =>
         left.path.localeCompare(right.path),
       ),
@@ -1554,7 +1601,7 @@ export async function buildGraphGeneration(
   }
 
   // Read file contents
-  const maxFileBytes = await resolveMaxFileBytes();
+  const sizeLimits = await resolveFileSizeLimits();
 
   // Split documents: native-parseable (python/go/rust/ruby/csharp/cpp/java) vs registry-parseable
   const NATIVE_LANGS = new Set(["python", "go", "rust", "ruby", "csharp", "cpp", "java"]);
@@ -1626,7 +1673,10 @@ export async function buildGraphGeneration(
     }
 
     try {
-      const content = await readFileWithinLimit(doc.absolutePath, maxFileBytes);
+      const content = await readFileWithinLimit(
+        doc.absolutePath,
+        fileSizeLimitFor(doc.path, sizeLimits),
+      );
       const parsed = await parseDocument({
         relativePath: doc.path,
         absolutePath: doc.absolutePath,
@@ -1708,7 +1758,10 @@ export async function buildGraphGeneration(
       const batchDocPaths: string[] = [];
       for (const doc of nativeToParse) {
         try {
-          const content = await readFileWithinLimit(doc.absolutePath, maxFileBytes);
+          const content = await readFileWithinLimit(
+            doc.absolutePath,
+            fileSizeLimitFor(doc.path, sizeLimits),
+          );
           const lang = doc.language ?? inferDocumentKind(doc.path).language ?? "text";
           batchItems.push({ language: nativeBatchLanguage(lang, doc.path), content });
           batchDocPaths.push(doc.path);
@@ -1788,7 +1841,10 @@ export async function buildGraphGeneration(
     for (const doc of nativeToParse) {
       if (parsedFiles.has(doc.path)) continue;
       try {
-        const content = await readFileWithinLimit(doc.absolutePath, maxFileBytes);
+        const content = await readFileWithinLimit(
+          doc.absolutePath,
+          fileSizeLimitFor(doc.path, sizeLimits),
+        );
         const parsed = await parseDocument({
           relativePath: doc.path,
           absolutePath: doc.absolutePath,
@@ -1920,7 +1976,7 @@ export async function buildGraphGeneration(
                 let source = "";
                 try {
                   const absolute = path.join(rootPath, file);
-                  if (fsSync.statSync(absolute).size <= maxFileBytes) {
+                  if (fsSync.statSync(absolute).size <= fileSizeLimitFor(file, sizeLimits)) {
                     source = fsSync.readFileSync(absolute, "utf8");
                   }
                 } catch {

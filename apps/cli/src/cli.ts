@@ -29,7 +29,7 @@ import {
   ensureOpenezIgnore,
   indexWorkspace,
   indexWorkspaceWithGraph,
-  resolveMaxFileBytes,
+  resolveFileSizeLimits,
 } from "@openez-graph/indexer";
 import {
   analyzeDiffContext,
@@ -232,7 +232,8 @@ program
 // Printed to stderr so the JSON summary on stdout stays parseable.
 function warnSkippedLargeFiles(summary: {
   maxFileBytes: number;
-  skippedLargeFiles: Array<{ path: string; bytes: number }>;
+  maxCodeFileBytes: number;
+  skippedLargeFiles: Array<{ path: string; bytes: number; limit: number }>;
 }): void {
   const skipped = summary.skippedLargeFiles;
   if (skipped.length === 0) return;
@@ -241,9 +242,11 @@ function warnSkippedLargeFiles(summary: {
     .map((file) => `${file.path} (${file.bytes} bytes)`)
     .join(", ");
   console.error(
-    `Skipped ${skipped.length} file(s) larger than ${summary.maxFileBytes} bytes: ${examples}` +
+    `Skipped ${skipped.length} file(s) over the size limit ` +
+      `(code ${summary.maxCodeFileBytes} bytes, other files ${summary.maxFileBytes} bytes): ${examples}` +
       `${skipped.length > 3 ? ", ..." : ""}\n` +
-      "Raise the limit with: openez config set index.max_file_bytes <bytes>",
+      "Raise the limits with: openez config set index.max_code_file_bytes <bytes> " +
+      "(source code) or index.max_file_bytes <bytes> (all files)",
   );
 }
 
@@ -451,7 +454,11 @@ program
     console.log(`  Chunks:    ${chunkCountResult}`);
     console.log(`  Nodes:     ${nodeCount}`);
     console.log(`  Edges:     ${edgeCount}`);
-    console.log(`  Max file:  ${await resolveMaxFileBytes(registry)} bytes (index.max_file_bytes)`);
+    const sizeLimits = await resolveFileSizeLimits(registry);
+    console.log(`  Max file:  ${sizeLimits.maxFileBytes} bytes (index.max_file_bytes)`);
+    console.log(
+      `  Max code:  ${Math.min(sizeLimits.maxCodeFileBytes, sizeLimits.maxFileBytes)} bytes (index.max_code_file_bytes)`,
+    );
     if (workspace.lastIndexedAt) {
       console.log(`  Last indexed: ${workspace.lastIndexedAt}`);
     }
@@ -779,11 +786,19 @@ const EMBEDDING_CONFIG_KEYS = [
   "embedding.local_model",
 ] as const;
 
-/** Non-embedding settings: `mcp.cross_workspace` is read by the MCP server, `index.max_file_bytes` by the indexer. */
-const GENERAL_CONFIG_KEYS = ["mcp.cross_workspace", "index.max_file_bytes"] as const;
+/**
+ * Non-embedding settings: `mcp.cross_workspace` is read by the MCP server, the `index.*` size
+ * limits by the indexer.
+ */
+const GENERAL_CONFIG_KEYS = [
+  "mcp.cross_workspace",
+  "index.max_file_bytes",
+  "index.max_code_file_bytes",
+] as const;
 const GENERAL_CONFIG_DEFAULTS: Record<(typeof GENERAL_CONFIG_KEYS)[number], string> = {
   "mcp.cross_workspace": "false",
   "index.max_file_bytes": "4194304",
+  "index.max_code_file_bytes": "2097152",
 };
 const CONFIG_KEYS = [...EMBEDDING_CONFIG_KEYS, ...GENERAL_CONFIG_KEYS] as const;
 
@@ -804,7 +819,7 @@ function parseGeneralConfigValue(
   }
   const trimmed = value.trim();
   if (!/^[1-9][0-9]*$/.test(trimmed) || !Number.isSafeInteger(Number(trimmed))) {
-    return { error: "index.max_file_bytes must be a positive whole number of bytes" };
+    return { error: `${key} must be a positive whole number of bytes` };
   }
   return { value: trimmed };
 }
