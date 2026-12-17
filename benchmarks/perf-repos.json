@@ -1,0 +1,65 @@
+{
+  "express": {
+    "language": "javascript",
+    "size": "small",
+    "url": "https://github.com/expressjs/express.git",
+    "commit": "43fca52d28a422c8be48fd489cbd4f2d6152bab6",
+    "touchFile": "lib/application.js"
+  },
+  "sinatra": {
+    "language": "ruby",
+    "size": "small",
+    "url": "https://github.com/sinatra/sinatra.git",
+    "commit": "2e3f79139154b8bfdaad7ad516f35dcb0e70446a",
+    "touchFile": "lib/sinatra/base.rb"
+  },
+  "mediatr": {
+    "language": "csharp",
+    "size": "small",
+    "url": "https://github.com/jbogard/MediatR.git",
+    "commit": "1fad4c7a35c8dd4e733a0f8d43e28eddc1aa5f5b",
+    "touchFile": "src/MediatR/Mediator.cs"
+  },
+  "fmt": {
+    "language": "cpp",
+    "size": "medium",
+    "url": "https://github.com/fmtlib/fmt.git",
+    "commit": "2fc1b791713ef2f933afae35870577581f3e008d",
+    "touchFile": "src/format.cc"
+  },
+  "gson": {
+    "language": "java",
+    "size": "medium",
+    "url": "https://github.com/google/gson.git",
+    "commit": "e44a74aa314719656369f5f6773fe0d358f8a8cd",
+    "touchFile": "gson/src/main/java/com/google/gson/Gson.java"
+  },
+  "tokio": {
+    "language": "rust",
+    "size": "medium",
+    "url": "https://github.com/tokio-rs/tokio.git",
+    "commit": "c0187b1b035d88c25f42d1fc3e60011791ad8196",
+    "touchFile": "tokio/src/runtime/builder.rs"
+  },
+  "excalidraw": {
+    "language": "typescript",
+    "size": "medium",
+    "url": "https://github.com/excalidraw/excalidraw.git",
+    "commit": "339dc59c5f52051bcd3739b5ddc785fbe0b87077",
+    "touchFile": "packages/element/src/mutateElement.ts"
+  },
+  "hugo": {
+    "language": "go",
+    "size": "large",
+    "url": "https://github.com/gohugoio/hugo.git",
+    "commit": "9d817bf16ff7d90738888d8920f2c3317406b370",
+    "touchFile": "hugolib/site.go"
+  },
+  "sqlalchemy": {
+    "language": "python",
+    "size": "large",
+    "url": "https://github.com/sqlalchemy/sqlalchemy.git",
+    "commit": "9f43c7299ec2aa8a73b2d98cfaaae5f0d952220b",
+    "touchFile": "lib/sqlalchemy/orm/session.py"
+  }
+}

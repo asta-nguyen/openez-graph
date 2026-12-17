@@ -175,6 +175,48 @@ Graphify rows are one run of `graphify extract . --code-only` and `graphify upda
 
 OpenEZ's fastapi index took 28.6 s before a quadratic Python statement splitter was fixed on `beta`.
 
+### Indexing speed across languages
+
+[`run-perf-all.sh`](scripts/run-perf-all.sh) runs `run-perf.sh` on every repository in
+[`perf-repos.json`](perf-repos.json): one pinned public repository per supported language, small
+to large. It clones each one once into `PERF_CACHE` (default `~/.cache/openez-perf`) and prints the
+phases for each: cold index, first answer (from the start of `init` until a first query has
+answered, graph included), first graph query, one-file update, edit loop (that update plus the
+graph query after it), seeding a new worktree, and index size. `OPENEZ_CLI=<path to
+apps/cli/src/cli.ts>` measures another checkout of OpenEZ, so before and after can run on one machine:
+
+```sh
+OPENEZ_CLI=../openez-beta/apps/cli/src/cli.ts benchmarks/scripts/run-perf-all.sh > before.json
+benchmarks/scripts/run-perf-all.sh > after.json
+benchmarks/scripts/run-perf-all.sh hugo sqlalchemy   # only these
+```
+
+Reference machine: AMD Ryzen 7 3750H laptop (4 cores, 8 threads), 16 GB RAM (15 GB usable), NVMe SSD, Linux,
+Bun 1.4.5. December 2026, median of three runs, `beta` at `5ed548f` before and the indexing
+performance work (#79) at `9caf281` after, each repository measured with both before the next one.
+Times in seconds, before → after:
+
+| Repo       | Language   | Size   |   Cold index |  First answer |   Edit loop | New worktree |   Index size |
+| ---------- | ---------- | ------ | -----------: | ------------: | ----------: | -----------: | -----------: |
+| express    | JavaScript | small  |  1.01 → 1.06 |   1.52 → 1.62 | 0.84 → 0.95 |  1.38 → 0.90 |     4 → 4 MB |
+| sinatra    | Ruby       | small  |  1.11 → 0.69 |   1.67 → 1.37 | 1.20 → 0.96 |  1.71 → 0.97 |     9 → 7 MB |
+| MediatR    | C#         | small  |  1.64 → 1.43 |   2.16 → 2.24 | 0.97 → 0.94 |  2.14 → 1.08 |    11 → 9 MB |
+| fmt        | C++        | medium |  3.42 → 2.00 |   4.00 → 3.01 | 2.29 → 1.03 |  4.43 → 1.26 |   21 → 15 MB |
+| gson       | Java       | medium |  1.66 → 1.05 |   2.15 → 2.09 | 1.13 → 1.05 |  2.01 → 1.20 |   29 → 22 MB |
+| tokio      | Rust       | medium |  4.11 → 2.31 |   4.78 → 3.93 | 2.44 → 1.62 |  4.50 → 1.76 |   53 → 40 MB |
+| excalidraw | TypeScript | medium |  4.40 → 2.85 |   5.04 → 4.09 | 2.32 → 1.33 |  4.96 → 1.66 |   79 → 56 MB |
+| hugo       | Go         | large  |  6.80 → 3.04 |   7.40 → 5.73 | 4.49 → 2.67 |  7.61 → 2.82 |   69 → 52 MB |
+| sqlalchemy | Python     | large  | 17.01 → 7.54 | 17.70 → 11.05 | 6.25 → 2.73 | 18.15 → 3.14 | 243 → 173 MB |
+
+- Before, `init` also built the call graph; after, the graph builds in the background, so the cold
+  index columns do not compare like for like. First answer does.
+- Every CLI call includes about 0.3 s of Bun starting the process. On the three small repositories
+  that dominates, and differences of 0.1 s are noise.
+- The CLI's first answer waits for the whole index and graph. The MCP server answers sooner: started
+  in a registered repository with no index, its first `code_query` answered after 0.93 s on
+  sqlalchemy and 0.79 s on hugo (one run each), from the files committed so far plus a text scan of
+  the rest, while the index went on.
+
 ## Read this before quoting the numbers
 
 - OpenEZ's authors wrote the questions and picked the symbols. Both repos are public, so nothing is
