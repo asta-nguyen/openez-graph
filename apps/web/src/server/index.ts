@@ -76,9 +76,6 @@ export const WEB_TOKEN_HEADER = "X-Openez-Token";
 const WEB_TOKEN = randomBytes(32).toString("hex");
 const WEB_TOKEN_BYTES = Buffer.from(WEB_TOKEN);
 
-let serverPort = Number(process.env.API_PORT ?? DEFAULT_PORT);
-let devMode = process.env.OPENEZ_WEB_DEV === "1";
-
 /** The token this process expects in the X-Openez-Token header of every /api request. */
 export function getWebToken(): string {
   return WEB_TOKEN;
@@ -91,7 +88,7 @@ function loopbackAuthorities(port: number): string[] {
   );
 }
 
-function allowedOrigins(): Set<string> {
+function allowedOrigins(serverPort: number, devMode: boolean): Set<string> {
   const ports = devMode ? [serverPort, VITE_DEV_PORT] : [serverPort];
   return new Set(
     ports.flatMap((port) =>
@@ -135,33 +132,42 @@ const forbidden = (c: Context, reason: string) =>
     403,
   );
 
-app.use("*", async (c, next) => {
-  if (!loopbackAuthorities(serverPort).includes(requestAuthority(c))) {
-    return forbidden(c, "request was not addressed to the local OpenEZ server");
-  }
-  if (!SAFE_METHODS.has(c.req.method)) {
-    const origin = requestPageOrigin(c);
-    if (!origin || !allowedOrigins().has(origin)) {
-      return forbidden(c, "request did not come from the local OpenEZ UI");
+/**
+ * Adds the host, origin, CORS and token checks to `server`. Each server keeps its own port and
+ * dev flag, so creating another server never changes the checks of one already running.
+ */
+function useSecurityChecks(server: Hono, serverPort: number, devMode: boolean): void {
+  const authorities = loopbackAuthorities(serverPort);
+  const origins = allowedOrigins(serverPort, devMode);
+
+  server.use("*", async (c, next) => {
+    if (!authorities.includes(requestAuthority(c))) {
+      return forbidden(c, "request was not addressed to the local OpenEZ server");
     }
-  }
-  await next();
-});
+    if (!SAFE_METHODS.has(c.req.method)) {
+      const origin = requestPageOrigin(c);
+      if (!origin || !origins.has(origin)) {
+        return forbidden(c, "request did not come from the local OpenEZ UI");
+      }
+    }
+    await next();
+  });
 
-app.use(
-  "/*",
-  cors({
-    origin: (origin) => (allowedOrigins().has(origin.toLowerCase()) ? origin : null),
-    allowHeaders: ["Content-Type", WEB_TOKEN_HEADER],
-  }),
-);
+  server.use(
+    "/*",
+    cors({
+      origin: (origin) => (origins.has(origin.toLowerCase()) ? origin : null),
+      allowHeaders: ["Content-Type", WEB_TOKEN_HEADER],
+    }),
+  );
 
-app.use("/api/*", async (c, next) => {
-  if (c.req.method !== "OPTIONS" && !hasValidToken(c)) {
-    return forbidden(c, "missing or invalid dashboard token");
-  }
-  await next();
-});
+  server.use("/api/*", async (c, next) => {
+    if (c.req.method !== "OPTIONS" && !hasValidToken(c)) {
+      return forbidden(c, "missing or invalid dashboard token");
+    }
+    await next();
+  });
+}
 
 const DEFAULT_INCLUDE_GLOBS = [
   "src/**/*.{ts,tsx,js,jsx}",
@@ -962,12 +968,14 @@ export interface WebServerOptions {
 }
 
 export function createWebServer(options: WebServerOptions = {}) {
-  serverPort = options.port ?? Number(process.env.API_PORT ?? DEFAULT_PORT);
-  devMode = options.dev ?? process.env.OPENEZ_WEB_DEV === "1";
+  const serverPort = options.port ?? Number(process.env.API_PORT ?? DEFAULT_PORT);
+  const devMode = options.dev ?? process.env.OPENEZ_WEB_DEV === "1";
 
   // A fresh app per call: Hono cannot add routes once it has served a request, and the static
-  // routes below depend on how this process was started.
+  // routes below depend on how this process was started. The security checks go first so they
+  // run before every route, the shared API routes included.
   const server = new Hono();
+  useSecurityChecks(server, serverPort, devMode);
   server.route("/", app);
 
   const embedded = embeddedWebFiles();

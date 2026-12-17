@@ -11,11 +11,13 @@ import { closeAllWorkspaceDbs, closeRegistryDb } from "../packages/db/src/sqlite
 import { WEB_ORIGIN, webRequest } from "./helpers/web-request";
 
 let tempDir: string;
+let previousRegistryDbPath: string | undefined;
 const app = createWebServer({ port: 11368, dev: false });
 const memory = JSON.stringify({ title: "Decision", content: "Injected" });
 
 beforeAll(() => {
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openez-web-security-"));
+  previousRegistryDbPath = process.env.AI_MEMORY_REGISTRY_DB_PATH;
   process.env.AI_MEMORY_REGISTRY_DB_PATH = path.join(tempDir, "registry.sqlite");
   closeRegistryDb();
   closeWebRegistryDb();
@@ -27,7 +29,8 @@ afterAll(() => {
   closeWebRegistryDb();
   closeRegistryDb();
   fs.rmSync(tempDir, { recursive: true, force: true });
-  delete process.env.AI_MEMORY_REGISTRY_DB_PATH;
+  if (previousRegistryDbPath === undefined) delete process.env.AI_MEMORY_REGISTRY_DB_PATH;
+  else process.env.AI_MEMORY_REGISTRY_DB_PATH = previousRegistryDbPath;
 });
 
 describe("host check (DNS rebinding)", () => {
@@ -99,19 +102,25 @@ describe("origin check on writes (CSRF)", () => {
   });
 
   it("accepts the Vite dev server's origin only in dev mode", async () => {
-    const write = () =>
-      webRequest(app, "/api/workspaces/nope/pin", {
+    const write = (server: ReturnType<typeof createWebServer>) =>
+      webRequest(server, "/api/workspaces/nope/pin", {
         method: "PATCH",
         headers: { "Content-Type": "application/json", Origin: "http://localhost:5173" },
         body: JSON.stringify({ pinned: true }),
       });
-    expect((await write()).status).toBe(403);
-    try {
-      createWebServer({ port: 11368, dev: true });
-      expect((await write()).status).toBe(404);
-    } finally {
-      createWebServer({ port: 11368, dev: false });
-    }
+    expect((await write(app)).status).toBe(403);
+    const dev = createWebServer({ port: 11368, dev: true });
+    expect((await write(dev)).status).toBe(404);
+    // Creating the dev server must not loosen the checks of the one created before it.
+    expect((await write(app)).status).toBe(403);
+  });
+
+  it("keeps each server's own port when another server is created", async () => {
+    const other = createWebServer({ port: 11400, dev: false });
+    expect((await webRequest(other, "/api/workspaces", {}, 11400)).status).toBe(200);
+    expect((await webRequest(other, "/api/workspaces")).status).toBe(403);
+    expect((await webRequest(app, "/api/workspaces")).status).toBe(200);
+    expect((await webRequest(app, "/api/workspaces", {}, 11400)).status).toBe(403);
   });
 
   it("answers CORS preflights only for the dashboard's own origin", async () => {
