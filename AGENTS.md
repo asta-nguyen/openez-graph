@@ -231,7 +231,7 @@ git tag vX.Y.Z origin/main
 git push origin vX.Y.Z
 ```
 
-The tag runs `.github/workflows/release.yml`: it checks that the tag matches `apps/cli/package.json`, builds the five standalone executables, creates the GitHub release with checksums and the Scoop manifest, and publishes the npm packages (`@openez-graph/cli` and the platform packages) using the `NPM_TOKEN` secret. To republish npm for an existing tag, run the workflow by hand with that tag.
+The tag runs `.github/workflows/release.yml`: it checks that the tag matches `apps/cli/package.json`, builds the five standalone executables, attests the build provenance of the release archives, creates the GitHub release with checksums and the Scoop manifest, and publishes the npm packages (`@openez-graph/cli` and the platform packages) with npm provenance using the `NPM_TOKEN` secret. To republish npm for an existing tag, run the workflow by hand with that tag.
 
 ### 6. Check the release and sync `beta`
 

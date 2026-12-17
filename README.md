@@ -28,7 +28,21 @@ openez setup codex .
 
 The script downloads one self-contained executable for your platform from the latest
 [GitHub release](https://github.com/asta-nguyen/openez-graph/releases), checks its SHA-256 and puts
-it in `~/.local/bin` (`%LOCALAPPDATA%\openez\bin` on Windows). It needs neither Bun nor Node.
+it in `~/.local/bin` (`%LOCALAPPDATA%\openez\bin` on Windows). It needs neither Bun nor Node. When
+the [GitHub CLI](https://cli.github.com) is installed and signed in, it also checks the archive's
+build provenance with `gh attestation verify` and stops on a mismatch (releases up to v1.8.0 have no
+attestation and are checked by SHA-256 only).
+
+The script does not configure any agent by itself: run `openez setup <agent>` as shown, or name the
+agent when you install to have the script run setup for it:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/asta-nguyen/openez-graph/main/install.sh | sh -s -- codex
+```
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/asta-nguyen/openez-graph/main/install.ps1))) codex
+```
 
 Replace `codex` with your agent: see [Agent setup](#agent-setup) for every supported agent, what setup changes and how to check it. Restart the agent after setup.
 
