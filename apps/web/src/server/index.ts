@@ -1,6 +1,7 @@
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, promises as fs, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 
@@ -59,23 +60,90 @@ import { ensureGraphReady, indexWorkspaceWithGraph } from "@openez-graph/indexer
 
 const app = new Hono();
 
-// The server binds to loopback, but any page in the user's browser can still reach it. Reject
-// requests addressed to a non-loopback host name (DNS rebinding: evil.example resolving to
-// 127.0.0.1) and writes sent from a non-loopback page (CSRF: a text/plain POST skips the CORS
-// preflight). Clients without an Origin header (curl, the CLI) are not browsers and pass.
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
-const isLoopbackUrl = (url: string) => {
+// The server binds to loopback, but any page in the user's browser can still reach it, so every
+// request has to prove it comes from the dashboard page this process served:
+// - Host must be a loopback name with this server's port. A DNS-rebinding page (evil.example
+//   resolving to 127.0.0.1) sends its own host name, and another local port is another site.
+// - State-changing requests must carry an Origin (or Referer) that is this server's own page.
+//   The Vite dev server's origin is accepted only in dev mode.
+// - Every /api request must send the per-process token that is injected into index.html. A
+//   cross-site page cannot read that page, and a form POST cannot set custom headers.
+const DEFAULT_PORT = 11368;
+const VITE_DEV_PORT = 5173;
+const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+export const WEB_TOKEN_HEADER = "X-Openez-Token";
+const WEB_TOKEN = randomBytes(32).toString("hex");
+const WEB_TOKEN_BYTES = Buffer.from(WEB_TOKEN);
+
+let serverPort = Number(process.env.API_PORT ?? DEFAULT_PORT);
+let devMode = process.env.OPENEZ_WEB_DEV === "1";
+
+/** The token this process expects in the X-Openez-Token header of every /api request. */
+export function getWebToken(): string {
+  return WEB_TOKEN;
+}
+
+/** Host header values (`host[:port]`) that address one of the loopback names on `port`. */
+function loopbackAuthorities(port: number): string[] {
+  return LOOPBACK_HOSTS.flatMap((host) =>
+    port === 80 ? [host, `${host}:80`] : [`${host}:${port}`],
+  );
+}
+
+function allowedOrigins(): Set<string> {
+  const ports = devMode ? [serverPort, VITE_DEV_PORT] : [serverPort];
+  return new Set(
+    ports.flatMap((port) =>
+      loopbackAuthorities(port)
+        .filter((authority) => !authority.endsWith(":80"))
+        .map((authority) => `http://${authority}`),
+    ),
+  );
+}
+
+function requestAuthority(c: Context): string {
+  const host = c.req.header("host");
+  if (host !== undefined) return host.trim().toLowerCase();
   try {
-    return LOOPBACK_HOSTS.has(new URL(url).hostname);
+    return new URL(c.req.url).host.toLowerCase();
   } catch {
-    return false;
+    return "";
   }
-};
-app.use("/api/*", async (c, next) => {
+}
+
+function requestPageOrigin(c: Context): string | null {
   const origin = c.req.header("origin");
-  const writes = !["GET", "HEAD", "OPTIONS"].includes(c.req.method);
-  if (!isLoopbackUrl(c.req.url) || (writes && origin && !isLoopbackUrl(origin))) {
-    return c.json({ error: "Forbidden: request did not come from the local OpenEZ UI" }, 403);
+  if (origin !== undefined) return origin.trim().toLowerCase();
+  const referer = c.req.header("referer");
+  if (referer === undefined) return null;
+  try {
+    return new URL(referer).origin;
+  } catch {
+    return null;
+  }
+}
+
+function hasValidToken(c: Context): boolean {
+  const sent = Buffer.from(c.req.header(WEB_TOKEN_HEADER) ?? "");
+  return sent.length === WEB_TOKEN_BYTES.length && timingSafeEqual(sent, WEB_TOKEN_BYTES);
+}
+
+const forbidden = (c: Context, reason: string) =>
+  c.json(
+    { error: `Forbidden: ${reason}. Open the dashboard from its own address and reload.` },
+    403,
+  );
+
+app.use("*", async (c, next) => {
+  if (!loopbackAuthorities(serverPort).includes(requestAuthority(c))) {
+    return forbidden(c, "request was not addressed to the local OpenEZ server");
+  }
+  if (!SAFE_METHODS.has(c.req.method)) {
+    const origin = requestPageOrigin(c);
+    if (!origin || !allowedOrigins().has(origin)) {
+      return forbidden(c, "request did not come from the local OpenEZ UI");
+    }
   }
   await next();
 });
@@ -83,15 +151,17 @@ app.use("/api/*", async (c, next) => {
 app.use(
   "/*",
   cors({
-    origin: [
-      "http://localhost:5173",
-      "http://127.0.0.1:5173",
-      "http://localhost:11368",
-      "http://127.0.0.1:11368",
-    ],
-    credentials: true,
+    origin: (origin) => (allowedOrigins().has(origin.toLowerCase()) ? origin : null),
+    allowHeaders: ["Content-Type", WEB_TOKEN_HEADER],
   }),
 );
+
+app.use("/api/*", async (c, next) => {
+  if (c.req.method !== "OPTIONS" && !hasValidToken(c)) {
+    return forbidden(c, "missing or invalid dashboard token");
+  }
+  await next();
+});
 
 const DEFAULT_INCLUDE_GLOBS = [
   "src/**/*.{ts,tsx,js,jsx}",
@@ -871,34 +941,65 @@ function embeddedWebFiles(): Map<string, string> | null {
   return web.has("/index.html") ? web : null;
 }
 
-export function createWebServer() {
+/** Adds the per-process API token to the dashboard page so its fetches can send it back. */
+export function injectWebToken(html: string): string {
+  const meta = `<meta name="openez-token" content="${WEB_TOKEN}" />`;
+  return /<\/head>/i.test(html) ? html.replace(/<\/head>/i, `${meta}</head>`) : meta + html;
+}
+
+/** index.html carries the token, so it must never be cached across server restarts. */
+const serveIndexHtml = (c: Context, html: string) =>
+  c.body(injectWebToken(html), 200, {
+    "Content-Type": CONTENT_TYPES[".html"]!,
+    "Cache-Control": "no-store",
+  });
+
+export interface WebServerOptions {
+  /** Port the server listens on; the Host header must name it. Defaults to API_PORT or 11368. */
+  port?: number;
+  /** Also accept requests from the Vite dev server on port 5173. Defaults to OPENEZ_WEB_DEV=1. */
+  dev?: boolean;
+}
+
+export function createWebServer(options: WebServerOptions = {}) {
+  serverPort = options.port ?? Number(process.env.API_PORT ?? DEFAULT_PORT);
+  devMode = options.dev ?? process.env.OPENEZ_WEB_DEV === "1";
+
+  // A fresh app per call: Hono cannot add routes once it has served a request, and the static
+  // routes below depend on how this process was started.
+  const server = new Hono();
+  server.route("/", app);
+
   const embedded = embeddedWebFiles();
   if (embedded) {
-    app.get("*", (c) => {
+    server.get("*", (c) => {
       const requestPath = c.req.path;
       if (requestPath.startsWith("/api/")) return c.notFound();
       // Unknown paths are client-side routes: answer with index.html.
-      const file = embedded.get(requestPath) ?? embedded.get("/index.html")!;
+      const indexFile = embedded.get("/index.html")!;
+      const file = embedded.get(requestPath) ?? indexFile;
+      if (file === indexFile) return serveIndexHtml(c, readFileSync(file, "utf-8"));
       const type =
         CONTENT_TYPES[path.extname(file).toLowerCase()] ??
         CONTENT_TYPES[path.extname(requestPath).toLowerCase()] ??
         "application/octet-stream";
       return c.body(readFileSync(file), 200, { "Content-Type": type });
     });
-    return app;
+    return server;
   }
 
   const webDist = resolveWebDist();
 
   if (webDist) {
-    app.use("/*", serveStatic({ root: webDist, rewriteRequestPath: (p) => p }));
+    const indexPath = path.join(webDist, "index.html");
+    const index = (c: Context) => serveIndexHtml(c, readFileSync(indexPath, "utf-8"));
+    // serveStatic would answer "/" and "/index.html" with the file as-is, without the token.
+    server.get("/", index);
+    server.get("/index.html", index);
+    server.use("/*", serveStatic({ root: webDist, rewriteRequestPath: (p) => p }));
     // SPA fallback — serve index.html for non-API routes
-    app.get("*", (c) => {
-      const indexPath = path.join(webDist, "index.html");
-      const index = readFileSync(indexPath, "utf-8");
-      return c.html(index);
-    });
+    server.get("*", (c) => (c.req.path.startsWith("/api/") ? c.notFound() : index(c)));
   }
 
-  return app;
+  return server;
 }

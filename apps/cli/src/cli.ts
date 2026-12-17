@@ -337,7 +337,7 @@ program
       process.env.API_PORT = String(port);
       const { serve } = await import("@hono/node-server");
       const { createWebServer } = await import("./web-server");
-      const app = createWebServer();
+      const app = createWebServer({ port });
       serve({ fetch: app.fetch, hostname: "127.0.0.1", port }, (info) => {
         console.log(`OpenEZ Graph web dashboard:`);
         console.log(`  http://${info.address}:${info.port}`);

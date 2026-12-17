@@ -16,6 +16,7 @@ import {
 } from "../packages/db/src/sqlite/index";
 import { getRegistryNativeDb } from "../packages/db/src/sqlite/registry-db";
 import { indexWorkspace } from "../packages/indexer/src";
+import { webRequest } from "./helpers/web-request";
 
 // Issue #43: a workspace whose rootPath is the filesystem root ("/") must never be registered,
 // and a legacy "/" row must not be picked as the active workspace.
@@ -91,7 +92,7 @@ describe("MCP autoIndexAndSync", () => {
 describe("web server", () => {
   it("rejects a filesystem root in validate-path and workspace creation", async () => {
     const post = (url: string) =>
-      app.request(url, {
+      webRequest(app, url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ rootPath: "/" }),
@@ -106,17 +107,17 @@ describe("web server", () => {
     await createIndexedRealWorkspace();
     insertLegacyRootRow();
 
-    const created = await app.request("/api/memories", {
+    const created = await webRequest(app, "/api/memories", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ title: "t", content: "c" }),
     });
     expect((await created.json()).ok).toBe(true);
 
-    const memories = await (await app.request("/api/memories")).json();
+    const memories = await (await webRequest(app, "/api/memories")).json();
     expect(memories.totalCount).toBe(1);
 
-    const documents = await (await app.request("/api/documents")).json();
+    const documents = await (await webRequest(app, "/api/documents")).json();
     expect(documents.totalCount).toBeGreaterThan(0);
   });
 });

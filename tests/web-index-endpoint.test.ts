@@ -10,6 +10,7 @@ import {
   closeRegistryDb,
   createRegistryRepository,
 } from "../packages/db/src/sqlite";
+import { webRequest } from "./helpers/web-request";
 
 let registryRoot: string;
 let workspaceRoot: string;
@@ -40,7 +41,7 @@ describe("POST /api/workspaces/:id/index", () => {
   const app = createWebServer();
 
   it("rejects an invalid mode", async () => {
-    const response = await app.request(`/api/workspaces/${workspaceId}/index`, {
+    const response = await webRequest(app, `/api/workspaces/${workspaceId}/index`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ mode: "invalid" }),
@@ -51,7 +52,7 @@ describe("POST /api/workspaces/:id/index", () => {
   });
 
   it("waits for indexing and returns its summary", async () => {
-    const response = await app.request(`/api/workspaces/${workspaceId}/index`, {
+    const response = await webRequest(app, `/api/workspaces/${workspaceId}/index`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ mode: "incremental" }),
@@ -74,7 +75,7 @@ describe("POST /api/workspaces/:id/index", () => {
   });
 
   it("supports the full reindex mode used by the workspace control", async () => {
-    const response = await app.request(`/api/workspaces/${workspaceId}/index`, {
+    const response = await webRequest(app, `/api/workspaces/${workspaceId}/index`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ mode: "full" }),
@@ -94,7 +95,7 @@ describe("POST /api/workspaces/:id/index", () => {
       ),
     ).toBe(true);
 
-    const response = await app.request(`/api/workspaces/${workspaceId}/index`, {
+    const response = await webRequest(app, `/api/workspaces/${workspaceId}/index`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ mode: "full" }),
@@ -115,7 +116,7 @@ describe("POST /api/workspaces/:id/index", () => {
       ),
     ).toBe(true);
 
-    const response = await app.request(`/api/workspaces/${workspaceId}/index`, {
+    const response = await webRequest(app, `/api/workspaces/${workspaceId}/index`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ mode: "incremental" }),
@@ -126,7 +127,7 @@ describe("POST /api/workspaces/:id/index", () => {
   });
 
   it("returns 404 for an unknown workspace", async () => {
-    const response = await app.request("/api/workspaces/missing/index", {
+    const response = await webRequest(app, "/api/workspaces/missing/index", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ mode: "incremental" }),
@@ -140,7 +141,7 @@ describe("GET /api/metrics", () => {
   const app = createWebServer();
 
   it("explains how token savings are estimated", async () => {
-    const response = await app.request(`/api/metrics?workspaceId=${workspaceId}`);
+    const response = await webRequest(app, `/api/metrics?workspaceId=${workspaceId}`);
 
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
@@ -153,7 +154,7 @@ describe("PUT /api/settings/embedding", () => {
   const app = createWebServer();
 
   it("rejects local embedding models outside the catalog", async () => {
-    const response = await app.request("/api/settings/embedding", {
+    const response = await webRequest(app, "/api/settings/embedding", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ "embedding.local_model": "toString" }),
@@ -164,14 +165,14 @@ describe("PUT /api/settings/embedding", () => {
   });
 
   it("normalizes whitespace around a catalog model", async () => {
-    const response = await app.request("/api/settings/embedding", {
+    const response = await webRequest(app, "/api/settings/embedding", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ "embedding.local_model": ` ${"jina-code-static-256"} ` }),
     });
 
     expect(response.status).toBe(200);
-    const config = await (await app.request("/api/settings/embedding")).json();
+    const config = await (await webRequest(app, "/api/settings/embedding")).json();
     expect(config.localModel).toBe("jina-code-static-256");
     expect(config.localModels).toEqual(["jina-code-static-256"]);
   });
