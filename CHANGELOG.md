@@ -24,7 +24,7 @@ Several defaults change for security: the MCP server only works on projects you 
 - The web dashboard accepts requests only from its own page: the Host must be loopback with the server's port, writes need the server's own Origin or Referer, and every `/api` request needs the per-run `X-Openez-Token` from the page. Scripts calling the dashboard API need that header. The Vite dev port 5173 is accepted only in dev mode, and the Vite dev server injects the token only when it listens on loopback (not with `vite --host`).
 - `memory_recall` returns each note inside `untrustedNote` with a notice, so agents treat notes from earlier sessions as information, not instructions. `memory_write` limits a note to a 200-character title, 4000 characters of content and 20 tags of 50 characters.
 - Updated hono, @hono/node-server, the MCP SDK, zod (now 4.x), seroval and Next.js; `pnpm audit --prod` reports no known vulnerabilities. Removed the unused toml and js-yaml dependencies.
-- `install.sh` and `install.ps1` no longer set up every agent they find on the machine. Name the agent to set it up (`curl -fsSL … | sh -s -- claude`, a PowerShell argument, or `OPENEZ_AGENT`); otherwise they print the next step.
+- `install.sh` and `install.ps1` no longer set up every agent they find on the machine. Name the agent to set it up (`curl -fsSL … | sh -s -- claude`, or in PowerShell an argument or `OPENEZ_AGENT`); otherwise they print the next step.
 - Release archives carry GitHub build provenance attestations and the npm packages are published with npm provenance. When the GitHub CLI is installed and signed in, the install scripts check the attestation with `gh attestation verify` and refuse a version after 1.8.0 that fails it; without `gh`, or for 1.8.0 and older, they say so and install after the SHA-256 check only.
 - The release workflow gives each job only the permissions it needs, passes the npm token only to the publish steps, and pins every GitHub Action to a commit SHA, kept current by Dependabot.
 
@@ -32,6 +32,7 @@ Several defaults change for security: the MCP server only works on projects you 
 
 - `openez memory list` and `openez memory rm <id>` to review and delete saved notes.
 - `openez config` keys `mcp.cross_workspace`, `index.max_file_bytes` and `index.max_code_file_bytes`.
+- `SECURITY.md`: how to report a vulnerability and what OpenEZ protects against.
 
 ### Changed
 

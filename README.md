@@ -258,7 +258,16 @@ OpenEZ uses four local artifacts:
 <project>/.openez/workspace.json workspace resolution hint
 ```
 
-The project-local `.openez` directory is generated state and should not be committed.
+The project-local `.openez` directory is generated state and should not be committed. `openez init`
+adds it to `.git/info/exclude`, which keeps it out of commits without changing the tracked
+`.gitignore`.
+
+`workspace.json` is only a hint for finding the project. OpenEZ uses it only when `.openez` is a
+real directory (not a symlink), its `rootPath` is that same directory, and the registered workspace
+with that ID has the same root. A cloned repository that ships its own `.openez/workspace.json`
+therefore cannot point the agent at another project. A symlinked `.openez` directory, `index.sqlite`
+(with its `-wal`, `-shm` and `-journal` files) or `workspace.json` is refused instead of written
+through.
 
 ## Supported content
 
@@ -387,9 +396,28 @@ The web UI provides workspace status, query telemetry, document and memory inspe
 
 The UI server only accepts requests from its own page: it listens on 127.0.0.1, checks the Host and Origin headers, and requires a per-process token embedded in the page, so other websites cannot read or change your workspaces.
 
+In detail: the Host header must be a loopback name with the server's own port, writes need the server's own `Origin` (or `Referer`), and every `/api` request needs the `X-Openez-Token` header with the token the page receives. The token changes each time the server starts. A script that calls the dashboard API has to read the token from the page first; requests without it get `403`.
+
 ```bash
 openez serve --web
 ```
+
+## Security
+
+OpenEZ runs on your machine and reads the code of the projects you register. Its defaults keep an
+agent, a cloned repository or a website from reaching further than that:
+
+- the MCP server works only on projects registered with `openez init` or `openez setup <agent>`,
+  and its tools reach only the current project unless `mcp.cross_workspace` is on
+- common secret files, source code files over 2 MB and other files over 4 MB are not indexed (see
+  [Ignoring files](#ignoring-files))
+- `memory_recall` marks saved notes as untrusted data, so an agent does not follow them as
+  instructions
+- the web dashboard answers only its own page (see [Management UI](#management-ui))
+- the install scripts check the SHA-256 and, with a signed-in GitHub CLI, the build provenance of
+  the download, and configure no agent unless you name one
+
+See [SECURITY.md](SECURITY.md) for the full list and how to report a vulnerability.
 
 ## Development
 
