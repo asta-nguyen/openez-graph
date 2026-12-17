@@ -44,11 +44,11 @@ export function parseIgnoreLines(
     if (!line) continue;
 
     const glob = anchored ? line : `**/${line}`;
-    const isMatch = picomatch(glob, { dot: true, nocase: options.nocase ?? false });
+    // nonegate: a leading `!` left after `\!` is a literal character, not picomatch negation.
+    const globOptions = { dot: true, nocase: options.nocase ?? false, nonegate: true };
+    const isMatch = picomatch(glob, globOptions);
     // `dir/**` matches what is inside dir, not dir itself, so `!dir/keep.ts` can re-include.
-    const isSelf = glob.endsWith("/**")
-      ? picomatch(glob.slice(0, -3), { dot: true, nocase: options.nocase ?? false })
-      : null;
+    const isSelf = glob.endsWith("/**") ? picomatch(glob.slice(0, -3), globOptions) : null;
     rules.push({
       negate,
       dirOnly,
@@ -163,6 +163,8 @@ export function pruneGlobsFromIgnoreFile(filePath: string): string[] {
     .filter((line) => line && !line.startsWith("#"));
   if (lines.some((line) => line.startsWith("!"))) return [];
   return lines.flatMap((pattern) => {
+    // A literal leading `!` would read as a negated glob to fast-glob; leave it to the matcher.
+    if (pattern.startsWith("\\!")) return [];
     const body = pattern.replace(/^\\/, "").replace(/\/+$/, "");
     const anchored = body.includes("/");
     const clean = body.replace(/^\/+/, "");
