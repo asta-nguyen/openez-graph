@@ -56,6 +56,18 @@ function headerKeys(line: string): string[] | undefined {
   return keys;
 }
 
+/**
+ * Copies parsed TOML into null-prototype objects so two configs compare by content alone.
+ * smol-toml returns null-prototype tables, while the entry we add is an ordinary object.
+ */
+function toComparable(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(toComparable);
+  if (value === null || typeof value !== "object" || value instanceof Date) return value;
+  const copy: Record<string, unknown> = Object.create(null);
+  for (const [key, child] of Object.entries(value)) copy[key] = toComparable(child);
+  return copy;
+}
+
 function isCommentOrBlank(line: string): boolean {
   const trimmed = line.trim();
   return trimmed === "" || trimmed.startsWith("#");
@@ -120,7 +132,7 @@ export function upsertCodexMcpServerText(
   } catch {
     return undefined;
   }
-  return isDeepStrictEqual(actual, expected) ? result : undefined;
+  return isDeepStrictEqual(toComparable(actual), toComparable(expected)) ? result : undefined;
 }
 
 export async function setupCodex(rootPath: string): Promise<void> {
