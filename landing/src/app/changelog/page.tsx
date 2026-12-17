@@ -190,7 +190,12 @@ export default function ChangelogPage() {
                         target="_blank"
                         rel="noopener noreferrer"
                       >
-                        Compare ↗
+                        Compare
+                        <span className="sr-only">
+                          {" "}
+                          {release.version} with the previous release
+                        </span>{" "}
+                        ↗
                       </a>
                     )}
                   </div>

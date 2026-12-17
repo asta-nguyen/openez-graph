@@ -39,7 +39,11 @@ export function readReleases(path = CHANGELOG_PATH): Release[] {
   // /changelog is prerendered, so the file is read during the build only; the ignore comments
   // stop the bundler from copying the whole project into the server output to serve this read.
   if (!existsSync(/*turbopackIgnore: true*/ path)) return [];
-  return parseChangelog(readFileSync(/*turbopackIgnore: true*/ path, "utf8"));
+  const releases = parseChangelog(readFileSync(/*turbopackIgnore: true*/ path, "utf8"));
+  // A changelog that is there but yields nothing means the format changed; fail the build rather
+  // than deploy a page that says the changelog is unavailable.
+  if (releases.length === 0) throw new Error(`${path}: no releases found`);
+  return releases;
 }
 
 export function parseChangelog(markdown: string): Release[] {
@@ -58,6 +62,12 @@ export function parseChangelog(markdown: string): Release[] {
 
   for (const line of lines) {
     const heading = RELEASE_HEADING.exec(line);
+    // Any other `## ` line would silently merge one release into the one above it.
+    if (!heading && line.startsWith("## ")) {
+      throw new Error(
+        `CHANGELOG.md: release heading not in "## [x.y.z] - YYYY-MM-DD" form: ${line}`,
+      );
+    }
     if (heading) {
       finish();
       const version = heading[1]!;
@@ -78,9 +88,11 @@ export function parseChangelog(markdown: string): Release[] {
   return releases;
 }
 
-// Links that end in `...HEAD` were written before the version was tagged and point at moving code.
+// Only compare links between two fixed points are shown: links that end in `...HEAD` were written
+// before the version was tagged and point at moving code, and some old versions link to a tag page.
 function compareUrl(url: string | undefined): string | null {
-  if (!url || !url.startsWith("https://github.com/") || url.endsWith("...HEAD")) return null;
+  if (!url || !/^https:\/\/github\.com\/[^/]+\/[^/]+\/compare\//.test(url)) return null;
+  if (url.endsWith("...HEAD")) return null;
   return url;
 }
 
@@ -89,7 +101,10 @@ function parseBlocks(lines: string[]): Block[] {
   let paragraph: string[] = [];
   // Each entry is a list item and the indent of its dash; nested items attach to the last one
   // with a smaller indent.
+  // An item's text is kept raw until the list ends, so markup that wraps onto an indented
+  // continuation line is parsed as one piece.
   let list: { items: ListItem[]; stack: { indent: number; item: ListItem }[] } | null = null;
+  const rawText = new Map<ListItem, string>();
 
   const flushParagraph = () => {
     if (paragraph.length > 0) {
@@ -99,6 +114,8 @@ function parseBlocks(lines: string[]): Block[] {
   };
   const flushList = () => {
     if (list) {
+      for (const [item, text] of rawText) item.content = parseInline(text);
+      rawText.clear();
       blocks.push({ kind: "list", items: list.items });
       list = null;
     }
@@ -120,7 +137,8 @@ function parseBlocks(lines: string[]): Block[] {
     if (item) {
       flushParagraph();
       const indent = item[1]!.length;
-      const entry: ListItem = { content: parseInline(item[2]!), children: [] };
+      const entry: ListItem = { content: [], children: [] };
+      rawText.set(entry, item[2]!);
       list ??= { items: [], stack: [] };
       while (list.stack.length > 0 && list.stack[list.stack.length - 1]!.indent >= indent) {
         list.stack.pop();
@@ -133,7 +151,7 @@ function parseBlocks(lines: string[]): Block[] {
     // An indented line under a list item continues that item's text.
     if (list && /^\s/.test(line) && list.stack.length > 0) {
       const last = list.stack[list.stack.length - 1]!.item;
-      last.content.push({ kind: "text", text: " " }, ...parseInline(line.trim()));
+      rawText.set(last, `${rawText.get(last)} ${line.trim()}`);
       continue;
     }
     flushList();
