@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
-- Commands that check the project for changes (queries, `openez index`, the watcher) scan faster: each ignore pattern is tried only when the path ends with the pattern's literal text, such as `.pem` or `.env`. The 1.9.0 secret-file and nested `.gitignore` rules had made each scan up to 80 ms slower on mid-sized repositories; a scan is now faster than in 1.8.0. Which files are indexed does not change.
+- Commands that check the project for changes (queries, `openez index`, the watcher) scan faster: an ignore pattern that ends in fixed text, such as `*.pem` or `.env`, is tried only on paths that end with that text. The 1.9.0 secret-file and nested `.gitignore` rules had made each scan up to 80 ms slower on mid-sized repositories; a scan is now faster than in 1.8.0. Which files are indexed does not change.
 
 ## [1.9.0] - 2026-12-17
 

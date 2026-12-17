@@ -52,7 +52,10 @@ export function parseIgnoreLines(
     const matches: (p: string) => boolean = isSelf ? (p) => isMatch(p) && !isSelf(p) : isMatch;
     // Most patterns end in literal text (`.pem`, `.env`, `id_rsa`), so a path that does not end
     // with it cannot match: an end-of-string check skips the glob for nearly every path.
-    const tail = literalTail(glob);
+    const literal = literalTail(glob);
+    // picomatch's `nocase` also folds letters outside ASCII (é and É), which the check below
+    // does not, so such a tail goes straight to the glob.
+    const tail = globOptions.nocase && /[^\x00-\x7f]/.test(literal) ? "" : literal;
     rules.push({
       negate,
       dirOnly,
@@ -80,7 +83,7 @@ export function literalTail(glob: string): string {
   return glob.slice(start);
 }
 
-/** `path` ends with `tail`, or with `tail` and "/"; with `nocase`, A-Z and a-z compare equal, as in a /i expression. */
+/** `path` ends with `tail`, or with `tail` and "/"; with `nocase`, A-Z and a-z compare equal (callers pass only ASCII tails then). */
 function endsWithTail(path: string, tail: string, nocase: boolean): boolean {
   const end = path.endsWith("/") ? path.length - 1 : path.length;
   const start = end - tail.length;

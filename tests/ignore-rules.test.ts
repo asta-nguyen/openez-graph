@@ -46,6 +46,7 @@ const GLOBS = [
   "docs/**",
   "**/*~",
   "**/build",
+  "**/*.\u00e9",
 ];
 
 const PATHS = [
@@ -76,6 +77,8 @@ const PATHS = [
   "src/build",
   "src/index.ts",
   "\u0130.ENV",
+  "notes/foo.\u00e9",
+  "notes/foo.\u00c9",
 ];
 
 const RULES = `
