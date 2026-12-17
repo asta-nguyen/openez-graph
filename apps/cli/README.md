@@ -185,7 +185,7 @@ is loaded with `git show <rev>:<path>` and parsed in memory — historical blobs
 are never written to the workspace DB. Caller/callee edges for historical
 symbols use the current graph only (a historical graph is not reconstructed).
 
-Valid config keys: `embedding.provider`, `embedding.openai_api_key`, `embedding.openai_base_url`, `embedding.openai_model`, `embedding.ollama_base_url`, `embedding.ollama_model`, `embedding.local_model`. API keys are encrypted at rest with AES-256-GCM.
+Valid config keys: `embedding.provider`, `embedding.openai_api_key`, `embedding.openai_base_url`, `embedding.openai_model`, `embedding.ollama_base_url`, `embedding.ollama_model`, `embedding.local_model`, `mcp.cross_workspace`, `index.max_file_bytes`, `index.max_code_file_bytes`, `index.serial_parse_bytes`. API keys are encrypted at rest with AES-256-GCM.
 
 ## MCP Tools
 
