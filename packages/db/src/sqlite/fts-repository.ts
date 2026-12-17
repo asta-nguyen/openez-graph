@@ -341,42 +341,57 @@ export function createFtsOps(native: NativeDatabase, stmts: FtsStmts, deps: FtsO
   };
 }
 
+/** The three triggers that keep chunks_fts in step with chunks, as SQLite stores them. */
+function ftsTriggerDefinitions(): Record<string, string> {
+  const insertRow = `INSERT INTO chunks_fts (chunk_id, path, heading, language, search_text)
+        SELECT new.id, documents.path, coalesce(new.heading, ''),
+          coalesce(documents.language, ''),
+          ${composeFtsSearchTextSql("new.metadata", "new.content")}
+        FROM documents WHERE documents.id = new.document_id;`;
+  return {
+    chunks_fts_insert: `CREATE TRIGGER chunks_fts_insert AFTER INSERT ON chunks
+      BEGIN
+        ${insertRow}
+      END`,
+    chunks_fts_delete: `CREATE TRIGGER chunks_fts_delete AFTER DELETE ON chunks
+      BEGIN
+        DELETE FROM chunks_fts WHERE chunk_id = old.id;
+      END`,
+    chunks_fts_update: `CREATE TRIGGER chunks_fts_update AFTER UPDATE ON chunks
+      BEGIN
+        DELETE FROM chunks_fts WHERE chunk_id = old.id;
+        ${insertRow}
+      END`,
+  };
+}
+
+/**
+ * Creates the chunks_fts triggers, replacing any whose definition is out of date. When all three
+ * are already current it writes nothing, so opening an index to read it (`openez memory list`, a
+ * query) leaves the file untouched.
+ */
 export function restoreFtsTriggerDefinitions(
   native: NativeDatabase,
   options: { withinTransaction?: boolean } = {},
 ): void {
+  const definitions = ftsTriggerDefinitions();
+  const stored = new Map(
+    (
+      native
+        .prepare(
+          "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'chunks'",
+        )
+        .all() as Array<{ name: string; sql: string | null }>
+    ).map((row) => [row.name, row.sql]),
+  );
+  if (Object.entries(definitions).every(([name, sql]) => stored.get(name) === sql)) return;
+
   const replaceDefinitions = () => {
     // Recreate rather than IF NOT EXISTS so stale trigger definitions are upgraded.
-    native.exec("DROP TRIGGER IF EXISTS chunks_fts_insert");
-    native.exec("DROP TRIGGER IF EXISTS chunks_fts_delete");
-    native.exec("DROP TRIGGER IF EXISTS chunks_fts_update");
-    native.exec(`
-      CREATE TRIGGER chunks_fts_insert AFTER INSERT ON chunks
-      BEGIN
-        INSERT INTO chunks_fts (chunk_id, path, heading, language, search_text)
-        SELECT new.id, documents.path, coalesce(new.heading, ''),
-          coalesce(documents.language, ''),
-          ${composeFtsSearchTextSql("new.metadata", "new.content")}
-        FROM documents WHERE documents.id = new.document_id;
-      END;
-    `);
-    native.exec(`
-      CREATE TRIGGER chunks_fts_delete AFTER DELETE ON chunks
-      BEGIN
-        DELETE FROM chunks_fts WHERE chunk_id = old.id;
-      END;
-    `);
-    native.exec(`
-      CREATE TRIGGER chunks_fts_update AFTER UPDATE ON chunks
-      BEGIN
-        DELETE FROM chunks_fts WHERE chunk_id = old.id;
-        INSERT INTO chunks_fts (chunk_id, path, heading, language, search_text)
-        SELECT new.id, documents.path, coalesce(new.heading, ''),
-          coalesce(documents.language, ''),
-          ${composeFtsSearchTextSql("new.metadata", "new.content")}
-        FROM documents WHERE documents.id = new.document_id;
-      END;
-    `);
+    for (const [name, sql] of Object.entries(definitions)) {
+      native.exec(`DROP TRIGGER IF EXISTS ${name}`);
+      native.exec(sql);
+    }
   };
 
   if (options.withinTransaction) {

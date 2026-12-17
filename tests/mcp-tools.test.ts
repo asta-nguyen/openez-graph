@@ -79,6 +79,12 @@ async function startSourceMcp(defaultPath: string) {
   await autoIndexAndSync(defaultPath);
 }
 
+/** The message of a failed tool call, which comes back as a result with `isError` set. */
+function toolError(result: Awaited<ReturnType<Client["callTool"]>>) {
+  expect(result.isError).toBe(true);
+  return textResult(result);
+}
+
 function textResult(result: Awaited<ReturnType<Client["callTool"]>>) {
   const content = result.content as Array<{ type: string; text?: string }>;
   const text = content.find((item) => item.type === "text");
@@ -149,9 +155,9 @@ describe("MCP agent contracts", () => {
         minimum: 32,
         maximum: 100_000,
       });
-      await expect(
-        client.callTool({ name: "diff_context", arguments: { maxTokens: 31 } }),
-      ).rejects.toThrow();
+      expect(
+        toolError(await client.callTool({ name: "diff_context", arguments: { maxTokens: 31 } })),
+      ).toContain("maxTokens");
     } finally {
       await client.close();
       await server.close();
@@ -585,16 +591,16 @@ describe("MCP agent contracts", () => {
           arguments: { title: "ok", content: "ok", ...args },
         });
 
-      await expect(write({ title: "t".repeat(201) })).rejects.toThrow(
+      expect(toolError(await write({ title: "t".repeat(201) }))).toContain(
         "title must be at most 200 characters",
       );
-      await expect(write({ content: "c".repeat(4001) })).rejects.toThrow(
+      expect(toolError(await write({ content: "c".repeat(4001) }))).toContain(
         "content must be at most 4000 characters",
       );
-      await expect(
-        write({ tags: Array.from({ length: 21 }, (_, index) => `tag${index}`) }),
-      ).rejects.toThrow("at most 20 tags");
-      await expect(write({ tags: ["x".repeat(51)] })).rejects.toThrow(
+      expect(
+        toolError(await write({ tags: Array.from({ length: 21 }, (_, index) => `tag${index}`) })),
+      ).toContain("at most 20 tags");
+      expect(toolError(await write({ tags: ["x".repeat(51)] }))).toContain(
         "each tag must be at most 50 characters",
       );
 
@@ -629,12 +635,14 @@ describe("MCP agent contracts", () => {
     await createIndexedWorkspace("minimum-budget", tempRoot);
     const { client, server } = await connectClient(tempRoot);
     try {
-      await expect(
-        client.callTool({
-          name: "code_query",
-          arguments: { query: "target", maxTokens: 1 },
-        }),
-      ).rejects.toThrow();
+      expect(
+        toolError(
+          await client.callTool({
+            name: "code_query",
+            arguments: { query: "target", maxTokens: 1 },
+          }),
+        ),
+      ).toContain("maxTokens");
     } finally {
       await client.close();
       await server.close();
@@ -844,6 +852,7 @@ describe("code_outline", () => {
       });
       const body = toolJson(result) as { error: string; path: string };
 
+      expect(result.isError).toBe(true);
       expect(body.error).toBeTruthy();
       expect(body.error).toContain("src/does-not-exist.ts");
       expect(body.path).toBe("src/does-not-exist.ts");
@@ -915,6 +924,7 @@ describe("remove_workspace", () => {
       arguments: { confirm: true },
     });
 
+    expect(result.isError).toBe(true);
     expect(toolJson(result).error).toBeTruthy();
   });
 });
@@ -965,6 +975,25 @@ describe("MCP server instructions and tool list", () => {
     }
   });
 
+  it("returns a failed call as an isError result with its hint, and an unknown tool as a protocol error", async () => {
+    const { client, server } = await connectClient(tempRoot);
+    try {
+      const message = toolError(
+        await client.callTool({ name: "code_query", arguments: { query: "target" } }),
+      );
+      expect(message).toContain("openez init");
+      expect(toolError(await client.callTool({ name: "code_query", arguments: {} }))).toMatch(
+        /^Invalid arguments: query: /,
+      );
+      await expect(client.callTool({ name: "no_such_tool", arguments: {} })).rejects.toThrow(
+        /Unknown tool/,
+      );
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("hides admin tools by default and refuses calls to them", async () => {
     const rootPath = path.join(tempRoot, "kept");
     await createIndexedWorkspace("kept", rootPath);
@@ -977,6 +1006,7 @@ describe("MCP server instructions and tool list", () => {
         name: "remove_workspace",
         arguments: { workspaceId: "kept", confirm: true },
       });
+      expect(result.isError).toBe(true);
       expect(String(toolJson(result).error)).toMatch(/disabled/);
       expect(await createRegistryRepository().getWorkspace("kept")).not.toBeNull();
       expect(fs.existsSync(path.join(rootPath, ".openez"))).toBe(true);

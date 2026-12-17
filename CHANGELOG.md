@@ -7,9 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Performance
+## [1.9.1] - 2026-12-17
 
+### Changed
+
+- `openez index` and `openez watch` no longer register the folder they run in. Like `openez reindex`, `openez embed` and the MCP server, they work only on a project registered with `openez init` or `openez setup <agent>`; run from a subdirectory, they use the project around it, and in an unregistered folder they exit with a hint to run `openez init`.
 - Commands that check the project for changes (queries, `openez index`, the watcher) scan faster: an ignore pattern that ends in fixed text, such as `*.pem` or `.env`, is tried only on paths that end with that text. The 1.9.0 secret-file and nested `.gitignore` rules had made each scan up to 80 ms slower on mid-sized repositories; a scan is now faster than in 1.8.0. Which files are indexed does not change.
+
+### Fixed
+
+- An MCP tool call that fails, such as a `path` outside the current project, a project that is not indexed yet or arguments out of range, now comes back as a tool result marked as an error, with the message and its hint, so the agent can read it and change the call. Before, it came back as a protocol error, which an agent may show only as a failed call. Refusals such as a disabled admin tool or a file that is not in the index are marked as errors too. An unknown tool name is still a protocol error.
+- The web dashboard's changelog page is no longer empty in the standalone `openez` binary and the npm package: the binary now carries `CHANGELOG.md`. A source checkout no longer picks up the `CHANGELOG.md` of the folder it runs in.
+- `openez memory list`, `openez status` and other read-only commands no longer write to `.openez/index.sqlite` when the index is already current.
+- Results from JSON config files show their line numbers instead of `?-?`. Files indexed before get them once they change or after `openez reindex <path>`.
 
 ## [1.9.0] - 2026-12-17
 
@@ -550,7 +560,8 @@ Remediation release — index/graph correctness, data protection, and web flow f
 
 [1.5.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.4.0...v1.5.0
 [1.6.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.5.0...v1.6.0
-[Unreleased]: https://github.com/asta-nguyen/openez-graph/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/asta-nguyen/openez-graph/compare/v1.9.1...HEAD
+[1.9.1]: https://github.com/asta-nguyen/openez-graph/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.7.1...v1.8.0
 [1.7.1]: https://github.com/asta-nguyen/openez-graph/compare/v1.7.0...v1.7.1

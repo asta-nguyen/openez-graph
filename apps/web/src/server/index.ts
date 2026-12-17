@@ -5,7 +5,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, promises as fs, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 
-import { getEmbeddedAssets } from "@openez-graph/config";
+import { getEmbeddedAssets, getEmbeddedFile } from "@openez-graph/config";
 
 function getDirname(): string {
   try {
@@ -897,26 +897,21 @@ app.get("/api/metrics", (c) => {
 
 // ── Changelog ──
 
-function findChangelogPath(): string | null {
+/**
+ * The openez CHANGELOG.md: embedded in a standalone executable, next to the bundle in the npm
+ * dist/ folder, or at the repository root when running from source. The current directory is not
+ * searched, since the dashboard would then show the user's own project's changelog.
+ */
+export function findChangelogPath(): string | null {
+  const embedded = getEmbeddedFile("CHANGELOG.md");
+  if (embedded) return embedded;
   const candidates = [
     path.resolve(serverDir, "CHANGELOG.md"),
-    path.resolve(serverDir, "..", "..", "..", "..", "CHANGELOG.md"),
-    path.resolve(serverDir, "..", "..", "..", "CHANGELOG.md"),
     path.resolve(serverDir, "..", "CHANGELOG.md"),
-    path.resolve(process.cwd(), "CHANGELOG.md"),
+    path.resolve(serverDir, "..", "..", "..", "CHANGELOG.md"),
+    path.resolve(serverDir, "..", "..", "..", "..", "CHANGELOG.md"),
   ];
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
-  }
-  let dir = process.cwd();
-  for (let i = 0; i < 6; i++) {
-    const candidate = path.join(dir, "CHANGELOG.md");
-    if (existsSync(candidate)) return candidate;
-    const parent = path.dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  return null;
+  return candidates.find((candidate) => existsSync(candidate)) ?? null;
 }
 
 app.get("/api/changelog", (c) => {
