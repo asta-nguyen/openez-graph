@@ -121,8 +121,8 @@ terraform.rc
 sftp-config.json
 /auth.json
 kubeconfig.{yaml,yml,json}
-kubeconfig[-_.]*.{yaml,yml}
-*[-_.]kubeconfig.{yaml,yml}
+kubeconfig[-_.]*.{yaml,yml,json}
+*[-_.]kubeconfig.{yaml,yml,json}
 
 # App and infrastructure config that often carries passwords
 appsettings*.json
