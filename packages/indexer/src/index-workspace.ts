@@ -44,6 +44,7 @@ import {
   attachPythonBases,
   extractPythonBindings,
   markPythonCallShadowing,
+  preparePythonSource,
   type PythonModuleResolver,
   type PythonResolver,
 } from "./python-resolver";
@@ -838,9 +839,10 @@ export async function parseTaskBatch(
           lang === "go" || isPython || isRuby || isRust || lang === "csharp" || isCpp || isJava
             ? nr.callExpressions
             : nr.callExpressions.slice(0, 20);
-        if (isPython) {
-          markPythonCallShadowing(task.content, symbols, callExpressions);
-          attachPythonBases(task.content, symbols);
+        const pythonSource = isPython ? preparePythonSource(task.content) : undefined;
+        if (pythonSource) {
+          markPythonCallShadowing(task.content, symbols, callExpressions, pythonSource);
+          attachPythonBases(task.content, symbols, pythonSource);
         }
         if (isRust) {
           addRustMacroCalls(task.content, symbols, callExpressions);
@@ -856,7 +858,9 @@ export async function parseTaskBatch(
           definedSymbols: symbols,
           calledIdentifiers: nr.calledIdentifiers,
           callExpressions,
-          importBindings: isPython ? extractPythonBindings(task.content, symbols) : undefined,
+          importBindings: pythonSource
+            ? extractPythonBindings(task.content, symbols, pythonSource)
+            : undefined,
           exportBindings: undefined,
         });
       } else {
@@ -1876,16 +1880,22 @@ export async function buildGraphGeneration(
             lang === "go" || isPython || isRuby || isRust || lang === "csharp" || isCpp || isJava
               ? nr.callExpressions
               : nr.callExpressions.slice(0, 20);
-          if (isPython) {
-            markPythonCallShadowing(batchItems[i].content, definedSymbols, callExpressions);
-            attachPythonBases(batchItems[i].content, definedSymbols);
+          const pythonSource = isPython ? preparePythonSource(batchItems[i].content) : undefined;
+          if (pythonSource) {
+            markPythonCallShadowing(
+              batchItems[i].content,
+              definedSymbols,
+              callExpressions,
+              pythonSource,
+            );
+            attachPythonBases(batchItems[i].content, definedSymbols, pythonSource);
           }
           if (isRust) {
             addRustMacroCalls(batchItems[i].content, definedSymbols, callExpressions);
             markRustCallShadowing(batchItems[i].content, definedSymbols, callExpressions);
           }
-          const importBindings = isPython
-            ? extractPythonBindings(batchItems[i].content, definedSymbols)
+          const importBindings = pythonSource
+            ? extractPythonBindings(batchItems[i].content, definedSymbols, pythonSource)
             : undefined;
           parsedFiles.set(filePath, {
             filePath,

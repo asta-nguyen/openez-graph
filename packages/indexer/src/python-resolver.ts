@@ -35,59 +35,126 @@ import type { ImportBinding } from "./parsers/types";
 
 // ── Source blanking ──
 
+// Character-code tests: this scan runs over every Python file, so a regex
+// per character is far too slow.
+const isWordCode = (c: number): boolean =>
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || c === 95 || (c >= 97 && c <= 122);
+const isStringPrefixCode = (c: number): boolean =>
+  c === 114 || c === 82 || c === 98 || c === 66 || c === 117 || c === 85 || c === 102 || c === 70;
+
 /** Blank comments and string literal contents, preserving byte offsets and
  *  newlines so positions stay meaningful. Handles `'`/`"`/`'''`/`"""`
  *  literals with r/b/f/u prefixes and escapes in non-raw strings. */
 export function blankPythonTrivia(source: string): string {
-  const out = source.split("");
+  const n = source.length;
+  const parts: string[] = [];
+  let anchor = 0;
+
+  /** Replace `[from, to)` with spaces. `keepNewlines` is false only for an
+   *  escaped newline in a non-raw string, which the per-character version
+   *  blanked too. */
+  const blank = (from: number, to: number, keepNewlines: boolean): void => {
+    if (to <= from) return;
+    if (from > anchor) parts.push(source.slice(anchor, from));
+    if (!keepNewlines) {
+      parts.push(" ".repeat(to - from));
+    } else {
+      let run = from;
+      for (let k = from; k < to; k++) {
+        if (source.charCodeAt(k) === 10) {
+          if (k > run) parts.push(" ".repeat(k - run));
+          parts.push("\n");
+          run = k + 1;
+        }
+      }
+      if (to > run) parts.push(" ".repeat(to - run));
+    }
+    anchor = to;
+  };
+
   let i = 0;
-  while (i < out.length) {
-    const ch = out[i];
-    if (ch === "#") {
-      while (i < out.length && out[i] !== "\n") out[i++] = " ";
+  while (i < n) {
+    const c = source.charCodeAt(i);
+    if (c === 35) {
+      // Comment: blank up to, not including, the newline.
+      let end = i + 1;
+      while (end < n && source.charCodeAt(end) !== 10) end++;
+      blank(i, end, true);
+      i = end;
+      continue;
+    }
+    if (c !== 34 && c !== 39 && !isStringPrefixCode(c)) {
+      i++;
       continue;
     }
     // String literal: optional prefix (r/b/f/u combos) then quote. The
     // prefix must not be a tail of an identifier (`for x in range` etc.).
     let j = i;
-    while (j < out.length && /[rRbBuUfF]/.test(out[j])) j++;
-    const prevWord = i > 0 && /\w/.test(out[i - 1]);
-    if (!prevWord && j < out.length && (out[j] === '"' || out[j] === "'")) {
-      const quote = out[j];
-      const prefix = source.slice(i, j);
-      const raw = /[rR]/.test(prefix);
-      const triple = out[j + 1] === quote && out[j + 2] === quote;
-      for (let k = i; k < j + (triple ? 3 : 1); k++) out[k] = " ";
-      i = j + (triple ? 3 : 1);
-      while (i < out.length) {
-        if (!raw && out[i] === "\\") {
-          out[i] = " ";
-          if (i + 1 < out.length) out[i + 1] = " ";
-          i += 2;
-          continue;
-        }
-        if (triple) {
-          if (out[i] === quote && out[i + 1] === quote && out[i + 2] === quote) {
-            out[i] = " ";
-            out[i + 1] = " ";
-            out[i + 2] = " ";
-            i += 3;
-            break;
-          }
-        } else if (out[i] === quote) {
-          out[i++] = " ";
-          break;
-        } else if (out[i] === "\n") {
-          break; // unterminated single-line string
-        }
-        if (out[i] !== "\n") out[i] = " ";
-        i++;
-      }
+    while (j < n && isStringPrefixCode(source.charCodeAt(j))) j++;
+    const prevWord = i > 0 && isWordCode(source.charCodeAt(i - 1));
+    const quote = j < n ? source.charCodeAt(j) : -1;
+    if (prevWord || (quote !== 34 && quote !== 39)) {
+      i++;
       continue;
     }
-    i++;
+    const triple =
+      j + 1 < n &&
+      source.charCodeAt(j + 1) === quote &&
+      j + 2 < n &&
+      source.charCodeAt(j + 2) === quote;
+    let raw = false;
+    for (let k = i; k < j; k++) {
+      const prefix = source.charCodeAt(k);
+      if (prefix === 114 || prefix === 82) {
+        raw = true;
+        break;
+      }
+    }
+    const openEnd = j + (triple ? 3 : 1);
+    blank(i, openEnd, false);
+    i = openEnd;
+    let bodyStart = i;
+    for (;;) {
+      if (i >= n) {
+        blank(bodyStart, n, true);
+        break;
+      }
+      const bc = source.charCodeAt(i);
+      if (!raw && bc === 92) {
+        blank(bodyStart, i, true);
+        const escapeEnd = i + 1 < n ? i + 2 : i + 1;
+        blank(i, escapeEnd, false);
+        i = escapeEnd;
+        bodyStart = i;
+        continue;
+      }
+      if (triple) {
+        if (
+          bc === quote &&
+          i + 1 < n &&
+          source.charCodeAt(i + 1) === quote &&
+          i + 2 < n &&
+          source.charCodeAt(i + 2) === quote
+        ) {
+          blank(bodyStart, i, true);
+          blank(i, i + 3, false);
+          i += 3;
+          break;
+        }
+      } else if (bc === quote) {
+        blank(bodyStart, i, true);
+        blank(i, i + 1, false);
+        i += 1;
+        break;
+      } else if (bc === 10) {
+        blank(bodyStart, i, true);
+        break; // unterminated single-line string
+      }
+      i++;
+    }
   }
-  return out.join("");
+  if (anchor < n) parts.push(source.slice(anchor));
+  return parts.join("");
 }
 
 // ── Logical statements ──
@@ -150,6 +217,19 @@ export function pythonLogicalStatements(blanked: string, firstLine = 1): PythonS
   return statements;
 }
 
+/** A Python file blanked once, with its logical statements, for the shared
+ *  binding, shadow-marking, and base passes. */
+export interface PythonPreparedSource {
+  blanked: string;
+  statements: PythonStatement[];
+}
+
+/** Blank `source` once and split it into logical statements. */
+export function preparePythonSource(source: string): PythonPreparedSource {
+  const blanked = blankPythonTrivia(source);
+  return { blanked, statements: pythonLogicalStatements(blanked) };
+}
+
 // ── Import bindings ──
 
 interface SymbolRange {
@@ -174,8 +254,9 @@ interface SymbolRange {
 export function extractPythonBindings(
   source: string,
   symbols?: Array<SymbolRange>,
+  prepared?: PythonPreparedSource,
 ): ImportBinding[] {
-  const statements = pythonLogicalStatements(blankPythonTrivia(source));
+  const statements = prepared?.statements ?? pythonLogicalStatements(blankPythonTrivia(source));
   const scopeOf = (line: number): { start: number; end: number } | null => {
     if (!symbols) return null;
     let best: { start: number; end: number } | null = null;
@@ -467,8 +548,8 @@ function boundNamesInRange(
  */
 export function markPythonCallShadowing<
   T extends { callerName: string; calleeName: string; shadowedLocal?: boolean },
->(content: string, symbols: SymbolRange[], calls: T[]): T[] {
-  const blankedLines = blankPythonTrivia(content).split("\n");
+>(content: string, symbols: SymbolRange[], calls: T[], prepared?: PythonPreparedSource): T[] {
+  const blankedLines = (prepared?.blanked ?? blankPythonTrivia(content)).split("\n");
   const symbolByName = new Map(symbols.map((s) => [s.name, s]));
   const boundCache = new Map<string, Set<string>>();
 
@@ -909,6 +990,7 @@ export function createPythonResolver(options: {
 export function extractPythonBases(
   source: string,
   symbols: Array<SymbolRange>,
+  prepared?: PythonPreparedSource,
 ): Map<string, string[]> {
   const bases = new Map<string, string[]>();
   const classes = symbols.filter(
@@ -918,7 +1000,8 @@ export function extractPythonBases(
       symbol.endLine !== undefined,
   );
   if (classes.length === 0) return bases;
-  for (const statement of pythonLogicalStatements(blankPythonTrivia(source))) {
+  const statements = prepared?.statements ?? pythonLogicalStatements(blankPythonTrivia(source));
+  for (const statement of statements) {
     const header = /^\s*class\s+([A-Za-z_]\w*)\s*\(/.exec(statement.text);
     if (!header) continue;
     const name = header[1]!;
@@ -963,8 +1046,9 @@ export function attachPythonBases(
   symbols: Array<
     SymbolRange & { heritage?: Array<{ kind: "extends" | "implements"; target: string }> }
   >,
+  prepared?: PythonPreparedSource,
 ): void {
-  for (const [name, targets] of extractPythonBases(source, symbols)) {
+  for (const [name, targets] of extractPythonBases(source, symbols, prepared)) {
     const symbol = symbols.find((entry) => entry.name === name);
     if (symbol) symbol.heritage = targets.map((target) => ({ kind: "extends" as const, target }));
   }
