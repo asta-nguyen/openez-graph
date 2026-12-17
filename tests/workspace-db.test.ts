@@ -805,4 +805,45 @@ describe("createWorkspaceRepository", () => {
       memId,
     ]);
   });
+
+  it("lists active memories and deletes a note with the versions it replaced", async () => {
+    const repo = createWorkspaceRepository(tempRoot);
+
+    const v1 = await repo.insertMemory({ title: "Cache v1", content: "LRU", source: "agent" });
+    const v2 = await repo.insertMemory({
+      title: "Cache v2",
+      content: "LRU with TTL",
+      source: "agent",
+      supersedesId: v1,
+    });
+    const other = await repo.insertMemory({ title: "Logging", content: "pino", source: "user" });
+
+    expect(await repo.countMemories()).toBe(2);
+    expect((await repo.listMemories(10)).map((memory) => memory.id).sort()).toEqual(
+      [v2, other].sort(),
+    );
+    expect(await repo.listMemories(1)).toHaveLength(1);
+
+    const deleted = await repo.deleteMemory(v2);
+    expect(deleted.map((memory) => memory.id)).toEqual([v2, v1]);
+    expect(await repo.getMemory(v1)).toBeNull();
+    expect((await repo.listMemories(10)).map((memory) => memory.id)).toEqual([other]);
+    expect(await repo.deleteMemory("missing")).toEqual([]);
+  });
+
+  it("keeps a newer version when an older one is deleted", async () => {
+    const repo = createWorkspaceRepository(tempRoot);
+
+    const v1 = await repo.insertMemory({ title: "Old", content: "a", source: "agent" });
+    const v2 = await repo.insertMemory({
+      title: "New",
+      content: "b",
+      source: "agent",
+      supersedesId: v1,
+    });
+
+    expect((await repo.deleteMemory(v1)).map((memory) => memory.id)).toEqual([v1]);
+    expect((await repo.getMemory(v2))?.supersedesId).toBeNull();
+    expect((await repo.listMemories(10)).map((memory) => memory.id)).toEqual([v2]);
+  });
 });

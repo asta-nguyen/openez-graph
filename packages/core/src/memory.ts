@@ -86,3 +86,25 @@ export async function memoryRecall(input: { workspaceId: string; query: string; 
     memories: memories.map((memory) => ({ ...memory, tags: splitTags(memory.tags) })),
   };
 }
+
+/** Active notes of a workspace, newest first, with the total count of active notes. */
+export async function memoryList(input: { workspaceId: string; limit?: number; offset?: number }) {
+  const repo = await workspaceRepository(input.workspaceId);
+  const memories = await repo.listMemories(input.limit ?? 100, input.offset ?? 0);
+  return {
+    total: await repo.countMemories(),
+    memories: memories.map((memory) => ({ ...memory, tags: splitTags(memory.tags) })),
+  };
+}
+
+/**
+ * Deletes a note and the earlier versions it replaced. Returns the deleted
+ * notes, the requested one first; empty when no note has this id.
+ */
+export async function memoryDelete(input: { workspaceId: string; id: string }) {
+  const repo = await workspaceRepository(input.workspaceId);
+  const deleted = await repo.deleteMemory(input.id);
+  return {
+    deleted: deleted.map((memory) => ({ ...memory, tags: splitTags(memory.tags) })),
+  };
+}

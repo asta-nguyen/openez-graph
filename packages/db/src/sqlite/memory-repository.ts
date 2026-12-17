@@ -76,6 +76,70 @@ export function createMemoryOps(native: NativeDatabase, _stmts: MemoryStmts) {
       return row ? mapMemoryRow(row) : null;
     },
 
+    /** Active notes (not replaced by a newer version), newest first. */
+    async listMemories(limit: number, offset = 0): Promise<StoredMemory[]> {
+      const rows = native
+        .prepare(
+          `SELECT m.*
+         FROM memories m
+         WHERE NOT EXISTS (SELECT 1 FROM memories newer WHERE newer.supersedes_id = m.id)
+         ORDER BY m.updated_at DESC, m.created_at DESC
+         LIMIT ? OFFSET ?`,
+        )
+        .all(limit, offset) as Array<Record<string, unknown>>;
+      return rows.map(mapMemoryRow);
+    },
+
+    async countMemories(): Promise<number> {
+      const row = native
+        .prepare(
+          `SELECT COUNT(*) AS count FROM memories m
+         WHERE NOT EXISTS (SELECT 1 FROM memories newer WHERE newer.supersedes_id = m.id)`,
+        )
+        .get() as { count: number } | undefined;
+      return Number(row?.count ?? 0);
+    },
+
+    /**
+     * Deletes a note together with the earlier versions it replaced, so that
+     * removing the active version does not bring an older one back. A newer
+     * version that replaced this note is left in place, and its link to the
+     * deleted note is cleared. Returns the deleted rows, the requested note
+     * first; an empty array when no note has this id.
+     */
+    async deleteMemory(id: string): Promise<StoredMemory[]> {
+      const select = native.prepare("SELECT * FROM memories WHERE id = ?");
+      const deleted: StoredMemory[] = [];
+      const seen = new Set<string>();
+      let nextId: string | null = id;
+      while (nextId && !seen.has(nextId)) {
+        seen.add(nextId);
+        const row = select.get(nextId) as Record<string, unknown> | undefined;
+        if (!row) break;
+        const memory = mapMemoryRow(row);
+        deleted.push(memory);
+        nextId = memory.supersedesId;
+      }
+      if (deleted.length === 0) return deleted;
+
+      const ids = deleted.map((memory) => memory.id);
+      const placeholders = ids.map(() => "?").join(", ");
+      native.exec("BEGIN");
+      try {
+        native
+          .prepare(
+            `UPDATE memories SET supersedes_id = NULL WHERE supersedes_id IN (${placeholders}) AND id NOT IN (${placeholders})`,
+          )
+          .run(...ids, ...ids);
+        native.prepare(`DELETE FROM memories WHERE id IN (${placeholders})`).run(...ids);
+        native.exec("COMMIT");
+      } catch (error) {
+        native.exec("ROLLBACK");
+        throw error;
+      }
+      return deleted;
+    },
+
     async searchMemories(query: string, limit: number): Promise<StoredMemory[]> {
       const normalized = query.trim().toLowerCase();
       const terms = [...new Set(normalized.split(/\s+/).filter(Boolean))].slice(0, 8);

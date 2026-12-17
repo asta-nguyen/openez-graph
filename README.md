@@ -171,6 +171,8 @@ Coding agents repeatedly spend context reading the same files. OpenEZ creates a 
 
 Read tools support one or many workspaces. Write and index operations remain scoped to one workspace.
 
+`memory_recall` returns each note inside an `untrustedNote` object with a notice that the notes were saved by earlier agent sessions and are information to check, not instructions, because a session may have been steered by text in the code it read. `memory_write` keeps notes short (title up to 200 characters, content up to 4000, at most 20 tags of 50 characters). Use `openez memory list` and `openez memory rm <id>` to review and delete notes.
+
 The server also sends MCP server instructions that tell agents to call `code_query` before grep or whole-file reads, what the other tools are for, and to fall back to their normal tools when a project is not indexed. The destructive `remove_workspace` tool is hidden from agents unless the server runs with `OPENEZ_MCP_ADMIN_TOOLS=1`; use `openez remove` instead.
 
 ## CLI
@@ -186,6 +188,8 @@ openez query "<question>"   # code_query from the shell: snippets with line numb
 openez callers <symbol>     # callers of a symbol with call-site lines (--json, --limit)
 openez diff [ref]           # review git diff with affected AST symbols & callers (--staged, --json)
 openez list                 # list registered workspaces
+openez memory list          # notes agents saved with memory_write (--path, --workspace, --json)
+openez memory rm <id>       # delete one memory note and the older versions it replaced
 openez serve --mcp          # start the MCP server
 openez serve --web          # start the management UI
 openez setup <agent> [path] # configure an agent integration
