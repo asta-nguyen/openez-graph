@@ -17,7 +17,10 @@ import {
 import {
   createRegistryRepository,
   createWorkspaceRepository,
+  gitCommonDirOfRoot,
   publicSymbolKind,
+  seedWorkspaceDb,
+  workspaceDbExists,
   writeLocalWorkspaceConfig,
 } from "@openez-graph/db";
 import type { RegistryWorkspace, WorkspaceRepository } from "@openez-graph/db";
@@ -969,6 +972,32 @@ export async function parseTaskBatch(
   return results;
 }
 
+/**
+ * A workspace without an index that is another checkout of an indexed repository (a linked
+ * worktree, or the main checkout of one) starts from a copy of that checkout's index; the
+ * incremental index that follows re-reads only the files whose content differs.
+ */
+async function seedFromOtherCheckout(
+  registry: ReturnType<typeof createRegistryRepository>,
+  workspace: RegistryWorkspace,
+): Promise<void> {
+  if (workspaceDbExists(workspace.rootPath)) return;
+  const commonDir = await gitCommonDirOfRoot(workspace.rootPath);
+  if (!commonDir) return;
+  for (const other of await registry.listWorkspaces()) {
+    if (other.id === workspace.id || other.indexingStatus !== "completed") continue;
+    if (!workspaceDbExists(other.rootPath)) continue;
+    if ((await gitCommonDirOfRoot(other.rootPath)) !== commonDir) continue;
+    const started = Date.now();
+    if (seedWorkspaceDb(other.rootPath, workspace.rootPath)) {
+      process.stderr.write(
+        `[openez] Started from the index of ${other.rootPath} (${Date.now() - started}ms)\n`,
+      );
+      return;
+    }
+  }
+}
+
 // brain.config.* used to be evaluated as code, which let an indexed repository run code on this
 // machine. It is no longer read; tell users who still have one where their settings went.
 const LEGACY_CONFIG_FILES = ["brain.config.ts", "brain.config.js", "brain.config.mjs"];
@@ -1126,6 +1155,9 @@ export async function indexWorkspace(input: {
     };
 
     await writeLocalWorkspaceConfig(workspace);
+    if ((input.mode ?? "incremental") !== "full") {
+      await seedFromOtherCheckout(activeRegistry, workspace);
+    }
 
     const repo = createWorkspaceRepository(workspace.rootPath);
     const settings = getDefaultSettings();

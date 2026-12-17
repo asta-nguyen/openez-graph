@@ -3,7 +3,11 @@ import fs from "node:fs";
 import { mock } from "bun:test";
 import { createRegistryRepository } from "../../packages/db/src/sqlite/registry-repository";
 import { createWorkspaceRepository } from "../../packages/db/src/sqlite/workspace-repository";
-import { writeLocalWorkspaceConfig } from "../../packages/db/src/sqlite/local-workspace";
+import {
+  gitCommonDirOfRoot,
+  writeLocalWorkspaceConfig,
+} from "../../packages/db/src/sqlite/local-workspace";
+import { seedWorkspaceDb, workspaceDbExists } from "../../packages/db/src/sqlite/workspace-db";
 import { publicSymbolKind, queryTerms } from "../../packages/db/src/sqlite/utils";
 
 const mode = process.argv[3];
@@ -22,8 +26,11 @@ mock.module("@openez-graph/db", () => ({
     };
     return repo;
   },
+  gitCommonDirOfRoot,
   publicSymbolKind,
   queryTerms,
+  seedWorkspaceDb,
+  workspaceDbExists,
   writeLocalWorkspaceConfig,
 }));
 

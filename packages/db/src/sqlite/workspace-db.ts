@@ -80,6 +80,69 @@ function getWorkspaceDbRaw(rootPath: string) {
   return { sqlite, db: drizzle(sqlite as any, { schema }) };
 }
 
+/** Whether `rootPath` already has a workspace database file. */
+export function workspaceDbExists(rootPath: string): boolean {
+  return fs.existsSync(path.join(rootPath, WORKSPACE_DB_DIR_NAME, WORKSPACE_DB_FILE_NAME));
+}
+
+/**
+ * Create `targetRoot`'s workspace database as a copy of `sourceRoot`'s, for another checkout of
+ * the same repository: an incremental index then only has to re-read the files that differ.
+ * `VACUUM INTO` copies a consistent snapshot even while the source is being written. The copy is
+ * pointed at the new root and keeps nothing that belongs to the source checkout: its notes,
+ * query and run history, and its graph build number (which would make every graph build of the
+ * new workspace look stale). Returns false, leaving nothing behind, when the target database
+ * already exists or the copy fails.
+ */
+export function seedWorkspaceDb(sourceRoot: string, targetRoot: string): boolean {
+  const sourceDir = path.join(sourceRoot, WORKSPACE_DB_DIR_NAME);
+  const targetDir = path.join(targetRoot, WORKSPACE_DB_DIR_NAME);
+  assertSafeLocalDataDir(sourceDir);
+  assertSafeLocalDataDir(targetDir);
+  const sourcePath = path.join(sourceDir, WORKSPACE_DB_FILE_NAME);
+  const targetPath = path.join(targetDir, WORKSPACE_DB_FILE_NAME);
+  if (!fs.existsSync(sourcePath) || fs.existsSync(targetPath)) return false;
+  fs.mkdirSync(targetDir, { recursive: true, mode: 0o755 });
+  const tmpPath = `${targetPath}.${process.pid}.seed`;
+  try {
+    const source = createNativeDatabase(sourcePath);
+    try {
+      source.pragma("busy_timeout = 30000");
+      source.prepare("VACUUM INTO ?").run(tmpPath);
+    } finally {
+      (source as unknown as { close(): void }).close();
+    }
+    const copy = createNativeDatabase(tmpPath);
+    try {
+      const oldPrefix = `${sourceRoot}${path.sep}`;
+      copy.exec("BEGIN");
+      copy
+        .prepare(
+          "UPDATE documents SET absolute_path = ? || substr(absolute_path, ?) WHERE substr(absolute_path, 1, ?) = ?",
+        )
+        .run(`${targetRoot}${path.sep}`, oldPrefix.length + 1, oldPrefix.length, oldPrefix);
+      copy.exec("DELETE FROM index_meta WHERE key = 'graph_build_epoch'");
+      for (const table of ["memories", "query_logs", "index_runs", "graph_runs"]) {
+        copy.exec(`DELETE FROM ${table}`);
+      }
+      copy.exec("COMMIT");
+    } finally {
+      (copy as unknown as { close(): void }).close();
+    }
+    if (fs.existsSync(targetPath)) {
+      fs.rmSync(tmpPath, { force: true });
+      return false;
+    }
+    fs.renameSync(tmpPath, targetPath);
+    return true;
+  } catch {
+    for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+      fs.rmSync(`${tmpPath}${suffix}`, { force: true });
+    }
+    return false;
+  }
+}
+
 export function getWorkspaceDb(rootPath: string) {
   const cached = dbCache.get(rootPath);
   if (cached) return cached;

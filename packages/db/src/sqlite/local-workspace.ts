@@ -166,6 +166,41 @@ async function gitDirFromFile(dotGitFile: string, root: string): Promise<string 
   }
 }
 
+/**
+ * The git directory shared by every checkout of the repository whose root is `rootPath` (the
+ * main `.git` for a linked worktree too), or null when `rootPath` is not the root of a checkout.
+ * A `.git` file is trusted only as git lays out a linked worktree: its git directory is
+ * `<common>/worktrees/<name>` and that directory's `gitdir` file points back at this `.git`. A
+ * repository can ship a `.git` file naming another repository's git directory; without the
+ * back-link it would pass for a checkout of that repository.
+ */
+export async function gitCommonDirOfRoot(rootPath: string): Promise<string | null> {
+  try {
+    const dotGit = path.join(rootPath, ".git");
+    const kind = await entryKind(dotGit);
+    if (kind === "directory")
+      return (await isRealGitDir(dotGit)) ? await fs.realpath(dotGit) : null;
+    if (kind !== "file") return null;
+    const match = /^gitdir:\s*(.+)$/m.exec(await fs.readFile(dotGit, "utf8"));
+    if (!match) return null;
+    const gitDir = path.resolve(rootPath, match[1].trim());
+    if (!(await isRealGitDir(gitDir))) return null;
+    const commonDir = await fs.realpath(
+      path.resolve(gitDir, (await fs.readFile(path.join(gitDir, "commondir"), "utf8")).trim()),
+    );
+    if (!(await isRealGitDir(commonDir))) return null;
+    const realGitDir = await fs.realpath(gitDir);
+    if (path.dirname(realGitDir) !== path.join(commonDir, "worktrees")) return null;
+    const backLink = (await fs.readFile(path.join(gitDir, "gitdir"), "utf8")).trim();
+    if ((await fs.realpath(path.resolve(gitDir, backLink))) !== (await fs.realpath(dotGit))) {
+      return null;
+    }
+    return commonDir;
+  } catch {
+    return null;
+  }
+}
+
 /** A real (not symlinked) directory with a HEAD file, as every git directory has. */
 async function isRealGitDir(dir: string): Promise<boolean> {
   return (
