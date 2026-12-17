@@ -36,21 +36,21 @@ describe("liveTextScan", () => {
     expect(result.hits[0]!.score).toBeLessThanOrEqual(0.5);
   });
 
-  it("reads files whose path matches the query first, then priority files", () => {
-    const order: string[] = [];
+  it("reads files whose path matches the query first, then the most recently modified", () => {
     const result = liveTextScan({
       rootPath: root,
       paths: ["src/b.ts", "src/a.ts", "src/render.ts"],
       query: "render",
       budgetMs: 1000,
       limit: 1,
-      priority: new Set(["src/a.ts"]),
+      mtimes: new Map([
+        ["src/a.ts", 2000],
+        ["src/b.ts", 1000],
+      ]),
     });
-    // render.ts (path match) is read first and does not contain the word; a.ts (priority) does.
+    // render.ts (path match) is read first and does not contain the word; a.ts (newer) does.
     expect(result.scanned).toBe(2);
     expect(result.hits.map((hit) => hit.path)).toEqual(["src/a.ts"]);
-    order.push(...result.hits.map((hit) => hit.path));
-    expect(order).not.toContain("src/b.ts");
   });
 
   it("stops at the time budget", () => {

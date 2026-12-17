@@ -1557,7 +1557,7 @@ export async function indexWorkspace(input: {
         indexingProgress.set(workspace.id, {
           done: 0,
           total: parseTasks.length,
-          pending: new Set(parseTasks.map((task) => task.relativePath)),
+          pending: new Map(parseTasks.map((task) => [task.relativePath, task.mtimeMs])),
         });
       }
       const parseResults = await parseTaskBatch(
@@ -1741,8 +1741,8 @@ export async function indexWorkspace(input: {
 export interface IndexingProgress {
   done: number;
   total: number;
-  /** Workspace-relative paths not committed yet. */
-  pending: Set<string>;
+  /** Files not committed yet: workspace-relative path to modification time (ms). */
+  pending: Map<string, number>;
 }
 const indexingProgress = new Map<string, IndexingProgress>();
 /** Files written in each committed batch of a first index. */

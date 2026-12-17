@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -29,8 +28,9 @@ function queryTerms(query: string): string[] {
 /**
  * A text scan, within a time budget, of files the index does not hold yet (a first index still
  * running), so a query gets answers from them too. Files whose path contains a query word are
- * read first, then `priority` files (changed in Git), then the rest. A file matches when it
- * contains any query word; its snippet surrounds the line with the most of them.
+ * read first, then the rest from the most recently modified (`mtimes`, path to ms), so files
+ * being worked on come early. A file matches when it contains any query word; its snippet
+ * surrounds the line with the most of them.
  */
 export function liveTextScan(input: {
   rootPath: string;
@@ -38,19 +38,19 @@ export function liveTextScan(input: {
   query: string;
   budgetMs: number;
   limit: number;
-  priority?: Set<string>;
+  mtimes?: Map<string, number>;
 }): LiveScanResult {
   const terms = queryTerms(input.query);
   const paths = [...input.paths];
   if (terms.length === 0) return { hits: [], scanned: 0, total: paths.length };
-  const rank = (file: string) => {
-    const lower = file.toLowerCase();
-    if (terms.some((term) => lower.includes(term))) return 0;
-    return input.priority?.has(file) ? 1 : 2;
-  };
   const ordered = paths
-    .map((file, index) => ({ file, index, rank: rank(file) }))
-    .sort((a, b) => a.rank - b.rank || a.index - b.index);
+    .map((file, index) => ({
+      file,
+      index,
+      pathMatch: terms.some((term) => file.toLowerCase().includes(term)) ? 0 : 1,
+      mtime: input.mtimes?.get(file) ?? 0,
+    }))
+    .sort((a, b) => a.pathMatch - b.pathMatch || b.mtime - a.mtime || a.index - b.index);
 
   const deadline = performance.now() + input.budgetMs;
   const hits: LiveScanHit[] = [];
@@ -94,22 +94,4 @@ export function liveTextScan(input: {
   }
   hits.sort((a, b) => b.score - a.score);
   return { hits, scanned, total: paths.length };
-}
-
-/**
- * Files Git reports as modified or untracked (not ignored) under `rootPath`, relative to it; empty
- * outside a Git checkout. Staged changes with no further edit are not listed.
- */
-export function gitChangedPaths(rootPath: string): Set<string> {
-  try {
-    const out = execFileSync("git", ["ls-files", "-m", "-o", "--exclude-standard", "-z"], {
-      cwd: rootPath,
-      encoding: "utf8",
-      timeout: 2000,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    return new Set(out.split("\0").filter(Boolean));
-  } catch {
-    return new Set();
-  }
 }

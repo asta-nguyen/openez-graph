@@ -16,7 +16,6 @@ import {
   codeContext,
   codeQuery,
   countTokens,
-  gitChangedPaths,
   graphNeighbors,
   isValidGitRef,
   liveTextScan,
@@ -804,11 +803,11 @@ function withLiveScan(
 ): Awaited<ReturnType<typeof codeQuery>> {
   const scan = liveTextScan({
     rootPath: workspace.rootPath,
-    paths: progress.pending,
+    paths: progress.pending.keys(),
+    mtimes: progress.pending,
     query,
     budgetMs: LIVE_SCAN_BUDGET_MS,
     limit: LIVE_SCAN_LIMIT,
-    priority: gitChangedPaths(workspace.rootPath),
   });
   const percent = Math.floor((100 * progress.done) / Math.max(progress.total, 1));
   const note =
