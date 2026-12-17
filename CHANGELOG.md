@@ -15,7 +15,7 @@ Several defaults change for security: the MCP server only works on projects you 
 
 - The MCP server no longer registers a folder on its own. It indexes and watches only a project registered with `openez init` or `openez setup <agent>`; `openez setup <agent>` now registers the Git repository root it runs in. Otherwise the server logs a line asking you to run `openez init`.
 - MCP tools reach only the current project by default. A `workspaceId`, `workspaceIds`, `path` or `paths` naming another project is refused, `list_workspaces` shows only the current project, and the "only one workspace is registered" fallback is off. Turn cross-project access back on with `openez config set mcp.cross_workspace true` or `OPENEZ_MCP_CROSS_WORKSPACE=1` (the variable wins).
-- A `.openez/workspace.json` shipped inside a repository is ignored unless its `rootPath` is that same directory and the registered workspace with its ID has that same root, so a cloned repository cannot point the agent at another project.
+- A `.openez/workspace.json` shipped inside a repository is ignored unless its `rootPath` is that same directory and the registered workspace with its ID has that same root, so a cloned repository cannot point the agent, or `openez embed`, at another project.
 - A symlinked `.openez` directory, or a symlinked `index.sqlite` (and its `-wal`, `-shm`, `-journal` files) or `workspace.json`, is refused instead of written through.
 - `.openez/` is added to `.git/info/exclude` instead of the tracked `.gitignore`.
 - Indexing skips common secret files by default: `.env` files (`.example`, `.sample` and `.template` are kept), keys and certificates, SSH private keys, `.npmrc`, `.pypirc`, `.netrc`, `.git-credentials`, `appsettings*.json`, `config/database.yml`, Spring profile files, `wp-config.php`, `local_settings.py`, Firebase and Google Cloud key files, kubeconfig files, Terraform state and vars, Docker Compose files, and config files named like passwords, tokens, keys or secrets. The README lists the patterns. Run `openez reindex <path>` to drop ones indexed before.
@@ -24,14 +24,15 @@ Several defaults change for security: the MCP server only works on projects you 
 - The web dashboard accepts requests only from its own page: the Host must be loopback with the server's port, writes need the server's own Origin or Referer, and every `/api` request needs the per-run `X-Openez-Token` from the page. Scripts calling the dashboard API need that header. The Vite dev port 5173 is accepted only in dev mode, and the Vite dev server injects the token only when it listens on loopback (not with `vite --host`).
 - `memory_recall` returns each note inside `untrustedNote` with a notice, so agents treat notes from earlier sessions as information, not instructions. `memory_write` limits a note to a 200-character title, 4000 characters of content and 20 tags of 50 characters.
 - Updated hono, @hono/node-server, the MCP SDK, zod (now 4.x), seroval and Next.js; `pnpm audit --prod` reports no known vulnerabilities. Removed the unused toml and js-yaml dependencies.
-- `install.sh` and `install.ps1` no longer set up every agent they find on the machine. Name the agent to set it up (`curl -fsSL … | sh -s -- claude`, a PowerShell argument, or `OPENEZ_AGENT`); otherwise they print the next step.
-- Release archives carry GitHub build provenance attestations and the npm packages are published with npm provenance. The install scripts check the attestation with `gh attestation verify` when the GitHub CLI is installed and signed in; versions after 1.8.0 must pass, 1.8.0 and older install with the SHA-256 check only.
+- `install.sh` and `install.ps1` no longer set up every agent they find on the machine. Name the agent to set it up (`curl -fsSL … | sh -s -- claude`, or in PowerShell an argument or `OPENEZ_AGENT`); otherwise they print the next step.
+- Release archives carry GitHub build provenance attestations and the npm packages are published with npm provenance. When a signed-in GitHub CLI with the `attestation` command is available, the install scripts check the attestation with `gh attestation verify` and refuse a version after 1.8.0 that fails it. Without a usable, signed-in `gh` (not installed, signed out, or too old for `attestation`), or for 1.8.0 and older, they say so and install after the SHA-256 check only.
 - The release workflow gives each job only the permissions it needs, passes the npm token only to the publish steps, and pins every GitHub Action to a commit SHA, kept current by Dependabot.
 
 ### Added
 
 - `openez memory list` and `openez memory rm <id>` to review and delete saved notes.
 - `openez config` keys `mcp.cross_workspace`, `index.max_file_bytes`, `index.max_code_file_bytes` and `index.serial_parse_bytes`.
+- `SECURITY.md`: how to report a vulnerability and what OpenEZ protects against.
 
 ### Changed
 

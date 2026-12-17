@@ -12,6 +12,7 @@ import {
   closeRegistryDb,
   createRegistryRepository,
   getWorkspaceDb,
+  findRegisteredWorkspaceAt,
   readLocalWorkspaceConfig,
   writeLocalWorkspaceConfig,
 } from "../packages/db/src/sqlite";
@@ -211,6 +212,23 @@ describe("local workspace config", () => {
     fs.writeFileSync(path.join(worktree, ".git"), `gitdir: ${worktreeGitDir}\n`);
     await writeLocalWorkspaceConfig({ id: "wt", name: "wt", rootPath: worktree });
     expect(fs.readFileSync(path.join(gitDir, "info", "exclude"), "utf8")).toBe(".openez/\n");
+  });
+});
+
+describe("CLI workspace lookup", () => {
+  it("uses a planted workspace id only when its registry entry is the same directory", async () => {
+    const victim = await createRegistryRepository().ensureWorkspace({
+      rootPath: makeDir("victim"),
+    });
+    const cloned = makeDir("cloned");
+    plantConfig(cloned, { workspaceId: victim.id, rootPath: cloned });
+
+    expect((await readLocalWorkspaceConfig(cloned))?.workspaceId).toBe(victim.id);
+    expect(await findRegisteredWorkspaceAt(cloned)).toBeNull();
+    expect((await findRegisteredWorkspaceAt(victim.rootPath))?.id).toBe(victim.id);
+
+    const own = await createRegistryRepository().ensureWorkspace({ rootPath: cloned });
+    expect((await findRegisteredWorkspaceAt(cloned))?.id).toBe(own.id);
   });
 });
 

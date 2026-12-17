@@ -15,12 +15,12 @@ This package installs one self-contained `openez` executable for your platform t
 
 - **Self-contained executable**: SQLite, the Rust parsing extension and the web dashboard are built in
 - **Rust-native parsing**: [oxc-parser](https://oxc.rs) for TS/JS (~13x faster than Babel), a Rust extension for file scanning and Python/Go/Rust/Ruby/C++/C#/Java, tree-sitter (WASM) for Zig, PHP, C, Kotlin, Swift and Dart
-- **Zero-config**: auto-registers the workspace and auto-indexes; opt-in auto-sync via `OPENEZ_MCP_WATCH=1`
+- **Little setup**: inside a Git repository, `openez setup <agent>` registers the project and the MCP server indexes it (not in your home directory or the filesystem root); opt-in auto-sync via `OPENEZ_MCP_WATCH=1`
 - **SQLite-first**: all data stored locally in `.openez/` per workspace, no Postgres/Redis
 - **FTS5 full-text search**: SQLite FTS5 with BM25 ranking and porter tokenizer
 - **Vector search**: optional OpenAI/Ollama/local embeddings with cosine similarity
 - **MCP-first**: `code_query` first, plus `code_outline`, `code_context`, `diff_context`, `graph_neighbors`, `memory_recall`, `memory_write`, `index_workspace`, `list_workspaces`
-- **Multi-workspace**: register and query across multiple codebases
+- **Multi-workspace**: register many codebases; tools reach only the current one unless `mcp.cross_workspace` is on
 - **Code graph**: symbols, files, chunks, and edges (calls, imports, contains)
 - **Web dashboard**: built-in graph explorer and workspace management UI
 
@@ -185,7 +185,7 @@ is loaded with `git show <rev>:<path>` and parsed in memory — historical blobs
 are never written to the workspace DB. Caller/callee edges for historical
 symbols use the current graph only (a historical graph is not reconstructed).
 
-Valid config keys: `embedding.provider`, `embedding.openai_api_key`, `embedding.openai_base_url`, `embedding.openai_model`, `embedding.ollama_base_url`, `embedding.ollama_model`, `embedding.local_model`, `mcp.cross_workspace`, `index.max_file_bytes`, `index.max_code_file_bytes`, `index.serial_parse_bytes`. API keys are encrypted at rest with AES-256-GCM.
+Valid config keys: `embedding.provider`, `embedding.openai_api_key`, `embedding.openai_base_url`, `embedding.openai_model`, `embedding.ollama_base_url`, `embedding.ollama_model`, `embedding.local_model`, `mcp.cross_workspace`, `index.max_file_bytes`, `index.max_code_file_bytes`, `index.serial_parse_bytes`. `index.max_file_bytes` applies to every file, and source code uses the lower of it and `index.max_code_file_bytes`, so raising the code limit above the all-files limit needs both. API keys are encrypted at rest with AES-256-GCM.
 
 ## MCP Tools
 
@@ -209,10 +209,10 @@ The server sends MCP server instructions telling agents to call `code_query` fir
 
 1. **`openez setup <agent>`** writes MCP server config to the file each agent reads at user scope (`~/.claude.json` for Claude Code, `~/.codex/config.toml` for Codex, `~/.config/opencode/opencode.json` for OpenCode, `~/.config/devin/mcp_config.json` for Devin CLI, `~/.gemini/settings.json` for Gemini CLI, `~/.gemini/config/mcp_config.json` for Antigravity CLI, `~/.cursor/mcp.json` for Grok Build CLI (formerly Cursor), `~/.kiro/settings/mcp.json` for Kiro CLI, `~/.copilot/mcp-config.json` for GitHub Copilot CLI) and installs agent instructions (`AGENTS.md`, `CLAUDE.md` or `GEMINI.md`) in the project root. These instruction files tell the agent to prefer OpenEZ MCP tools over grep/ripgrep. They are safe to commit or gitignore — `openez setup` will update them idempotently if already present.
 2. When Claude Code starts, it launches the MCP server via `openez serve --mcp`
-3. The MCP server auto-registers the current project as a workspace
-4. It auto-indexes if the workspace has no documents yet
+3. The MCP server finds the project that `openez setup`, `openez init` or `openez index` registered; it never registers a folder on its own
+4. It indexes the project if it has no documents yet, skipping common secret files and very large files
 5. Live file watching is opt-in via `OPENEZ_MCP_WATCH=1` (2s debounce); without it, read tools run throttled incremental catch-up before querying
-6. All data is stored in `<project>/.openez/index.sqlite` — local, portable, gitignored
+6. All data is stored in `<project>/.openez/index.sqlite` — local and portable; `openez init` adds `.openez/` to `.git/info/exclude`
 
 ## Supported languages
 
@@ -303,6 +303,25 @@ Opens a full web dashboard at `http://localhost:17881` with:
 - Graph explorer with force-directed layout
 - Query interface for memory retrieval
 - Indexing control and run history
+
+## Security
+
+- MCP tools reach only the project the agent runs in. Turn on cross-project access with
+  `openez config set mcp.cross_workspace true` or `OPENEZ_MCP_CROSS_WORKSPACE=1`.
+- Indexing skips common secret files (`.env`, keys and certificates, `.npmrc`, cloud and framework
+  credential files, config files named like passwords, tokens or keys), source code files over 2 MB
+  and other files over 4 MB (code files use the lower of the two limits, so code above 4 MB needs
+  both raised). A `!name` line in `.openezignore` indexes a secret-pattern file again, but not a
+  file over its size limit. The
+  [README on GitHub](https://github.com/asta-nguyen/openez-graph#ignoring-files) lists every
+  pattern.
+- `memory_recall` returns saved notes inside `untrustedNote`, so agents treat them as data.
+- The web dashboard answers only its own page on 127.0.0.1, accepts writes only with its own
+  `Origin` or `Referer`, and needs the per-run `X-Openez-Token` header on every `/api` request
+  except a CORS preflight.
+
+Report a vulnerability as described in
+[SECURITY.md](https://github.com/asta-nguyen/openez-graph/blob/main/SECURITY.md).
 
 ## Requirements
 
