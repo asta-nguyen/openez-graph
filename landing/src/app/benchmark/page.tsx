@@ -106,15 +106,15 @@ export default function BenchmarkPage() {
             detail={`CodeGraph reports up to ${percent(Math.max(...codegraphWrong))} wrong callers, on excalidraw.`}
           />
           <StatCard
-            value="3.1x"
+            value="3.2x"
             label="faster full index on zed"
-            detail="29 s against 90 s for CodeGraph and 105 s for Graphify. Fastest on all four repos."
+            detail="28 s against 90 s for CodeGraph and 105 s for Graphify. Fastest on all four repos."
           />
           <StatCard
             tone="tradeoff"
-            value="627 MB"
+            value="626 MB"
             label="largest index on zed"
-            detail="Largest on three of the four repos. On fastapi: 86 MB against 36 to 37 MB."
+            detail="Largest on three of the four repos. On fastapi: 85 MB against 36 to 37 MB."
           />
         </section>
 

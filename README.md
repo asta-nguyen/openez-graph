@@ -294,19 +294,19 @@ embeddings and no LLM calls. Every repo is pinned, so you can rerun it:
 
 | Repo       | OpenEZ        | CodeGraph     | Graphify     |
 | ---------- | ------------- | ------------- | ------------ |
-| excalidraw | 3.5 s / 0.3 s | 8.2 s / 1.8 s | 22 s / 8.5 s |
-| fastapi    | 4.4 s / 0.8 s | 5.7 s / 2.1 s | 15 s / 11 s  |
-| zed        | 29 s / 1.7 s  | 90 s / 8.2 s  | 105 s / 66 s |
-| prometheus | 6.8 s / 0.4 s | 13 s / 4.8 s  | 20 s / 16 s  |
+| excalidraw | 2.4 s / 0.3 s | 8.2 s / 1.8 s | 22 s / 8.5 s |
+| fastapi    | 3.5 s / 0.8 s | 5.7 s / 2.1 s | 15 s / 11 s  |
+| zed        | 28 s / 1.7 s  | 90 s / 8.2 s  | 105 s / 66 s |
+| prometheus | 7.0 s / 0.4 s | 13 s / 4.8 s  | 20 s / 16 s  |
 
 **Finding the right file for a question in plain words** (concept suite, Recall@5 / MRR):
-excalidraw OpenEZ .67 / .46, CodeGraph .42 / .26 (`explore`), Graphify .33 / .25; fastapi OpenEZ
+excalidraw OpenEZ .75 / .48, CodeGraph .42 / .26 (`explore`), Graphify .33 / .25; fastapi OpenEZ
 .75 / .56, CodeGraph .58 / .39 (`context`), Graphify .58 / .40.
 
 Where OpenEZ does worse:
 
-- **Index size is the largest** on most repos: 86 MB on fastapi against 36 MB for CodeGraph and
-  37 MB for Graphify, 627 MB on zed against 546 and 343 MB.
+- **Index size is the largest** on most repos: 85 MB on fastapi against 36 MB for CodeGraph and
+  37 MB for Graphify, 626 MB on zed against 546 and 343 MB.
 - **Answers cost more tokens**: about 2,500 to 3,800 per concept question, against 1,100 to 1,600
   for CodeGraph's `context` and about 1,500 to 1,700 for Graphify, because OpenEZ returns
   line-numbered source.

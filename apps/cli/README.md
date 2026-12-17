@@ -266,9 +266,9 @@ no embeddings and no LLM calls.
 | zed (Rust, 1.7M lines) | .995 / 1.00 | .995 / .984 | .762 / 1.00 |
 | prometheus (Go)        | .985 / 1.00 | 1.00 / 1.00 | .734 / 1.00 |
 
-**Full index time**: OpenEZ is fastest on all four (zed: 29 s, CodeGraph 90 s, Graphify 105 s).
+**Full index time**: OpenEZ is fastest on all four (zed: 28 s, CodeGraph 90 s, Graphify 105 s).
 
-Where OpenEZ does worse: the index is the largest on three of the four repos (fastapi: 86 MB
+Where OpenEZ does worse: the index is the largest on three of the four repos (fastapi: 85 MB
 against 36 to 37 MB), and answers cost more tokens because they include line-numbered source.
 OpenEZ's authors picked the symbols and wrote the questions. Method, caveats and commands to rerun
 it are in [benchmarks/README.md](https://github.com/asta-nguyen/openez-graph/blob/main/benchmarks/README.md)
