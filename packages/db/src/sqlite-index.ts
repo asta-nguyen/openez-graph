@@ -6,6 +6,7 @@ export {
   getLocalWorkspaceConfigPath,
   getLocalWorkspaceDir,
   readLocalWorkspaceConfig,
+  registryWorkspaceMatchesRoot,
   writeLocalWorkspaceConfig,
 } from "./sqlite/local-workspace";
 export { removeWorkspace } from "./sqlite/remove-workspace";

@@ -12,7 +12,7 @@ import {
   FTS_SCHEMA_VERSION,
   restoreFtsTriggerDefinitions,
 } from "./fts-repository";
-import { assertNotFilesystemRoot } from "./utils";
+import { assertNotFilesystemRoot, assertSafeLocalDataDir } from "./utils";
 
 const WORKSPACE_DB_DIR_NAME = ".openez";
 const WORKSPACE_DB_FILE_NAME = "index.sqlite";
@@ -46,6 +46,8 @@ export function resolveBundledFile(filename: string): string | null {
 
 function getWorkspaceDbRaw(rootPath: string) {
   const dbDir = path.join(rootPath, WORKSPACE_DB_DIR_NAME);
+  // A cloned repository could ship `.openez` as a symlink to redirect the index elsewhere.
+  assertSafeLocalDataDir(dbDir);
   if (!fs.existsSync(dbDir)) {
     fs.mkdirSync(dbDir, { recursive: true, mode: 0o755 });
   }

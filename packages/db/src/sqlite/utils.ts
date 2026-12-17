@@ -7,6 +7,7 @@
  * needs.
  */
 
+import fs from "node:fs";
 import path from "node:path";
 
 /** True for `/` (or `C:\`): never a project, and a cwd fallback (e.g. a GUI-launched MCP) lands there. */
@@ -98,4 +99,61 @@ export function publicSymbolKind(kind: string): string {
   if (kind === "static_method") return "method";
   if (kind === "static_function") return "function";
   return kind;
+}
+
+const LOCAL_DATA_FILES = [
+  "workspace.json",
+  "index.sqlite",
+  "index.sqlite-wal",
+  "index.sqlite-shm",
+  "index.sqlite-journal",
+];
+
+/**
+ * Refuse a `.openez` data directory that a cloned repository could have planted to redirect
+ * writes: the directory itself must be a real directory (not a symlink), and none of the files
+ * openez writes inside it may be symlinks. A missing directory is fine; it is created later.
+ */
+export function assertSafeLocalDataDir(dataDir: string): void {
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(dataDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(
+      `Refusing to use "${dataDir}": it must be a real directory, not a symlink or file. Delete it and run 'openez init' again.`,
+    );
+  }
+  for (const name of LOCAL_DATA_FILES) {
+    const filePath = path.join(dataDir, name);
+    try {
+      if (fs.lstatSync(filePath).isSymbolicLink()) {
+        throw new Error(
+          `Refusing to use "${filePath}": it is a symlink. Delete it and run 'openez init' again.`,
+        );
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+  }
+}
+
+/** realpath that returns null instead of throwing for a path that does not exist. */
+export function realpathOrNull(target: string): string | null {
+  try {
+    return fs.realpathSync.native(path.resolve(target));
+  } catch {
+    return null;
+  }
+}
+
+/** True when two paths name the same existing directory once symlinks are resolved. */
+export function isSameRealPath(left: string, right: string): boolean {
+  const a = realpathOrNull(left);
+  const b = realpathOrNull(right);
+  return a !== null && a === b;
 }
