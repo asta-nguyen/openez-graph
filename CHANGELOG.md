@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+These change default behavior. Read before upgrading.
+
+- The MCP server no longer registers a folder on its own. It indexes and watches only a project registered with `openez init` or `openez setup <agent>`; `openez setup <agent>` now registers the Git repository root it runs in. Otherwise the server logs a line asking you to run `openez init`.
+- MCP tools reach only the current project by default. A `workspaceId`, `workspaceIds`, `path` or `paths` naming another project is refused, `list_workspaces` shows only the current project, and the "only one workspace is registered" fallback is off. Turn cross-project access back on with `openez config set mcp.cross_workspace true` or `OPENEZ_MCP_CROSS_WORKSPACE=1` (the variable wins).
+- A `.openez/workspace.json` shipped inside a repository is ignored unless its `rootPath` is that same directory and the registered workspace with its ID has that same root, so a cloned repository cannot point the agent at another project.
+- A symlinked `.openez` directory, or a symlinked `index.sqlite` (and its `-wal`, `-shm`, `-journal` files) or `workspace.json`, is refused instead of written through.
+- `.openez/` is added to `.git/info/exclude` instead of the tracked `.gitignore`.
+- Indexing skips common secret files by default: `.env` files (`.example`, `.sample` and `.template` are kept), keys and certificates, SSH private keys, `.npmrc`, `.pypirc`, `.netrc`, `.git-credentials`, `appsettings*.json`, `config/database.yml`, Terraform state and vars, `docker-compose*.yml`, and config files named like passwords, tokens or secrets. Run `openez reindex <path>` to drop ones indexed before.
+- `.openezignore` accepts `!pattern` lines to index a default-skipped file again (for example `!docker-compose.yml`); they cannot override `.gitignore`. Nested `.gitignore` files are honoured on every scan path, including folders outside a Git repository.
+- Files larger than 4 MB are skipped and listed by `openez index`. Raise the limit with `openez config set index.max_file_bytes <bytes>`.
+- The web dashboard accepts requests only from its own page: the Host must be loopback with the server's port, writes need the server's own Origin, and every `/api` request needs the per-run `X-Openez-Token` from the page. Scripts calling the dashboard API need that header. The Vite dev port 5173 is accepted only in dev mode.
+- `memory_recall` returns each note inside `untrustedNote` with a notice, so agents treat notes from earlier sessions as information, not instructions. `memory_write` limits a note to a 200-character title, 4000 characters of content and 20 tags of 50 characters.
+- Updated hono, @hono/node-server, the MCP SDK, zod (now 4.x), seroval and Next.js; `pnpm audit --prod` reports no known vulnerabilities. Removed the unused toml and js-yaml dependencies.
+
+### Added
+
+- `openez memory list` and `openez memory rm <id>` to review and delete saved notes.
+- `openez config` keys `mcp.cross_workspace` and `index.max_file_bytes`.
+
 ### Changed
 
 - TS/JS/Markdown/config files are parsed in a pool of worker threads (largest files first) when an index run has at least 64 of them, in the CLI bundle and the standalone binary alike. `OPENEZ_PARSE_WORKERS=<n>` sets the pool size; `0` or `1` parses on the main thread.
