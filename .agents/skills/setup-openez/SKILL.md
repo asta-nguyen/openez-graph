@@ -26,9 +26,14 @@ steps 1–4 and go to step 5. Re-index only if the index is missing or stale, an
 
 1. **Initialize the workspace index.** Ask the user before running `openez init`
    (it creates a `.openez/` directory of derived index data) and wait for
-   approval. Ensure `.gitignore` contains `.openez/`; append it only when missing
-   and preserve existing content. Never untrack an existing `.openez/` path
-   automatically; report it instead. If `.openez/` does not exist and the user
+   approval. Inside a Git repository, `openez init` adds `.openez/` to
+   `.git/info/exclude`, so `.gitignore` needs no change; outside one, nothing is
+   excluded, so tell the user not to commit `.openez/`. Never untrack an existing
+   `.openez/` path automatically; report it instead. The MCP server never
+   registers a directory on its own: a project needs `openez init` or
+   `openez index` (which registers an unregistered path) before the server will
+   index it. `openez setup` registers only a Git repository, and never the home
+   directory or the filesystem root. If `.openez/` does not exist and the user
    approved, run:
 
    ```bash

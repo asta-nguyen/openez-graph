@@ -7,18 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-17
+
+Several defaults change for security: the MCP server only works on projects you registered, tools stay inside the current project, and common secret files and very large files are skipped. Read the Security section before upgrading, then run `openez reindex <path>` on each project so skipped files leave the index and the `oxc-v8` rows rebuild.
+
+### Security
+
+- The MCP server no longer registers a folder on its own. It indexes and watches only a project registered with `openez init` or `openez setup <agent>`; `openez setup <agent>` now registers the Git repository root it runs in. Otherwise the server logs a line asking you to run `openez init`.
+- MCP tools reach only the current project by default. A `workspaceId`, `workspaceIds`, `path` or `paths` naming another project is refused, `list_workspaces` shows only the current project, and the "only one workspace is registered" fallback is off. Turn cross-project access back on with `openez config set mcp.cross_workspace true` or `OPENEZ_MCP_CROSS_WORKSPACE=1` (the variable wins).
+- A `.openez/workspace.json` shipped inside a repository is ignored unless its `rootPath` is the project folder that holds that `.openez` and the registered workspace with its ID has that same root, so a cloned repository cannot point the agent, or `openez embed`, at another project.
+- A symlinked `.openez` directory, or a symlinked `index.sqlite` (and its `-wal`, `-shm`, `-journal` files) or `workspace.json`, is refused instead of written through.
+- `.openez/` is added to `.git/info/exclude` instead of the tracked `.gitignore`.
+- Indexing skips common secret files by default: `.env` files (`.example`, `.sample` and `.template` are kept), keys and certificates, SSH private keys, `.npmrc`, `.pypirc`, `.netrc`, `.git-credentials`, `appsettings*.json`, `config/database.yml`, Spring profile files, `wp-config.php`, `local_settings.py`, Firebase and Google Cloud key files, kubeconfig files, Terraform state and vars, Docker Compose files, and config files named like passwords, tokens, keys or secrets. The README lists the patterns. Run `openez reindex <path>` to drop ones indexed before.
+- `.openezignore` accepts `!pattern` lines to index a default-skipped file again (for example `!docker-compose.yml`); they cannot override `.gitignore`. Nested `.gitignore` files are honoured on every scan path, including folders outside a Git repository.
+- Source code files larger than 2 MB and other files larger than 4 MB are skipped and listed by `openez index`. Parsing a dense generated code file costs far more memory than reading text of the same size. Raise them with `openez config set index.max_code_file_bytes <bytes>` and `openez config set index.max_file_bytes <bytes>`; a code file is never allowed past `index.max_file_bytes`, so raising the code limit above 4 MB needs both.
+- The web dashboard accepts requests only from its own page: the Host must be loopback with the server's port, writes need the server's own Origin or Referer, and every `/api` request needs the per-run `X-Openez-Token` from the page. Scripts calling the dashboard API need that header. The Vite dev port 5173 is accepted only in dev mode, and the Vite dev server injects the token only when it listens on loopback (not with `vite --host`).
+- `memory_recall` returns each note inside `untrustedNote` with a notice, so agents treat notes from earlier sessions as information, not instructions. `memory_write` limits a note to a 200-character title, 4000 characters of content and 20 tags of 50 characters.
+- Updated hono, @hono/node-server, the MCP SDK, zod (now 4.x), seroval and Next.js; `pnpm audit --prod` reports no known vulnerabilities. Removed the unused toml and js-yaml dependencies.
+- `install.sh` and `install.ps1` no longer set up every agent they find on the machine. Name the agent to set it up (`curl -fsSL … | sh -s -- claude`, or in PowerShell an argument or `OPENEZ_AGENT`); otherwise they print the next step.
+- Release archives carry GitHub build provenance attestations and the npm packages are published with npm provenance. When a signed-in GitHub CLI with the `attestation` command is available, the install scripts check the attestation with `gh attestation verify` and refuse a version after 1.8.0 that fails it. Without a usable, signed-in `gh` (not installed, signed out, or too old for `attestation`), or for 1.8.0 and older, they say so and install after the SHA-256 check only.
+- The release workflow gives each job only the permissions it needs, passes the npm token only to the publish steps, and pins every GitHub Action to a commit SHA, kept current by Dependabot.
+
+### Added
+
+- `openez memory list` and `openez memory rm <id>` to review and delete saved notes.
+- `openez config` keys `mcp.cross_workspace`, `index.max_file_bytes`, `index.max_code_file_bytes` and `index.serial_parse_bytes`.
+- `SECURITY.md`: how to report a vulnerability and what OpenEZ protects against.
+
+### Changed
+
+- When files are parsed in worker threads, those larger than 512 KB are parsed by one worker at a time, and under Bun the worker frees that file's syntax tree before the next large file starts, so several large generated files no longer build their trees at once. Smaller files are still parsed in parallel. With four dense 1.9 MB TS files, peak memory fell from 1.0–1.3 GB to about 0.7 GB, and parsing them took about 1.5 seconds longer on four cores; index time on the four benchmark repositories did not change. Change the size with `openez config set index.serial_parse_bytes <bytes>`.
+- Files that the native parser does not take (everything except Python, Go, Rust, Ruby, C#, C++ and Java, such as TS/JS, Markdown, config, CSS or PHP files) are parsed in a pool of worker threads (largest files first) when an index run has at least 64 of them, in the CLI bundle and the standalone binary alike. `OPENEZ_PARSE_WORKERS=<n>` sets the pool size; `0` or `1` parses on the main thread.
+- The oxc AST walkers no longer allocate an `Object.entries` array per node (about 4.8x faster per walk).
+- TS/JS files with a line longer than 20,000 characters (generated or minified code such as base64 WASM wrappers) skip the AST parse and get plain text chunks.
+- README and the npm package README: an Agent setup section for every supported CLI agent (command, config file it writes, how to check it, manual configuration), and the npm README no longer says Bun is required. Platform packages get a README pointing to @openez-graph/cli.
+- Landing: the benchmark page and the home comparison are drawn as charts; the language list includes C, Zig, PHP, Kotlin, Swift and Dart.
+
 ### Removed
 
 - `openez setup windsurf`. Windsurf runs only inside its IDE, and OpenEZ setup now covers terminal agents only. An existing `~/.codeium/windsurf/mcp_config.json` entry is left as it is; delete the `openez` server there by hand if you no longer want it.
 
-### Changed
-
-- README and the npm package README: an Agent setup section for every supported CLI agent (command, config file it writes, how to check it, manual configuration), and the npm README no longer says Bun is required. Platform packages get a README pointing to @openez-graph/cli.
-- Landing: the benchmark page and the home comparison are drawn as charts; the language list includes C, Zig, PHP, Kotlin, Swift and Dart.
-
 ### Fixed
 
+- Parsing a large TS/JS file no longer takes minutes: symbol line numbers and nested-symbol checks were quadratic in file size. A generated 1.9 MB file with 29,000 functions now parses in under a second instead of about 66 seconds.
+- TS/JS code outside functions and classes (`describe`/`it` blocks, exported constants, top-level statements) is now chunked and searchable; import lines are left out. Run `openez reindex <path>` so `oxc-v8` rows rebuild.
 - Release workflow: npm publish read `npm-packages/cli-*` as a GitHub shorthand and failed for v1.8.0. Packages are now published by path, versions already on npm are skipped, and the workflow can be run by hand with a tag to publish only the npm packages of an existing release (executables come from that release, checksums verified).
+- A graph built while a full reindex was running was kept as current, with symbols missing; it is now rebuilt from the finished index.
+- `openez watch` and the MCP server's watcher no longer re-index after their own writes to `.openez/` (one edit could start several runs).
+- Removing files in an incremental index no longer scans the full-text index once per chunk (deleting a 300-chunk file: about 2.1 s to 50 ms).
+- File name search no longer rebuilds its path data on every query (30,000 files: 163 ms to 29 ms).
+- `openez setup <agent>` run from a subdirectory of a Git repository writes the agent's instructions and hooks at the repository root, where it registers the project, instead of in the subdirectory. Outside a Git repository it now says that nothing was registered and how to index the folder. Its output shows the project and the server command instead of the CLI's install folder.
+- CLI errors print only the message (`OPENEZ_DEBUG=1` adds the stack) instead of lines of bundled source in the standalone executable. `openez init`, `index` and `watch` refuse a symlinked `.openez` before registering the folder, and `openez init` lists skipped large files like `openez index`.
+- Install scripts: extracted files belong to the user running the script, a failed agent setup points to `openez setup --help`, and both scripts check build provenance for a version string they cannot read as a release version instead of treating it as an old release.
+- The MCP server and CLI no longer fail when a project's `.openez/workspace.json` is not a valid config (a half-written or hand-edited file); they fall back to the registry.
+- Install scripts treat a GitHub CLI older than 2.68, which cannot run `gh attestation verify --source-ref`, like a missing one (SHA-256 check and a notice) instead of refusing to install.
+- `pnpm dev` with `vite --host` no longer serves the dashboard's dev API token file, or this repository's own `.openez` index, to the network.
 
 ## [1.8.0] - 2026-12-16
 
@@ -503,7 +546,8 @@ Remediation release — index/graph correctness, data protection, and web flow f
 
 [1.5.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.4.0...v1.5.0
 [1.6.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.5.0...v1.6.0
-[Unreleased]: https://github.com/asta-nguyen/openez-graph/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/asta-nguyen/openez-graph/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.7.1...v1.8.0
 [1.7.1]: https://github.com/asta-nguyen/openez-graph/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.6.1...v1.7.0

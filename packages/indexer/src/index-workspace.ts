@@ -1,10 +1,19 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import fsSync from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { Worker } from "node:worker_threads";
 
-import { getDefaultSettings } from "@openez-graph/config";
-import { fastTokenCounter, type TokenCounter } from "@openez-graph/core";
+import { getDefaultSettings, isStandaloneExecutable } from "@openez-graph/config";
+import {
+  DEFAULT_SERIAL_PARSE_BYTES,
+  fastTokenCounter,
+  resolveFileSizeLimits,
+  resolveSerialParseBytes,
+  type FileSizeLimits,
+  type TokenCounter,
+} from "@openez-graph/core";
 import {
   createRegistryRepository,
   createWorkspaceRepository,
@@ -100,7 +109,7 @@ export function isSyntacticSelfCall(
   return SELF_RECEIVERS.has(receiver) && member === callerMember && caller.includes(".");
 }
 
-const PARSER_VERSION_OXC = "oxc-v7";
+const PARSER_VERSION_OXC = "oxc-v8";
 const PARSER_VERSION_NATIVE = "native-v12";
 const PARSER_VERSION_FALLBACK = "fallback-v13";
 /** Dart `export 'src/client.dart' show Client;` → the exported library. */
@@ -204,11 +213,11 @@ export function resetNativeParserCache(): void {
 }
 
 /**
- * Map a parser name (returned by `parseDocument`/`parseInline`) to the
+ * Map a parser name (returned by `parseDocument`/`parseTaskBatch`) to the
  * version tag stored in `parsed_documents.parser_version`. Native
  * tree-sitter results use `native-v9`, the fallback parser uses
  * `fallback-v9`, and every other parser (oxc, markdown, config, regex)
- * is grouped under `oxc-v6` since they share the same chunking/call-
+ * is grouped under `oxc-v8` since they share the same chunking/call-
  * extraction contract. Non-native tree-sitter/regex fallbacks for
  * Python/Go/Rust/Ruby/C++/C#/Java use `fallback-v9` so cache validation matches
  * the expected version when the native extension is unavailable.
@@ -518,23 +527,244 @@ function parseCachedImports(raw: string | null): {
   }
 }
 
-interface ParseTask {
+/** The part of a parse task a worker needs; `counter` is not cloneable. */
+export interface ParseWorkerTask {
   id: string;
   content: string;
   relativePath: string;
   absolutePath: string;
-  sizeBytes: number;
-  mtimeMs: number;
   targetTokens: number;
   overlapTokens: number;
+  /**
+   * Set for a file above `serialParseBytes`: the worker frees the file's AST garbage before it
+   * replies, so the next large file starts on a worker heap that is back to its normal size.
+   */
+  large?: boolean;
+}
+
+export interface ParseTask extends ParseWorkerTask {
+  sizeBytes: number;
+  mtimeMs: number;
   counter: TokenCounter;
 }
 
 type ParseResult = Awaited<ReturnType<typeof chunkDocument>>;
 
-async function parseInline(
+/**
+ * Parse one non-native file and bound its chunks exactly as the inline path
+ * does. Shared by the main thread and the parse worker so both produce
+ * identical results.
+ */
+export async function chunkAndBound(
+  task: ParseWorkerTask,
+  counter: TokenCounter = fastTokenCounter,
+): Promise<ParseResult> {
+  const indexed = await chunkDocument({
+    relativePath: task.relativePath,
+    absolutePath: task.absolutePath,
+    content: task.content,
+    targetTokens: task.targetTokens,
+    overlapTokens: task.overlapTokens,
+    counter,
+  });
+  if (indexed.kind === "code") {
+    indexed.chunks = boundChunks(indexed.chunks, task.targetTokens, task.overlapTokens, counter);
+  }
+  return indexed;
+}
+
+/** Below this many non-native tasks a worker pool costs more than it saves. */
+export const PARSE_WORKER_MIN_TASKS = 64;
+
+export interface ParseTasksOptions {
+  /** Override `PARSE_WORKER_MIN_TASKS` (tests force the worker path with 1). */
+  workerThreshold?: number;
+  /** Override the worker entry path (tests inject a recording or failing worker). */
+  workerEntry?: string;
+  /**
+   * Files larger than this many bytes are parsed by one worker at a time (setting
+   * `index.serial_parse_bytes`, default `DEFAULT_SERIAL_PARSE_BYTES`). Smaller files keep
+   * every worker busy meanwhile.
+   */
+  serialParseBytes?: number;
+}
+
+interface ParseWorkerReply {
+  id: string;
+  ok: boolean;
+  result?: ParseResult;
+}
+
+/** Marks a worker thread started by the parse pool (read by the standalone binary's entry). */
+export const PARSE_WORKER_DATA = { openezParseWorker: true } as const;
+
+/** Worker entry emitted next to the CLI bundle, the source file next to this module, or the binary itself. */
+function resolveParseWorkerEntry(): string | null {
+  // A compiled binary re-enters its own entry, which registers the embedded addons
+  // and then runs the parse worker when it sees PARSE_WORKER_DATA.
+  if (isStandaloneExecutable()) return Bun.main;
+  for (const name of ["parse-worker.cjs", "parse-worker.js", "parse-worker.ts"]) {
+    const candidate = path.join(__dirname, name);
+    if (fsSync.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+/** `OPENEZ_PARSE_WORKERS`: 0 or 1 disables workers; otherwise that many, capped at the task count. */
+function resolveParseWorkerCount(taskCount: number, threshold: number): number {
+  if (taskCount < threshold) return 0;
+  const raw = process.env.OPENEZ_PARSE_WORKERS;
+  if (raw !== undefined && raw !== "") {
+    const requested = Number(raw);
+    if (!Number.isFinite(requested) || requested <= 1) return 0;
+    return Math.min(Math.floor(requested), taskCount);
+  }
+  return Math.max(1, Math.min(os.availableParallelism() - 1, 8));
+}
+
+/**
+ * Run `tasks` through a pool of `workerCount` workers pulling from a shared
+ * queue (largest files first). A task whose parse fails in a worker, and the
+ * tasks left by a worker that cannot load or crashes, get no result here: the
+ * caller parses them inline, so an inline error surfaces exactly as before and
+ * no result is lost or duplicated.
+ *
+ * Memory: parsing a TS/JS file materializes its whole oxc AST as JS objects in
+ * the worker that parses it, a few hundred times the file's size for dense
+ * generated code. Because the queue starts with the largest files, every
+ * worker would otherwise begin on a large file at once and their peaks would
+ * add up. So a file larger than `serialParseBytes` needs the single
+ * "large-file slot": while one worker holds it, the other workers take the
+ * next small file from the end of the queue, or wait for the slot when only
+ * large files are left. The slot is freed when that parse replies or its
+ * worker fails, and the waiting workers then try again.
+ */
+function runParseWorkerPool(
+  tasks: ParseTask[],
+  workerCount: number,
+  workerEntry: string,
+  onResult: (id: string, result: ParseResult) => void,
+  serialParseBytes: number = DEFAULT_SERIAL_PARSE_BYTES,
+): Promise<void> {
+  const queue = [...tasks].sort((a, b) => b.sizeBytes - a.sizeBytes);
+  const isLarge = (task: ParseTask) => task.sizeBytes > serialParseBytes;
+
+  // Parsing a large file builds an AST of a few hundred times its size, so at most one worker
+  // parses a large file at a time. The others take small files meanwhile, or wait for the slot
+  // when only large files are left.
+  let largeInFlight = false;
+  const waiting: Array<() => void> = [];
+  const releaseLarge = () => {
+    largeInFlight = false;
+    for (const wake of waiting.splice(0)) wake();
+  };
+  /** The next task this worker may take, null when the queue is empty, "wait" when only large files remain and one is being parsed. */
+  const take = (): ParseTask | null | "wait" => {
+    if (queue.length === 0) return null;
+    if (!largeInFlight || !isLarge(queue[0]!)) return queue.shift()!;
+    // The queue is sorted largest first, so the small files are at the end.
+    const index = queue.findIndex((task) => !isLarge(task));
+    return index === -1 ? "wait" : queue.splice(index, 1)[0]!;
+  };
+
+  const stopWorker = (worker: Worker) => {
+    try {
+      void worker.terminate()?.catch?.(() => {});
+    } catch {
+      // already gone
+    }
+  };
+
+  const loops = Array.from(
+    { length: workerCount },
+    () =>
+      new Promise<void>((resolve) => {
+        let worker: Worker;
+        try {
+          worker = new Worker(workerEntry, { workerData: PARSE_WORKER_DATA });
+        } catch {
+          resolve();
+          return;
+        }
+        let current: ParseTask | null = null;
+        let finished = false;
+
+        const finish = () => {
+          if (finished) return;
+          finished = true;
+          stopWorker(worker);
+          resolve();
+        };
+
+        /** Clear the task in progress and free the large-file slot if it held it. */
+        const settle = (requeue: boolean) => {
+          const task = current;
+          current = null;
+          if (!task) return;
+          if (requeue) {
+            // Keep the queue sorted largest first.
+            const index = queue.findIndex((queued) => queued.sizeBytes < task.sizeBytes);
+            if (index === -1) queue.push(task);
+            else queue.splice(index, 0, task);
+          }
+          if (isLarge(task)) releaseLarge();
+        };
+
+        const fail = () => {
+          settle(true);
+          finish();
+        };
+
+        const pump = () => {
+          if (finished) return;
+          const next = take();
+          if (next === "wait") {
+            waiting.push(pump);
+            return;
+          }
+          if (!next) {
+            finish();
+            return;
+          }
+          current = next;
+          if (isLarge(next)) largeInFlight = true;
+          try {
+            const message: ParseWorkerTask = {
+              id: next.id,
+              content: next.content,
+              relativePath: next.relativePath,
+              absolutePath: next.absolutePath,
+              targetTokens: next.targetTokens,
+              overlapTokens: next.overlapTokens,
+              large: isLarge(next),
+            };
+            worker.postMessage(message);
+          } catch {
+            settle(true);
+            finish();
+          }
+        };
+
+        worker.on("error", fail);
+        worker.on("exit", fail);
+        worker.on("message", (reply: ParseWorkerReply) => {
+          settle(false);
+          if (finished) return;
+          // A failed parse is left out and retried inline by the caller.
+          if (reply.ok) onResult(reply.id, reply.result!);
+          pump();
+        });
+        pump();
+      }),
+  );
+
+  return Promise.all(loops).then(() => {});
+}
+
+export async function parseTaskBatch(
   tasks: ParseTask[],
   onProgress?: (done: number, total: number) => void,
+  options: ParseTasksOptions = {},
 ): Promise<Map<string, ParseResult>> {
   const results = new Map<string, ParseResult>();
 
@@ -651,29 +881,49 @@ async function parseInline(
     }
   }
 
-  // Parse remaining files (TS/JS, markdown, config) sequentially
-  for (const task of otherTasks) {
-    const indexed = await chunkDocument({
-      relativePath: task.relativePath,
-      absolutePath: task.absolutePath,
-      content: task.content,
-      targetTokens: task.targetTokens,
-      overlapTokens: task.overlapTokens,
-      counter: task.counter,
-    });
-    // Bound large symbol chunks (e.g. a 1000-line function) to the target
-    // token limit. The OxcParser creates one chunk per symbol, which can
-    // exceed the limit for very large functions.
-    if (indexed.kind === "code") {
-      indexed.chunks = boundChunks(
-        indexed.chunks,
-        task.targetTokens,
-        task.overlapTokens,
-        task.counter,
-      );
+  // Parse remaining files (TS/JS, markdown, config) in a worker pool when the
+  // batch is large enough. A custom token counter cannot cross the worker
+  // boundary, so such tasks always stay inline.
+  const workerEntry =
+    options.workerEntry === undefined ? resolveParseWorkerEntry() : options.workerEntry;
+  const workerCount = workerEntry
+    ? resolveParseWorkerCount(otherTasks.length, options.workerThreshold ?? PARSE_WORKER_MIN_TASKS)
+    : 0;
+  const useWorkers =
+    workerCount > 0 && otherTasks.every((task) => task.counter === fastTokenCounter);
+
+  if (useWorkers) {
+    process.stderr.write(
+      `[t]   parse-workers: ${workerCount} workers (${otherTasks.length} files)\n`,
+    );
+    // Completion order is not deterministic, so results are inserted into the
+    // returned Map in the original task order once the pool is done.
+    const completed = new Map<string, ParseResult>();
+    await runParseWorkerPool(
+      otherTasks,
+      workerCount,
+      workerEntry!,
+      (id, result) => {
+        completed.set(id, result);
+        onProgress?.(results.size + completed.size, tasks.length);
+      },
+      options.serialParseBytes,
+    );
+    // Tasks a worker failed to parse, or left behind by crashing or not loading,
+    // run inline with the exact same parsing code.
+    for (const task of otherTasks) {
+      if (completed.has(task.id)) continue;
+      completed.set(task.id, await chunkAndBound(task, task.counter));
+      onProgress?.(results.size + completed.size, tasks.length);
     }
-    results.set(task.id, indexed);
-    onProgress?.(results.size, tasks.length);
+    for (const task of otherTasks) {
+      results.set(task.id, completed.get(task.id)!);
+    }
+  } else {
+    for (const task of otherTasks) {
+      results.set(task.id, await chunkAndBound(task, task.counter));
+      onProgress?.(results.size, tasks.length);
+    }
   }
 
   return results;
@@ -692,6 +942,62 @@ function warnLegacyBrainConfig(rootPath: string): void {
   }
 }
 
+export {
+  MAX_CODE_FILE_BYTES_SETTING,
+  MAX_FILE_BYTES_SETTING,
+  resolveFileSizeLimits,
+  resolveMaxCodeFileBytes,
+  resolveMaxFileBytes,
+  resolveSerialParseBytes,
+  SERIAL_PARSE_BYTES_SETTING,
+  DEFAULT_SERIAL_PARSE_BYTES,
+  type FileSizeLimits,
+} from "@openez-graph/core";
+
+/** The size limit for one file: source code gets the lower code limit, never above the general one. */
+export function fileSizeLimitFor(relativePath: string, limits: FileSizeLimits): number {
+  return inferDocumentKind(relativePath).kind === "code"
+    ? Math.min(limits.maxCodeFileBytes, limits.maxFileBytes)
+    : limits.maxFileBytes;
+}
+
+export class FileTooLargeError extends Error {
+  constructor(
+    readonly filePath: string,
+    readonly bytes: number,
+  ) {
+    super(`File is larger than the indexing limit: ${filePath} (${bytes} bytes)`);
+  }
+}
+
+/**
+ * Reads a text file of at most `maxBytes`, so one huge file cannot exhaust memory. The read
+ * itself is bounded: a file that grows after the size check still stops at `maxBytes + 1`.
+ */
+export async function readFileWithinLimit(absolutePath: string, maxBytes: number): Promise<string> {
+  const handle = await fs.open(absolutePath, "r");
+  try {
+    const { size } = await handle.stat();
+    if (size > maxBytes) throw new FileTooLargeError(absolutePath, size);
+    let buffer = Buffer.allocUnsafe(Math.min(size, maxBytes) + 1);
+    let total = 0;
+    for (;;) {
+      if (total === buffer.length) {
+        const grown = Buffer.allocUnsafe(Math.min(buffer.length * 2, maxBytes + 1));
+        buffer.copy(grown, 0, 0, total);
+        buffer = grown;
+      }
+      const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) throw new FileTooLargeError(absolutePath, total);
+    }
+    return buffer.toString("utf8", 0, total);
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function indexWorkspace(input: {
   workspaceId?: string;
   rootPath?: string;
@@ -707,6 +1013,21 @@ export async function indexWorkspace(input: {
   let indexingOwnerToken: string | undefined;
   let indexingHeartbeat: ReturnType<typeof setInterval> | undefined;
   let indexingLeaseLost = false;
+  let invalidation: "parser" | "artifacts" | undefined;
+
+  // A reader can build from the reset or partially written index, even on a failed run.
+  const invalidatePartialGraph = async () => {
+    if (invalidation !== "artifacts" || !registry || !claimedWorkspaceId) return;
+    const current = await registry.getWorkspace(claimedWorkspaceId);
+    if (!current || current.indexBuildOwner !== indexingOwnerToken) return;
+    if (
+      current.graphStatus === "running" ||
+      (current.graphStatus === "completed" && current.graphGeneration === current.indexGeneration)
+    ) {
+      await registry.invalidateWorkspaceGraph(claimedWorkspaceId);
+    }
+  };
+
   try {
     const activeRegistry = createRegistryRepository();
     registry = activeRegistry;
@@ -775,12 +1096,10 @@ export async function indexWorkspace(input: {
     const chunkingFingerprint = hashContent(JSON.stringify(settings.chunking));
     const forceRechunk =
       runMode === "incremental" && repo.getMeta("chunking_fingerprint") !== chunkingFingerprint;
-    let graphInvalidated = false;
 
-    const invalidateGraph = async () => {
-      if (graphInvalidated) return;
-      await activeRegistry.invalidateWorkspaceGraph(workspace.id);
-      graphInvalidated = true;
+    const invalidateGraph = async (reason: "parser" | "artifacts") => {
+      if (!invalidation) await activeRegistry.invalidateWorkspaceGraph(workspace.id);
+      if (invalidation !== "artifacts") invalidation = reason;
     };
 
     const reportProgress = async (message: string, progress: number) => {
@@ -790,13 +1109,13 @@ export async function indexWorkspace(input: {
     if (runMode === "full") {
       await assertIndexingLease();
       repo.resetIndexArtifacts();
-      await invalidateGraph();
+      await invalidateGraph("artifacts");
     }
 
     // A parser upgrade changes what the graph holds (new edge kinds, better
     // call extraction) even when no file changed: rebuild it once.
     if (repo.getMeta("graph_parser_versions") !== GRAPH_PARSER_VERSIONS) {
-      await invalidateGraph();
+      await invalidateGraph("parser");
       repo.setMeta("graph_parser_versions", GRAPH_PARSER_VERSIONS);
     }
 
@@ -804,31 +1123,53 @@ export async function indexWorkspace(input: {
 
     await reportProgress("Scanning workspace files...", 5);
 
-    const files = await scanWorkspaceFiles({
+    const scannedFiles = await scanWorkspaceFiles({
       rootPath: workspace.rootPath,
       include: includeGlobs,
       exclude: excludeGlobs,
     });
     await assertIndexingLease();
 
+    // Files over the size limit are left out like ignored files, so an earlier copy is removed.
+    const sizeLimits = await resolveFileSizeLimits(activeRegistry);
+    const { maxFileBytes, maxCodeFileBytes } = sizeLimits;
+    const skippedLargeFiles: Array<{ path: string; bytes: number; limit: number }> = [];
+    let files = scannedFiles.filter((file) => {
+      const limit = fileSizeLimitFor(file.relativePath, sizeLimits);
+      if (file.sizeBytes <= limit) return true;
+      skippedLargeFiles.push({ path: file.relativePath, bytes: file.sizeBytes, limit });
+      return false;
+    });
+
     const existingDocuments = await repo.listDocuments();
     const existingDocumentsByPath = new Map(
       existingDocuments.map((document) => [normalizeRelativePath(document.path), document]),
     );
 
-    if (runMode === "incremental") {
-      const scannedPaths = new Set(files.map((file) => normalizeRelativePath(file.relativePath)));
-      let deletedAny = false;
-      for (const document of existingDocuments) {
-        if (!scannedPaths.has(normalizeRelativePath(document.path))) {
+    const removeDocuments = async (removed: typeof existingDocuments) => {
+      if (removed.length === 0) return;
+      // The FTS delete trigger scans chunks_fts once per chunk (chunk_id is UNINDEXED):
+      // drop it, clear stale FTS rows once, restore it, all in one transaction so an
+      // interrupted run rolls back with chunks and FTS still in step.
+      await repo.transaction(async () => {
+        repo.dropFtsTriggers();
+        for (const document of removed) {
           await resetDocumentArtifacts(repo, document.id);
           await repo.deleteDocument(document.id);
-          deletedAny = true;
         }
-      }
-      if (deletedAny) {
-        await invalidateGraph();
-      }
+        repo.deleteStaleFtsRows();
+        repo.restoreFtsTriggersOnly({ withinTransaction: true });
+      });
+      await invalidateGraph("artifacts");
+    };
+
+    if (runMode === "incremental") {
+      const scannedPaths = new Set(files.map((file) => normalizeRelativePath(file.relativePath)));
+      await removeDocuments(
+        existingDocuments.filter(
+          (document) => !scannedPaths.has(normalizeRelativePath(document.path)),
+        ),
+      );
     }
 
     const workspaceFileResolver = createWorkspaceFileResolver(
@@ -889,26 +1230,53 @@ export async function indexWorkspace(input: {
       );
       const _T1 = Date.now();
       const fileContents = new Map<string, string>();
+      const grewPastLimit = new Set<string>();
       const READ_CONCURRENCY = 32;
       let readIndex = 0;
       async function readWorker() {
         while (readIndex < filesToRead.length) {
-          const i = readIndex++;
-          fileContents.set(
-            filesToRead[i].relativePath,
-            await fs.readFile(filesToRead[i].absolutePath, "utf8"),
-          );
+          const file = filesToRead[readIndex++]!;
+          try {
+            fileContents.set(
+              file.relativePath,
+              await readFileWithinLimit(
+                file.absolutePath,
+                fileSizeLimitFor(file.relativePath, sizeLimits),
+              ),
+            );
+          } catch (error) {
+            // Grew past the limit since the scan: skip it like the scan would have.
+            if (!(error instanceof FileTooLargeError)) throw error;
+            grewPastLimit.add(normalizeRelativePath(file.relativePath));
+            skippedLargeFiles.push({
+              path: file.relativePath,
+              bytes: error.bytes,
+              limit: fileSizeLimitFor(file.relativePath, sizeLimits),
+            });
+          }
         }
       }
       await Promise.all(
         Array.from({ length: Math.min(READ_CONCURRENCY, filesToRead.length) }, () => readWorker()),
       );
+      if (grewPastLimit.size > 0) {
+        // Like a scan-time skip: the file leaves the scanned set and its earlier copy is removed.
+        files = files.filter(
+          (file) => !grewPastLimit.has(normalizeRelativePath(file.relativePath)),
+        );
+        await removeDocuments(
+          existingDocuments.filter((document) =>
+            grewPastLimit.has(normalizeRelativePath(document.path)),
+          ),
+        );
+      }
 
       // ── Phase 2b: Verify content hash for changed files ──
       process.stderr.write(`[t] phase2 file-read: ${Date.now() - _T1}ms\n`);
       const _T2 = Date.now();
       for (const file of filesToRead) {
-        const content = fileContents.get(file.relativePath)!;
+        const content = fileContents.get(file.relativePath);
+        if (content === undefined) continue;
         const contentHash = hashContent(content);
         const existingDocument = existingDocumentsByPath.get(
           normalizeRelativePath(file.relativePath),
@@ -948,19 +1316,23 @@ export async function indexWorkspace(input: {
         `[t] phase2b hash-check: ${Date.now() - _T2}ms (${parseTasks.length} to parse)\n`,
       );
       const _T3 = Date.now();
-      const parseResults = await parseInline(parseTasks, (done, total) => {
-        reportProgress(
-          `Parsing ${done}/${total} files...`,
-          Math.min(50, 10 + Math.round((done / Math.max(total, 1)) * 40)),
-        );
-      });
+      const parseResults = await parseTaskBatch(
+        parseTasks,
+        (done, total) => {
+          reportProgress(
+            `Parsing ${done}/${total} files...`,
+            Math.min(50, 10 + Math.round((done / Math.max(total, 1)) * 40)),
+          );
+        },
+        { serialParseBytes: await resolveSerialParseBytes(activeRegistry) },
+      );
 
       // A true no-op never changes SQLite write pragmas or FTS triggers.
       process.stderr.write(`[t] phase3 parse: ${Date.now() - _T3}ms\n`);
       await assertIndexingLease();
       const _T4 = Date.now();
       if (parseTasks.length > 0) {
-        await invalidateGraph();
+        await invalidateGraph("artifacts");
         // ── Phase 4: Write all results to DB (main thread, transactioned) ──
         bulkWriteMode = true;
         repo.setOptimizedWriteMode(true);
@@ -1159,6 +1531,8 @@ export async function indexWorkspace(input: {
         embeddingsWritten: 0,
       });
 
+      await invalidatePartialGraph();
+
       const docCount = await repo.getDocumentCount();
       const chunkCountResult = await repo.getChunkCount();
       const nodeCount = await repo.getNodeCount();
@@ -1203,9 +1577,6 @@ export async function indexWorkspace(input: {
         errorMessage,
       });
 
-      if (indexingOwnerToken) {
-        await activeRegistry.failIndexing(workspace.id, indexingOwnerToken, errorMessage);
-      }
       throw error;
     }
 
@@ -1219,7 +1590,26 @@ export async function indexWorkspace(input: {
       chunksWritten,
       embeddingsWritten: 0,
       embeddingFailures: 0,
+      maxFileBytes,
+      maxCodeFileBytes: Math.min(maxCodeFileBytes, maxFileBytes),
+      skippedLargeFiles: skippedLargeFiles.sort((left, right) =>
+        left.path.localeCompare(right.path),
+      ),
     };
+  } catch (error) {
+    if (registry && claimedWorkspaceId && indexingOwnerToken) {
+      try {
+        await invalidatePartialGraph();
+        await registry.failIndexing(
+          claimedWorkspaceId,
+          indexingOwnerToken,
+          error instanceof Error ? error.message : String(error),
+        );
+      } catch {
+        // Preserve the original error; the finally block retries lease release.
+      }
+    }
+    throw error;
   } finally {
     if (indexingHeartbeat) clearInterval(indexingHeartbeat);
     if (registry && indexingClaimed && claimedWorkspaceId) {
@@ -1286,7 +1676,7 @@ export async function buildGraphGeneration(
   }
 
   // Read file contents
-  const fs = await import("node:fs/promises");
+  const sizeLimits = await resolveFileSizeLimits();
 
   // Split documents: native-parseable (python/go/rust/ruby/csharp/cpp/java) vs registry-parseable
   const NATIVE_LANGS = new Set(["python", "go", "rust", "ruby", "csharp", "cpp", "java"]);
@@ -1358,7 +1748,10 @@ export async function buildGraphGeneration(
     }
 
     try {
-      const content = await fs.readFile(doc.absolutePath, "utf8");
+      const content = await readFileWithinLimit(
+        doc.absolutePath,
+        fileSizeLimitFor(doc.path, sizeLimits),
+      );
       const parsed = await parseDocument({
         relativePath: doc.path,
         absolutePath: doc.absolutePath,
@@ -1440,7 +1833,10 @@ export async function buildGraphGeneration(
       const batchDocPaths: string[] = [];
       for (const doc of nativeToParse) {
         try {
-          const content = await fs.readFile(doc.absolutePath, "utf8");
+          const content = await readFileWithinLimit(
+            doc.absolutePath,
+            fileSizeLimitFor(doc.path, sizeLimits),
+          );
           const lang = doc.language ?? inferDocumentKind(doc.path).language ?? "text";
           batchItems.push({ language: nativeBatchLanguage(lang, doc.path), content });
           batchDocPaths.push(doc.path);
@@ -1520,7 +1916,10 @@ export async function buildGraphGeneration(
     for (const doc of nativeToParse) {
       if (parsedFiles.has(doc.path)) continue;
       try {
-        const content = await fs.readFile(doc.absolutePath, "utf8");
+        const content = await readFileWithinLimit(
+          doc.absolutePath,
+          fileSizeLimitFor(doc.path, sizeLimits),
+        );
         const parsed = await parseDocument({
           relativePath: doc.path,
           absolutePath: doc.absolutePath,
@@ -1651,7 +2050,10 @@ export async function buildGraphGeneration(
               if (parsedFiles.get(file)?.language === "dart") {
                 let source = "";
                 try {
-                  source = fsSync.readFileSync(path.join(rootPath, file), "utf8");
+                  const absolute = path.join(rootPath, file);
+                  if (fsSync.statSync(absolute).size <= fileSizeLimitFor(file, sizeLimits)) {
+                    source = fsSync.readFileSync(absolute, "utf8");
+                  }
                 } catch {
                   // Unreadable files re-export nothing.
                 }
@@ -1799,14 +2201,10 @@ export async function buildGraphGeneration(
     symCount: number;
   }> = [];
 
-  // Map: filePath -> doc.id (for chunk lookups)
-  const docIdByPath = new Map<string, string>();
-  for (const doc of graphDocs) {
-    docIdByPath.set(doc.path, doc.id);
-  }
+  const docByPath = new Map(graphDocs.map((doc) => [doc.path, doc]));
 
   for (const [filePath, parsed] of parsedFiles) {
-    const doc = graphDocs.find((d) => d.path === filePath);
+    const doc = docByPath.get(filePath);
     if (!doc) continue;
     const language = parsed.language ?? doc.language ?? "text";
     if (language === "go" && isGoVendorPath(filePath)) continue;

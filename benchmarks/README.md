@@ -5,6 +5,11 @@ repeat it. Date: December 2026. OpenEZ: this repository's `beta` branch, no embe
 (`EMBEDDING_PROVIDER=none`). CodeGraph: `@colbymchenry/codegraph` 1.6.7, telemetry off. Graphify:
 the `graphifyy` pip package with `graphify extract . --code-only`, which makes no LLM calls.
 
+OpenEZ's full index times, index sizes, callers scores and retrieval scores were measured again
+on v1.9.0 (median of three runs on one Linux machine). The callers and retrieval scores did not change
+except the excalidraw concept suite; one-file update and query times and the other tools' numbers
+are from the first run.
+
 | Repo       | Language   | Commit    |
 | ---------- | ---------- | --------- |
 | excalidraw | TypeScript | `0d01218` |
@@ -73,12 +78,13 @@ grep counts for the symbols match.
 
 | Tool      | Full index | One-file update | Index size |
 | --------- | ---------: | --------------: | ---------: |
-| OpenEZ    |       29 s |           1.7 s |     627 MB |
+| OpenEZ    |       28 s |           1.7 s |     626 MB |
 | CodeGraph |       90 s |           8.2 s |     546 MB |
 | Graphify  |      105 s |            66 s |     343 MB |
 
-One run each (zed is large); update is the median of three for OpenEZ and CodeGraph, one run for
-Graphify (`graphify update .`). OpenEZ's misses before this were calls inside macros
+Full index is the median of three runs for OpenEZ (v1.9.0) and one run for CodeGraph and Graphify
+(zed is large); update is the median of three for OpenEZ and CodeGraph, one run for Graphify
+(`graphify update .`). OpenEZ's misses before this were calls inside macros
 (`assert_eq!(f(x), …)`), method calls on a local or a field (`editor.f()`), calls on a call result
 (`a().f()`), and calls into another workspace crate. The one remaining miss is a method on a call
 result in another crate, which OpenEZ does not place by name because builder types from
@@ -107,7 +113,7 @@ that name.
 
 | Tool      | Full index | One-file update | Index size |
 | --------- | ---------: | --------------: | ---------: |
-| OpenEZ    |      6.8 s |           0.4 s |     127 MB |
+| OpenEZ    |      7.0 s |           0.4 s |     106 MB |
 | CodeGraph |       13 s |           4.8 s |     117 MB |
 | Graphify  |       20 s |            16 s |      98 MB |
 
@@ -121,7 +127,7 @@ type. The fallback never fires for a value whose type comes from outside the wor
 such a value, for a package outside the workspace (`binary.PutUvarint`), or from non-test code into
 a `_test.go` file. The 6 calls OpenEZ still misses sit in function literals inside a package-level
 `var` initializer, which OpenEZ does not attribute to any caller. Full index went from 5.2 s to
-6.8 s with the type work.
+6.8 s with the type work (7.0 s on v1.9.0).
 
 ### Finding the right file
 
@@ -132,7 +138,7 @@ expected file. Tokens: size of the text an agent would read.
 
 | Repo       | Suite (questions) | OpenEZ R@5 / MRR | CodeGraph context | CodeGraph explore | Graphify    |
 | ---------- | ----------------- | ---------------- | ----------------- | ----------------- | ----------- |
-| excalidraw | concept (12)      | 0.67 / 0.46      | 0.33 / 0.13       | 0.42 / 0.26       | 0.33 / 0.25 |
+| excalidraw | concept (12)      | 0.75 / 0.48      | 0.33 / 0.13       | 0.42 / 0.26       | 0.33 / 0.25 |
 |            | identifiers (6)   | 1.00 / 1.00      | 1.00 / 0.81       | 1.00 / 1.00       | 0.83 / 0.83 |
 |            | relations (6)     | 1.00 / 1.00      | 0.50 / 0.15       | 1.00 / 0.50       | 0.83 / 0.38 |
 | fastapi    | concept (12)      | 0.75 / 0.56      | 0.58 / 0.39       | 0.50 / 0.45       | 0.58 / 0.40 |
@@ -141,7 +147,7 @@ expected file. Tokens: size of the text an agent would read.
 
 | Repo, concept suite | OpenEZ tokens, p50 latency | CodeGraph context | CodeGraph explore | Graphify      |
 | ------------------- | -------------------------- | ----------------- | ----------------- | ------------- |
-| excalidraw          | 3,806, 48 ms               | 1,110, 552 ms     | 6,267, 450 ms     | 1,741, 922 ms |
+| excalidraw          | 3,780, 48 ms               | 1,110, 552 ms     | 6,267, 450 ms     | 1,741, 922 ms |
 | fastapi             | 2,497, 50 ms               | 1,626, 464 ms     | 5,489, 413 ms     | 1,481, 1.2 s  |
 
 CodeGraph and Graphify latency includes starting their CLI for each question; OpenEZ runs in
@@ -158,10 +164,10 @@ next graph query.
 
 | Repo       | Tool      | Full index | First graph query | One-file update | Index size |
 | ---------- | --------- | ---------: | ----------------: | --------------: | ---------: |
-| excalidraw | OpenEZ    |      3.5 s |            0.45 s |          0.31 s |      64 MB |
+| excalidraw | OpenEZ    |      2.4 s |            0.45 s |          0.31 s |      78 MB |
 |            | CodeGraph |      8.2 s |                 – |          1.79 s |      71 MB |
 |            | Graphify  |     21.5 s |                 – |           8.5 s |      16 MB |
-| fastapi    | OpenEZ    |      4.4 s |            0.64 s |          0.79 s |      86 MB |
+| fastapi    | OpenEZ    |      3.5 s |            0.64 s |          0.79 s |      85 MB |
 |            | CodeGraph |      5.7 s |                 – |          2.08 s |      36 MB |
 |            | Graphify  |     14.5 s |                 – |          10.8 s |      37 MB |
 

@@ -110,6 +110,116 @@ describe("graph lifecycle persistence", () => {
     expect(reopened?.indexGeneration).toBe((before?.indexGeneration ?? -1) + 1);
   });
 
+  it("does not keep a graph built mid-reindex as current once the index commits", async () => {
+    fs.writeFileSync(
+      path.join(workspaceRoot, "symbol.ts"),
+      "export function importantSymbol() { return 1; }\n",
+    );
+    const registry = createRegistryRepository();
+    const workspace = await registry.ensureWorkspace({ rootPath: workspaceRoot });
+    await indexWorkspace({ workspaceId: workspace.id });
+    await ensureGraphReady(workspace.id);
+
+    // A reader builds the graph between the full reset and the replacement writes.
+    let readDuringIndex = false;
+    await indexWorkspace({
+      workspaceId: workspace.id,
+      mode: "full",
+      onProgress: async ({ message }) => {
+        if (readDuringIndex || !message.startsWith("Scanning workspace files")) return;
+        readDuringIndex = true;
+        await ensureGraphReady(workspace.id);
+      },
+    });
+    expect(readDuringIndex).toBe(true);
+
+    await ensureGraphReady(workspace.id);
+    const after = await registry.getWorkspace(workspace.id);
+    expect(after?.graphStatus).toBe("completed");
+    expect(after?.graphGeneration).toBe(after?.indexGeneration);
+    const repo = createWorkspaceRepository(workspaceRoot);
+    const labels = (await repo.queryRaw("SELECT label FROM graph_nodes")).map((row) =>
+      String(row.label),
+    );
+    expect(labels.some((label) => label.includes("importantSymbol"))).toBe(true);
+  });
+
+  it("discards a mid-reindex graph even if finalization fails after writes commit", async () => {
+    fs.writeFileSync(
+      path.join(workspaceRoot, "symbol.ts"),
+      "export function importantSymbol() {}\n",
+    );
+    const registry = createRegistryRepository();
+    const { id } = await registry.ensureWorkspace({ rootPath: workspaceRoot });
+    await expect(
+      indexWorkspace({
+        workspaceId: id,
+        mode: "full",
+        onProgress: async ({ progress }) => {
+          if (progress === 5) await ensureGraphReady(id);
+          if (progress === 98) throw new Error("finalization failed");
+        },
+      }),
+    ).rejects.toThrow("finalization failed");
+
+    expect((await registry.getWorkspace(id))?.indexingStatus).toBe("failed");
+    await ensureGraphReady(id);
+    const repo = createWorkspaceRepository(workspaceRoot);
+    expect(
+      await repo.queryRaw("SELECT label FROM graph_nodes WHERE label = 'importantSymbol'"),
+    ).toHaveLength(1);
+  });
+
+  it("keeps a graph built during a parser-only refresh", async () => {
+    fs.writeFileSync(path.join(workspaceRoot, "symbol.ts"), "export function symbol() {}\n");
+    const registry = createRegistryRepository();
+    const { id } = await registry.ensureWorkspace({ rootPath: workspaceRoot });
+    await indexWorkspaceWithGraph({ workspaceId: id });
+    const before = (await registry.getWorkspace(id))!;
+    createWorkspaceRepository(workspaceRoot).setMeta("graph_parser_versions", "outdated");
+
+    await indexWorkspace({
+      workspaceId: id,
+      onProgress: async ({ progress }) => {
+        if (progress === 5) await ensureGraphReady(id);
+      },
+    });
+
+    const after = (await registry.getWorkspace(id))!;
+    expect(after.indexGeneration).toBe(before.indexGeneration + 1);
+    expect(after.graphStatus).toBe("completed");
+    expect(after.graphGeneration).toBe(after.indexGeneration);
+  });
+
+  it("stops a graph build still running when the reindex commits from publishing", async () => {
+    fs.writeFileSync(path.join(workspaceRoot, "symbol.ts"), "export function symbol() {}\n");
+    const registry = createRegistryRepository();
+    const workspace = await registry.ensureWorkspace({ rootPath: workspaceRoot });
+    await indexWorkspace({ workspaceId: workspace.id });
+
+    // Another process claims a build of the mid-reindex generation and is still running.
+    let claimedGeneration = 0;
+    await indexWorkspace({
+      workspaceId: workspace.id,
+      mode: "full",
+      onProgress: async ({ message }) => {
+        if (claimedGeneration || !message.startsWith("Scanning workspace files")) return;
+        claimedGeneration = (await registry.getWorkspace(workspace.id))!.indexGeneration;
+        const lease = new Date(Date.now() + 60_000).toISOString();
+        expect(await registry.tryClaimGraphBuild(workspace.id, "other", lease)).not.toBeNull();
+      },
+    });
+
+    const after = await registry.getWorkspace(workspace.id);
+    expect(after?.indexGeneration).toBeGreaterThan(claimedGeneration);
+    const published = await registry.completeGraphBuild(workspace.id, "other", claimedGeneration, {
+      nodeCount: 0,
+      edgeCount: 0,
+      completedAt: new Date().toISOString(),
+    });
+    expect(published).toBe(false);
+  });
+
   it("coalesces deletion and source changes into one graph generation", async () => {
     const deletedSource = path.join(workspaceRoot, "deleted.ts");
     const changedSource = path.join(workspaceRoot, "changed.ts");

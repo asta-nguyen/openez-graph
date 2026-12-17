@@ -56,6 +56,18 @@ function headerKeys(line: string): string[] | undefined {
   return keys;
 }
 
+/**
+ * Copies parsed TOML into null-prototype objects so two configs compare by content alone.
+ * smol-toml returns null-prototype tables, while the entry we add is an ordinary object.
+ */
+function toComparable(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(toComparable);
+  if (value === null || typeof value !== "object" || value instanceof Date) return value;
+  const copy: Record<string, unknown> = Object.create(null);
+  for (const [key, child] of Object.entries(value)) copy[key] = toComparable(child);
+  return copy;
+}
+
 function isCommentOrBlank(line: string): boolean {
   const trimmed = line.trim();
   return trimmed === "" || trimmed.startsWith("#");
@@ -120,12 +132,12 @@ export function upsertCodexMcpServerText(
   } catch {
     return undefined;
   }
-  return isDeepStrictEqual(actual, expected) ? result : undefined;
+  return isDeepStrictEqual(toComparable(actual), toComparable(expected)) ? result : undefined;
 }
 
 export async function setupCodex(rootPath: string): Promise<void> {
   const resolvedPath = resolveProjectDir(rootPath);
-  const { command, args, repoRoot } = resolveCliInvocation();
+  const { command, args } = resolveCliInvocation();
   const label = MCP_SERVER_LABEL;
 
   const codexHome = getCodexHome();
@@ -160,7 +172,8 @@ export async function setupCodex(rootPath: string): Promise<void> {
 
   console.log(`Codex MCP server configured: '${label}'`);
   console.log("  Mode:    shared multi-workspace MCP");
-  console.log(`  Repo:    ${repoRoot}`);
+  console.log(`  Project: ${resolvedPath}`);
+  console.log(`  Server:  ${[command, ...args].join(" ")}`);
   console.log(`  Config:  ${configPath}`);
   console.log(`  Rules:   ${instructionsPath}`);
   console.log(`  Hook:    ${hooksPath} (code_query reminder at session start)`);

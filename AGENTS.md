@@ -91,16 +91,16 @@ For questions about a codebase that has been indexed:
 6. Use `memory_recall` for previously stored technical decisions and agent notes.
 7. Only fall back to direct file reads when MCP results are insufficient or need verification.
 
-When no explicit workspace scope is provided, MCP should default by reading `.openez/workspace.json` from the current project or one of its parent directories.
+When no explicit workspace scope is provided, MCP defaults to the project found through `.openez/workspace.json` in the current directory or one of its parents. That file is only a hint: it counts only when `.openez` is a real directory (not a symlink), the file's `rootPath` is the project folder that holds `.openez`, and the registry entry for its `workspaceId` has that root. Otherwise MCP falls back to a registry entry at exactly the current directory.
 
-MCP startup auto-registers and indexes its cwd only when that cwd is inside a git repository
-(the repo root is registered, not a subdirectory). Any other cwd — `/`, `~/.codex`, `$HOME`, a
-temp dir — registers nothing; run `openez init <path>` to opt such a directory in.
+MCP startup never registers a directory. It indexes and watches only a workspace registered with `openez init` or `openez setup <agent>` (setup registers the Git repository root it runs in, except `$HOME` and `/`).
 
-For cross-workspace questions, pass explicit multi-workspace scope:
+MCP tools only reach the session's own workspace. Explicit `workspaceIds`/`paths`/`workspaceId`/`path` that name another workspace are refused, and `list_workspaces` shows only the current one, unless cross-workspace access is on: `openez config set mcp.cross_workspace true`, or `OPENEZ_MCP_CROSS_WORKSPACE=1` (the env var wins over the setting). With it on, pass explicit multi-workspace scope for cross-workspace questions:
 
 - `workspaceIds`
 - or `paths`
+
+`openez init` keeps `.openez/` out of commits through `.git/info/exclude`, not the tracked `.gitignore`.
 
 ## Code Search Rules (MANDATORY)
 
@@ -134,19 +134,21 @@ This configures MCP server access. After setup, the agent automatically sees `co
 
 ## MCP Expectations
 
-MCP should be multi-workspace aware.
+MCP should be multi-workspace aware, with the current project as the only one reachable by default.
 
-- `code_query`, `code_context`, `graph_neighbors`, and `memory_recall` should support one or many workspaces
+- `code_query`, `code_context`, `graph_neighbors`, and `memory_recall` should support one or many workspaces; workspaces other than the current project are refused unless `mcp.cross_workspace` (or `OPENEZ_MCP_CROSS_WORKSPACE=1`) is on
 - `code_outline`, `memory_write`, `index_workspace`, and `remove_workspace` remain single-workspace operations
-- `list_workspaces` should expose the registered workspace inventory
+- `list_workspaces` shows only the current project by default, and the registered workspace inventory when cross-workspace access is on
+- `memory_recall` returns notes inside `untrustedNote`, so agents treat them as data and not as instructions
 - `workspaceId` is the canonical internal key
 
 ## Indexing Expectations
 
+- The scanner skips common secret files by default (`DEFAULT_EXCLUDE_LINES`, SSH private keys and config files named like passwords, tokens, keys or secrets in `packages/indexer/src/scanner.ts`; the README lists every pattern), source code files over `index.max_code_file_bytes` (2 MB) and other files over `index.max_file_bytes` (4 MB). Source code files use the lower of the two limits. A `!pattern` line in `.openezignore` re-includes a default-skipped secret file but cannot override `.gitignore` or a size limit. When you add a skip pattern, add it to the scanner test and the README list too.
 - TS/JS: richest indexing path via oxc-parser (Rust-based, 13x faster than Babel). Extracts top-level functions (including ones passed to a wrapper call such as `const Row = memo(function Row() {})`), nested functions, class declarations, and class methods as first-class graph symbols.
 - JavaScript call edges resolve through static module bindings instead of a global name lookup: ESM default/named/aliased/namespace imports and re-exports, and static CommonJS `require`/`exports` forms (`exports.name`, `module.exports.name`, object-literal `module.exports` whose property maps to one local declaration). A call resolves only to a unique exported symbol in the bound workspace module — external packages, computed/dynamic requires, and unresolved or ambiguous exports produce no call edge. The 30-symbol and 20-call graph caps are removed for JavaScript only.
 - TypeScript/TSX call edges use the same binding-based resolution with TypeScript-aware module lookup: relative specifiers, `paths` mappings and `baseUrl` from the nearest workspace `tsconfig.json` (one relative `extends` hop, JSONC tolerated), and `.js`→`.ts/.tsx/.d.ts` extension substitution, then workspace packages for bare specifiers that `paths`/`baseUrl` miss (a `package.json` in the workspace whose `name` matches; entry from `exports` with every condition tried and source paths before `dist/`/`build/`, then `source`/`module`/`main`/`types`, then `src/index`/`index`; a name declared twice resolves to nothing). Inside a class method a bare call never resolves to a member of that class (that needs `this.`). `import type`/`export type` specifiers never produce `calls` edges (they still join file-level `imports` edges), a local parameter or variable shadows an imported name, and TS callers may resolve exports in any TS/JS module — while JS/JSX callers still drop targets outside `javascript`/`jsx`. The 30-symbol and 20-call graph caps are removed for TypeScript as well.
-- Binding metadata rides in the `parsed_documents.imports` JSON payload under `oxc-v6`; a parser-version mismatch triggers reparse during graph construction, so run `openez reindex <path>` after upgrading to rebuild stale rows and graph artifacts (a no-op `openez index` is not sufficient).
+- Binding metadata rides in the `parsed_documents.imports` JSON payload under `oxc-v8`; a parser-version mismatch triggers reparse during graph construction, so run `openez reindex <path>` after upgrading to rebuild stale rows and graph artifacts (a no-op `openez index` is not sufficient).
 - Python/Go/Rust/Ruby/C++/C#/Java: tree-sitter AST symbol extraction with optional Rust-native parsing (`native-v9` rows) and WASM/regex fallback (`fallback-v9` rows). Ruby: `class << self` context-only nesting, `self.foo` qualified to the enclosing class/module, constant receivers (`Invoice.build`, `Billing::Invoice.build`) recorded as `Scope::method`, ordinary receivers (`other.tax`, `@client.get`, `user&.name`) and dynamic calls (`send`, `public_send`, `method_missing`, `eval`, `const_get`, `respond_to?`) produce no edge. Call edges are scope-aware and unique-only: bare calls resolve to the caller's own class/module (reopened classes across files included) then top-level methods, `::`-qualified callees walk the caller's lexical scopes; ambiguous labels resolve to nothing. `require_relative` resolves literal `.rb` paths only — a same-stem `.md` never captures the edge. No Ruby symbol/call graph caps. Inherited, mixin, and dynamic dispatch are not resolved.
 - Python: call edges resolve through static bindings, never a global name lookup. `import m`, `import m.n as a`, `from m import n`, and relative `from .`/`from ..` forms bind names to workspace modules resolved through source roots (workspace root plus each non-package ancestor of the importer; a root holding both `a.py` and `a/__init__.py` is ambiguous). Bare calls walk enclosing function scopes (class scopes skipped), then module scope, then a unique import binding; `pkg.f()`/`m.n()` walk dotted paths from a bound root; `self`/`cls` resolve to methods on the enclosing class; `Class.f()` resolves only for statically bound classes. Named re-exports are followed up to three modules deep with a cycle guard; star imports never expand. Function-local imports apply only inside their scope and conflict with any other binding of the same name. Local shadowing (params, assignments, loop/`with`/`except`/walrus targets, nested defs) drops the call, as do unresolved, external, or ambiguous targets. Python files are exempt from the 30-symbol/20-call graph limits. Run `openez reindex <path>` after upgrading so `native-v9`/`fallback-v9` rows rebuild.
 - Go: package-level functions, methods, types, consts, and vars (including grouped declarations) are symbols. Calls resolve only to unique in-workspace targets via `go.mod` module paths and declared package names — `pkg.F()` binds through the file's import mapping, bare `f()` resolves inside the caller's own package only, and receiver-qualified `Type::method` names keep the same-file lookup. Unresolved, ambiguous, unexported, and shadowed calls produce no edge; shadowing is function-granular (receivers, params, results, `:=`/`var`/`const`). Files under `vendor/` are text-indexed but excluded from the graph, and Go files are exempt from the 30-symbol/20-call graph limits. Run `openez reindex <path>` after upgrading so `native-v9`/`fallback-v9` rows rebuild.
@@ -192,7 +194,7 @@ Default to **minor** when multiple fixes ship together. Ask the user if unsure.
 
 ### 2. Bump the version and CHANGELOG on `beta`
 
-On a branch from `beta`, edit `apps/cli/package.json` (the `"version"` field only) and turn the `## [Unreleased]` entries of `CHANGELOG.md` into a `## [X.Y.Z] - YYYY-MM-DD` section, using [Keep a Changelog](https://keepachangelog.com/) groups:
+On a branch from `beta`, edit `apps/cli/package.json` (the `"version"` field only) and turn the `## [Unreleased]` entries of `CHANGELOG.md` into a `## [X.Y.Z] - YYYY-MM-DD` section below an empty `## [Unreleased]` heading, and update the compare links at the end of the file (`[Unreleased]` from `vX.Y.Z`, plus a new `[X.Y.Z]` link), using [Keep a Changelog](https://keepachangelog.com/) groups:
 
 - `### Added` — new features, routes, UI pages
 - `### Changed` — changes to existing functionality
@@ -219,7 +221,7 @@ Then smoke test in a temp dir: `init` + `status` must succeed. The `binary` work
 
 ### 4. Open the release pull request
 
-Open a pull request from `beta` into `main` titled `Release vX.Y.Z`, with the CHANGELOG section as its description, followed by one `Closes #N` line for every issue closed by the pull requests it releases (`git log origin/main..origin/beta --merges` lists them). The maintainer merges it with a **merge commit** (not squash or rebase), so `main` keeps the history of `beta` and the listed issues close.
+Open a pull request from `beta` into `main` titled `Release vX.Y.Z`, with the CHANGELOG section as its description, followed by one `Closes #N` line for every issue closed by the pull requests it releases (take the `Closes #N` lines from the descriptions of every pull request merged into `beta` since the last release, whatever merge method it used, for example `gh pr list --base beta --state merged --search "merged:>YYYY-MM-DD"`). The maintainer merges it with a **merge commit** (not squash or rebase), so `main` keeps the history of `beta` and the listed issues close.
 
 ### 5. Tag `main`
 
@@ -231,17 +233,17 @@ git tag vX.Y.Z origin/main
 git push origin vX.Y.Z
 ```
 
-The tag runs `.github/workflows/release.yml`: it checks that the tag matches `apps/cli/package.json`, builds the five standalone executables, creates the GitHub release with checksums and the Scoop manifest, and publishes the npm packages (`@openez-graph/cli` and the platform packages) using the `NPM_TOKEN` secret. To republish npm for an existing tag, run the workflow by hand with that tag.
+The tag runs `.github/workflows/release.yml`: it checks that the tag matches `apps/cli/package.json`, builds the five standalone executables, attests the build provenance of the release archives, creates the GitHub release with checksums and the Scoop manifest, and publishes the npm packages (`@openez-graph/cli` and the platform packages) with npm provenance using the `NPM_TOKEN` secret; without that secret the npm job is skipped. To republish npm for an existing tag, run the workflow by hand with that tag.
 
 ### 6. Check the release and sync `beta`
 
 - The GitHub release has all assets and `install.sh` installs the new version.
-- `npm view @openez-graph/cli version` prints the new version.
-- Fast-forward `beta` to `main` so both branches point at the released commit.
+- `npm view @openez-graph/cli version` prints the new version (skip this when the `NPM_TOKEN` secret is not set, since npm publishing was skipped).
+- The maintainer fast-forwards `beta` to `main` so both branches point at the released commit. If a pull request merged into `beta` after the release pull request, merge `main` into `beta` through a pull request instead.
 
 ### Hotfix
 
-For an urgent fix to a released version: branch from `main`, open the pull request into `main`, then bump, tag and check as in steps 2, 5 and 6. Afterwards merge `main` back into `beta`.
+For an urgent fix to a released version: branch from `main` and put the fix, the version bump and its CHANGELOG section (as described in step 2) in one pull request into `main`. Then tag and check as in steps 5 and 6. Afterwards merge `main` back into `beta` through a pull request.
 
 ### Pitfalls
 

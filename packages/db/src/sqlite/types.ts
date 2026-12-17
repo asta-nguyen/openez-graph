@@ -441,6 +441,9 @@ export interface WorkspaceRepository {
   }): Promise<string>;
   getMemory(id: string): Promise<StoredMemory | null>;
   searchMemories(query: string, limit: number): Promise<StoredMemory[]>;
+  listMemories(limit: number, offset?: number): Promise<StoredMemory[]>;
+  countMemories(): Promise<number>;
+  deleteMemory(id: string): Promise<StoredMemory[]>;
 
   createIndexRun(input: { mode: string }): Promise<string>;
   completeIndexRun(

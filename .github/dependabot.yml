@@ -1,0 +1,19 @@
+# Keeps the actions in .github/workflows, pinned to commit SHAs, up to date: Dependabot opens a
+# pull request into beta that moves the SHA and its version comment together. Version update pull
+# requests go to beta, like every other change; this file takes effect once it is on the default
+# branch (main). Security update pull requests ignore target-branch (and the settings below) and
+# always target main: change their base to beta by hand before merging.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: beta
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+    # Minor and patch updates arrive as one pull request; each major update gets its own.
+    groups:
+      github-actions:
+        patterns: ["*"]
+        update-types: [minor, patch]

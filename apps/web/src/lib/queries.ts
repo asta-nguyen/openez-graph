@@ -9,7 +9,7 @@ import type {
   WorkspaceGraphData,
   WorkspaceListItem,
 } from "./api";
-import { api } from "./api";
+import { api, apiFetch } from "./api";
 
 interface SettingsEnvResponse {
   EMBEDDING_PROVIDER: string;
@@ -49,7 +49,7 @@ export const documentsQueryOptions = (page: number, pageSize: number) =>
 export const settingsEnvQueryOptions = queryOptions<SettingsEnvResponse>({
   queryKey: ["settings", "env"],
   queryFn: async () => {
-    const r = await fetch("/api/settings/env");
+    const r = await apiFetch("/settings/env");
     if (!r.ok) throw new Error(`Failed to fetch env settings: ${r.status} ${r.statusText}`);
     return r.json();
   },

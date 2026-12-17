@@ -1,9 +1,17 @@
 name: release
 
 # Runs only when a version tag (v1.8.0) is pushed. Builds the five standalone executables,
-# publishes a GitHub release with the archives, SHA256SUMS and a Scoop manifest, then publishes
-# the npm packages: one per platform (@openez-graph/cli-<os>-<cpu>) and @openez-graph/cli, whose
-# `openez` bin starts the matching one. The npm job is skipped while the NPM_TOKEN secret is unset.
+# attests their build provenance (verify with `gh attestation verify <archive> --repo
+# asta-nguyen/openez-graph`; install.sh and install.ps1 do this when gh is signed in), publishes a
+# GitHub release with the archives, SHA256SUMS and a Scoop manifest, then publishes the npm
+# packages with npm provenance: one per platform (@openez-graph/cli-<os>-<cpu>) and
+# @openez-graph/cli, whose `openez` bin starts the matching one. The npm job is skipped while the
+# NPM_TOKEN secret is unset.
+#
+# Every job states the token permissions it needs; the workflow default is none. Two jobs can mint
+# an OIDC token: attest (with attestations: write) for the artifact attestations of the release
+# archives, and npm for npm provenance. Only github-release can write repository contents, and
+# NPM_TOKEN reaches only the steps that need it.
 #
 # Run it by hand (workflow_dispatch) with an existing tag to publish only the npm packages for that
 # release, for example after a failed npm job. Versions already on npm are skipped.
@@ -16,17 +24,18 @@ on:
         description: Existing release tag to publish to npm (for example v1.8.0)
         required: true
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   check:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: version
         name: Tag matches apps/cli/package.json
         run: |
@@ -40,17 +49,39 @@ jobs:
 
   build:
     needs: check
+    permissions:
+      contents: read
     uses: ./.github/workflows/binary.yml
 
-  github-release:
+  # Signs a SLSA build provenance attestation for every release archive. Runs before
+  # github-release, so every archive in a published release already has its attestation.
+  attest:
     needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: archive-*
+          path: release
+          merge-multiple: true
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release/openez-*.tar.gz
+            release/openez-*.zip
+
+  github-release:
+    needs: [check, build, attest]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: archive-*
           path: release
@@ -75,29 +106,38 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write # npm publish --provenance
     env:
-      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
       TAG: ${{ inputs.tag || github.ref_name }}
     steps:
-      - name: Skip without NPM_TOKEN
-        if: env.NPM_TOKEN == ''
-        run: echo "NPM_TOKEN is not set; npm packages are not published."
-      - uses: actions/checkout@v4
-        if: env.NPM_TOKEN != ''
+      # The secret is passed only to this step and to Publish, not to the job.
+      - id: token
+        name: Skip without NPM_TOKEN
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -n "$NPM_TOKEN" ]; then
+            echo "set=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "NPM_TOKEN is not set; npm packages are not published."
+            echo "set=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.token.outputs.set == 'true'
         with:
           ref: refs/tags/${{ env.TAG }}
-      - uses: actions/setup-node@v4
-        if: env.NPM_TOKEN != ''
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: steps.token.outputs.set == 'true'
         with:
           node-version: 20
           registry-url: https://registry.npmjs.org
-      - uses: pnpm/action-setup@v4
-        if: env.NPM_TOKEN != ''
-      - uses: oven-sh/setup-bun@v2
-        if: env.NPM_TOKEN != ''
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        if: steps.token.outputs.set == 'true'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: steps.token.outputs.set == 'true'
       - id: version
         name: Tag matches apps/cli/package.json
-        if: env.NPM_TOKEN != ''
+        if: steps.token.outputs.set == 'true'
         run: |
           version="${TAG#v}"
           pkg=$(node -p "require('./apps/cli/package.json').version")
@@ -107,7 +147,7 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Executables from the GitHub release (checksums verified)
-        if: env.NPM_TOKEN != ''
+        if: steps.token.outputs.set == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -124,7 +164,7 @@ jobs:
           chmod +x executables/openez-*
           ls -l executables
       - name: Build the bundled CLI (fallback when no platform package fits)
-        if: env.NPM_TOKEN != ''
+        if: steps.token.outputs.set == 'true'
         env:
           HUSKY: "0"
         run: |
@@ -132,10 +172,10 @@ jobs:
           pnpm build:web
           pnpm build:cli
       - name: Write platform packages
-        if: env.NPM_TOKEN != ''
+        if: steps.token.outputs.set == 'true'
         run: bun apps/cli/scripts/release/packaging.ts npm "${{ steps.version.outputs.version }}" executables npm-packages
       - name: Publish
-        if: env.NPM_TOKEN != ''
+        if: steps.token.outputs.set == 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
@@ -146,7 +186,8 @@ jobs:
               echo "$name@$version is already on npm; skipped."
             else
               # A path without ./ would be read as a GitHub shorthand (user/repo).
-              npm publish "$1" --access public
+              # --provenance links the package to this workflow run (needs id-token: write).
+              npm publish "$1" --provenance --access public
             fi
           }
           for dir in npm-packages/cli-*; do

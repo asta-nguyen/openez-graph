@@ -11,7 +11,13 @@ import {
   createRegistryRepository,
   createWorkspaceRepository,
 } from "../packages/db/src/sqlite";
-import { indexWorkspace, waitForFts } from "../packages/indexer/src/index-workspace";
+import {
+  FileTooLargeError,
+  indexWorkspace,
+  readFileWithinLimit,
+  waitForFts,
+} from "../packages/indexer/src/index-workspace";
+import * as scanner from "../packages/indexer/src/scanner";
 import { ensureGraphReady } from "../packages/indexer/src/graph-service";
 import { codeContext, graphNeighbors } from "../packages/core/src/graph";
 import { countTokens } from "../packages/core/src/tokenizer";
@@ -38,6 +44,116 @@ afterEach(() => {
 });
 
 describe("indexWorkspace", () => {
+  it("skips files larger than index.max_file_bytes and drops their earlier copy", async () => {
+    fs.writeFileSync(path.join(workspaceRoot, "small.ts"), "export const small = 1;\n");
+    const bigPath = path.join(workspaceRoot, "big.ts");
+    fs.writeFileSync(bigPath, "export const big = 1;\n");
+    const registry = createRegistryRepository();
+    const workspace = await registry.ensureWorkspace({ rootPath: workspaceRoot });
+
+    // Default limit (4 MB): both files are indexed.
+    const first = await indexWorkspace({ workspaceId: workspace.id });
+    expect(first.maxFileBytes).toBe(4 * 1024 * 1024);
+    expect(first.maxCodeFileBytes).toBe(2 * 1024 * 1024);
+    expect(first.skippedLargeFiles).toEqual([]);
+    const firstPaths = (await createWorkspaceRepository(workspaceRoot).listDocuments()).map(
+      (document) => document.path,
+    );
+    expect(firstPaths.sort()).toEqual(["big.ts", "small.ts"]);
+
+    fs.writeFileSync(bigPath, `export const big = "${"x".repeat(200)}";\n`);
+    const bigBytes = fs.statSync(bigPath).size;
+    await registry.setSetting("index.max_file_bytes", "100");
+    const second = await indexWorkspace({ workspaceId: workspace.id });
+    expect(second.maxFileBytes).toBe(100);
+    expect(second.skippedLargeFiles).toEqual([{ path: "big.ts", bytes: bigBytes, limit: 100 }]);
+    expect(second.filesScanned).toBe(1);
+    const paths = (await createWorkspaceRepository(workspaceRoot).listDocuments()).map(
+      (document) => document.path,
+    );
+    expect(paths).toEqual(["small.ts"]);
+
+    // Invalid values fall back to the default.
+    for (const value of ["0", "-5", "4mb", ""]) {
+      await registry.setSetting("index.max_file_bytes", value);
+      const summary = await indexWorkspace({ workspaceId: workspace.id });
+      expect(summary.maxFileBytes).toBe(4 * 1024 * 1024);
+      expect(summary.skippedLargeFiles).toEqual([]);
+    }
+  });
+
+  it("treats a file that grows past the limit after the scan like a scan-time skip", async () => {
+    fs.writeFileSync(path.join(workspaceRoot, "small.ts"), "export const small = 1;\n");
+    const growPath = path.join(workspaceRoot, "grow.ts");
+    fs.writeFileSync(growPath, "export const grow = 1;\n");
+    const registry = createRegistryRepository();
+    const workspace = await registry.ensureWorkspace({ rootPath: workspaceRoot });
+    await registry.setSetting("index.max_code_file_bytes", "100");
+    await indexWorkspace({ workspaceId: workspace.id });
+    const repo = createWorkspaceRepository(workspaceRoot);
+    expect((await repo.getDocumentByPath("grow.ts"))?.path).toBe("grow.ts");
+
+    // Change it within the limit so it is read again, then grow it once the scan has run.
+    fs.writeFileSync(growPath, "export const grow = 2;\n");
+    const scan = scanner.scanWorkspaceFiles;
+    const spy = spyOn(scanner, "scanWorkspaceFiles").mockImplementation(async (options) => {
+      const files = await scan(options);
+      fs.writeFileSync(growPath, `export const grow = "${"x".repeat(200)}";\n`);
+      return files;
+    });
+    try {
+      const summary = await indexWorkspace({ workspaceId: workspace.id });
+      expect(summary.skippedLargeFiles.map((file) => [file.path, file.limit])).toEqual([
+        ["grow.ts", 100],
+      ]);
+      expect(summary.filesScanned).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await repo.getDocumentByPath("grow.ts")).toBeFalsy();
+    expect((await repo.listDocuments()).map((document) => document.path)).toEqual(["small.ts"]);
+  });
+
+  it("reads a file only up to the limit", async () => {
+    const filePath = path.join(workspaceRoot, "limit.txt");
+    fs.writeFileSync(filePath, "x".repeat(100));
+    expect(await readFileWithinLimit(filePath, 100)).toBe("x".repeat(100));
+    await expect(readFileWithinLimit(filePath, 99)).rejects.toBeInstanceOf(FileTooLargeError);
+    fs.writeFileSync(filePath, "");
+    expect(await readFileWithinLimit(filePath, 10)).toBe("");
+  });
+
+  it("gives source code files the lower index.max_code_file_bytes limit", async () => {
+    const body = `${"y".repeat(300)}\n`;
+    fs.writeFileSync(
+      path.join(workspaceRoot, "code.ts"),
+      `export const value = "${body.trim()}";\n`,
+    );
+    fs.writeFileSync(path.join(workspaceRoot, "notes.md"), `# Notes\n\n${body}`);
+    const codeBytes = fs.statSync(path.join(workspaceRoot, "code.ts")).size;
+    const registry = createRegistryRepository();
+    const workspace = await registry.ensureWorkspace({ rootPath: workspaceRoot });
+
+    await registry.setSetting("index.max_code_file_bytes", "200");
+    const summary = await indexWorkspace({ workspaceId: workspace.id });
+    expect(summary.maxCodeFileBytes).toBe(200);
+    expect(summary.skippedLargeFiles).toEqual([{ path: "code.ts", bytes: codeBytes, limit: 200 }]);
+    const paths = (await createWorkspaceRepository(workspaceRoot).listDocuments()).map(
+      (document) => document.path,
+    );
+    expect(paths).toEqual(["notes.md"]);
+
+    // The code limit never raises a file above the general limit.
+    await registry.setSetting("index.max_code_file_bytes", "100000");
+    await registry.setSetting("index.max_file_bytes", "200");
+    const capped = await indexWorkspace({ workspaceId: workspace.id });
+    expect(capped.maxCodeFileBytes).toBe(200);
+    expect(capped.skippedLargeFiles.map((file) => [file.path, file.limit])).toEqual([
+      ["code.ts", 200],
+      ["notes.md", 200],
+    ]);
+  });
+
   it("keeps embedding materialization explicit", async () => {
     fs.writeFileSync(path.join(workspaceRoot, "a.ts"), "export function a() { return 1; }\n");
     const registry = createRegistryRepository();
@@ -318,7 +434,7 @@ describe("indexWorkspace", () => {
     const touchedAt = new Date(Date.now() + 5_000);
     fs.utimesSync(sourcePath, touchedAt, touchedAt);
 
-    const readSpy = spyOn(fsPromises, "readFile");
+    const readSpy = spyOn(fsPromises, "open");
     const sourceWasRead = () =>
       readSpy.mock.calls.some(
         ([filePath]) => fs.realpathSync(String(filePath)) === fs.realpathSync(sourcePath),
@@ -772,6 +888,59 @@ describe("indexWorkspace", () => {
     expect(contextRenamed.callers).toContainEqual(expect.objectContaining({ symbol: "caller" }));
   });
 
+  it("removes deleted files from FTS in a deletion-only incremental run", async () => {
+    const fns = (prefix: string, n: number) =>
+      Array.from({ length: n }, (_, i) => `export function ${prefix}${i}() { return ${i}; }`).join(
+        "\n",
+      );
+    fs.writeFileSync(path.join(workspaceRoot, "keep.ts"), fns("keepFn", 30));
+    fs.writeFileSync(path.join(workspaceRoot, "gone.ts"), fns("goneFn", 30));
+    const workspace = await createRegistryRepository().ensureWorkspace({ rootPath: workspaceRoot });
+    await indexWorkspace({ workspaceId: workspace.id });
+    await waitForFts(workspace.id);
+    const repo = createWorkspaceRepository(workspaceRoot);
+    const goneIds = (
+      await repo.getChunksByDocument((await repo.getDocumentByPath("gone.ts"))!.id)
+    ).map((chunk) => chunk.id);
+
+    const triggers = () =>
+      repo.queryRaw(
+        "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_fts_*' ORDER BY name",
+      );
+    const before = await triggers();
+    expect(before).toHaveLength(3);
+    fs.unlinkSync(path.join(workspaceRoot, "gone.ts"));
+    await indexWorkspace({ workspaceId: workspace.id, mode: "incremental" });
+    expect(await triggers()).toEqual(before);
+
+    const count = async (sql: string, params: unknown[] = []) =>
+      Number((await repo.queryRaw(sql, params))[0]!.c);
+    const marks = goneIds.map(() => "?").join(",");
+    expect(
+      await count(`SELECT count(*) c FROM chunks_fts WHERE chunk_id IN (${marks})`, goneIds),
+    ).toBe(0);
+    expect(await count("SELECT count(*) c FROM chunks_fts")).toBe(
+      await count("SELECT count(*) c FROM chunks"),
+    );
+    expect(
+      await count(
+        "SELECT count(*) c FROM (SELECT chunk_id FROM chunks_fts GROUP BY chunk_id HAVING count(*) > 1)",
+      ),
+    ).toBe(0);
+    expect(
+      (await repo.fullTextSearch("keepFn7", 5)).some((hit) => hit.content.includes("keepFn7")),
+    ).toBe(true);
+
+    // A later bulk write must still keep FTS in step.
+    fs.writeFileSync(path.join(workspaceRoot, "added.ts"), "export function addedLater() {}\n");
+    await indexWorkspace({ workspaceId: workspace.id, mode: "incremental" });
+    await waitForFts(workspace.id);
+    expect((await repo.fullTextSearch("addedLater", 5)).length).toBeGreaterThan(0);
+    expect(await count("SELECT count(*) c FROM chunks_fts")).toBe(
+      await count("SELECT count(*) c FROM chunks"),
+    );
+  });
+
   it("resolves waitForFts for a registered workspace ID", async () => {
     fs.writeFileSync(path.join(workspaceRoot, "a.ts"), "export function a() { return 1; }\n");
     const workspace = await createRegistryRepository().ensureWorkspace({ rootPath: workspaceRoot });
@@ -1015,5 +1184,24 @@ describe("indexWorkspace", () => {
       `SELECT count(*) AS c FROM graph_nodes WHERE type = 'symbol'`,
     );
     expect(Number(symbolNodes[0]?.c ?? 0)).toBe(0);
+  });
+
+  it("makes top-level describe blocks searchable through FTS", async () => {
+    fs.writeFileSync(
+      path.join(workspaceRoot, "elbowArrow.test.tsx"),
+      [
+        'describe("elbow arrow routing", () => {',
+        '  it("routes around obstacles", () => {',
+        "    expect(1).toBe(1);",
+        "  });",
+        "});",
+      ].join("\n"),
+    );
+    const workspace = await createRegistryRepository().ensureWorkspace({ rootPath: workspaceRoot });
+    await indexWorkspace({ workspaceId: workspace.id });
+    await waitForFts(workspace.id);
+
+    const results = await createWorkspaceRepository(workspaceRoot).fullTextSearch("elbow", 10);
+    expect(results.some((result) => result.content.includes("elbow arrow routing"))).toBe(true);
   });
 });

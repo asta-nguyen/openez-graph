@@ -14,11 +14,20 @@ export {
   getLocalWorkspaceConfigPath,
   getLocalWorkspaceDir,
   readLocalWorkspaceConfig,
+  registryWorkspaceMatchesRoot,
   writeLocalWorkspaceConfig,
 } from "./local-workspace";
+export { findRegisteredWorkspace, findRegisteredWorkspaceAt } from "./registered-workspace";
 export { removeWorkspace } from "./remove-workspace";
 export type { RemoveWorkspaceReport, RemoveWorkspaceSelector } from "./remove-workspace";
-export { assertNotFilesystemRoot, isFilesystemRoot, publicSymbolKind, queryTerms } from "./utils";
+export {
+  assertNotFilesystemRoot,
+  assertSafeLocalDataDir,
+  isFilesystemRoot,
+  isSameRealPath,
+  publicSymbolKind,
+  queryTerms,
+} from "./utils";
 export type {
   FileOutlineResult,
   FileOutlineSymbol,

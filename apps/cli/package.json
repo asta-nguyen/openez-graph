@@ -1,6 +1,6 @@
 {
   "name": "@openez-graph/cli",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "description": "Local-first code intelligence engine — index, query, and graph your codebase with zero config. SQLite-only, MCP-first.",
   "license": "MIT",
   "author": "Asta Nguyen",
@@ -64,8 +64,8 @@
     "web-tree-sitter": "^0.26.11"
   },
   "devDependencies": {
-    "@hono/node-server": "^2.0.12",
-    "@modelcontextprotocol/sdk": "^1.30.0",
+    "@hono/node-server": "^2.1.6",
+    "@modelcontextprotocol/sdk": "^1.32.0",
     "@openez-graph/config": "workspace:*",
     "@openez-graph/core": "workspace:*",
     "@openez-graph/db": "workspace:*",
@@ -74,11 +74,11 @@
     "@openez-graph/web": "workspace:*",
     "chokidar": "^4.0.3",
     "commander": "^14.0.0",
-    "hono": "^4.12.33",
+    "hono": "^4.13.16",
     "jsonc-parser": "^3.3.1",
-    "smol-toml": "^1.6.1",
+    "smol-toml": "^1.9.0",
     "tsup": "^8.5.1",
     "typescript": "^5.0.0",
-    "zod": "^3.25.76"
+    "zod": "^4.6.6"
   }
 }

@@ -2,9 +2,20 @@ import fs from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 
+/** Files larger than this are not indexed (setting `index.max_file_bytes` overrides it). */
+export const DEFAULT_MAX_FILE_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Source code files larger than this are not indexed (setting `index.max_code_file_bytes`
+ * overrides it). Lower than DEFAULT_MAX_FILE_BYTES because parsing a dense generated code file
+ * costs far more memory and time than reading prose of the same size.
+ */
+export const DEFAULT_MAX_CODE_FILE_BYTES = 2 * 1024 * 1024;
+
 /** Per-call cache of workspace files split into lines. A file that cannot be
- *  read (deleted, outside the workspace, binary-sized) yields null. */
-export function createSourceReader(rootPath: string) {
+ *  read (deleted, outside the workspace, larger than `maxBytes`) yields null.
+ *  Callers pass the configured limit (resolveMaxFileBytes) so every indexed file can be read. */
+export function createSourceReader(rootPath: string, maxBytes = DEFAULT_MAX_FILE_BYTES) {
   const cache = new Map<string, string[] | null>();
   const root = path.resolve(rootPath);
   return (relativePath: string): string[] | null => {
@@ -14,7 +25,7 @@ export function createSourceReader(rootPath: string) {
     if (absolute === root || absolute.startsWith(root + path.sep)) {
       try {
         const stat = fs.statSync(absolute);
-        if (stat.isFile() && stat.size <= 2_000_000) {
+        if (stat.isFile() && stat.size <= maxBytes) {
           lines = fs.readFileSync(absolute, "utf8").split("\n");
         }
       } catch {

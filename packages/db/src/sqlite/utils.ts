@@ -7,6 +7,7 @@
  * needs.
  */
 
+import fs from "node:fs";
 import path from "node:path";
 
 /** True for `/` (or `C:\`): never a project, and a cwd fallback (e.g. a GUI-launched MCP) lands there. */
@@ -98,4 +99,48 @@ export function publicSymbolKind(kind: string): string {
   if (kind === "static_method") return "method";
   if (kind === "static_function") return "function";
   return kind;
+}
+
+/**
+ * Refuse a `.openez` data directory that a cloned repository could have planted to redirect
+ * writes: the directory itself must be a real directory (not a symlink), and no entry inside it
+ * may be a symlink (this covers every file openez writes there, including temporary copies).
+ * A missing directory is fine; it is created later.
+ */
+export function assertSafeLocalDataDir(dataDir: string): void {
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(dataDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(
+      `Refusing to use "${dataDir}": it must be a real directory, not a symlink or file. Delete it and run 'openez init' again.`,
+    );
+  }
+  for (const entry of fs.readdirSync(dataDir, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) {
+      throw new Error(
+        `Refusing to use "${path.join(dataDir, entry.name)}": it is a symlink. Delete it and run 'openez init' again.`,
+      );
+    }
+  }
+}
+
+/** realpath that returns null instead of throwing for a path that does not exist. */
+export function realpathOrNull(target: string): string | null {
+  try {
+    return fs.realpathSync.native(path.resolve(target));
+  } catch {
+    return null;
+  }
+}
+
+/** True when two paths name the same existing directory once symlinks are resolved. */
+export function isSameRealPath(left: string, right: string): boolean {
+  const a = realpathOrNull(left);
+  const b = realpathOrNull(right);
+  return a !== null && a === b;
 }

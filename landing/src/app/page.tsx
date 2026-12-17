@@ -154,8 +154,8 @@ const features = [
   },
   {
     icon: Workflow,
-    title: "Automatic sync",
-    desc: "The MCP runtime auto-registers and indexes a project, then keeps it current as files change. Manual incremental, watch, and full reindex commands remain available.",
+    title: "Synced and safe by default",
+    desc: "openez setup registers your Git project; the MCP server indexes it and catches up on changed files before it answers. By default, agents stay inside the current project and secret files such as .env, keys and kubeconfig are skipped; the local dashboard answers only its own page.",
   },
   {
     icon: Radio,
