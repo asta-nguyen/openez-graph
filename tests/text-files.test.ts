@@ -80,6 +80,8 @@ describe("plain text file types", () => {
     }
     // Only the exact name matches; other extension-less files stay out.
     expect(getParserForPath("Dockerfiles").name).toBe("fallback");
+    // An unmapped extension whose name matches a text language stays plain text.
+    expect(getParserForPath("notes.shell").name).toBe("fallback");
   });
 
   it("are found by the native scanner and by the fallback scan", async () => {

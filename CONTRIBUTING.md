@@ -17,6 +17,12 @@ pnpm typecheck
 pnpm test
 ```
 
+If you built the native addon (`pnpm --filter @openez-graph/native build`, which needs Rust),
+build it again after each pull that changes `packages/native`. The scanner uses an old addon as
+it is, so whatever the new Rust code adds is missing until it is rebuilt: in 1.10.0, files
+matched by name with no extension, such as `Dockerfile`. New extensions need no rebuild, because
+the scanner passes its extension list to the addon.
+
 Useful development commands:
 
 ```bash

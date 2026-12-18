@@ -46,12 +46,10 @@ export async function graphNeighbors(input: {
   if (!searchLabel) throw new Error("Either nodeId or label is required");
 
   const limit = input.limit ?? 50;
-  const result = await createWorkspaceRepository(workspace.rootPath).graphNeighbors(
-    searchLabel,
-    input.depth ?? 1,
-    limit,
-    { edgeTypes: input.edgeTypes },
-  );
+  const repo = createWorkspaceRepository(workspace.rootPath);
+  const result = await repo.graphNeighbors(searchLabel, input.depth ?? 1, limit, {
+    edgeTypes: input.edgeTypes,
+  });
   const allNodes = result.nodes.map(compactNode);
   const labels = new Map(allNodes.map((node) => [node.id, node.label]));
   const edgeTypes = input.edgeTypes?.length ? new Set(input.edgeTypes) : undefined;
@@ -71,11 +69,7 @@ export async function graphNeighbors(input: {
   // does not leave unconnected nodes behind.
   // Seeds are every node the label names, including members found by a bare
   // name (`Validate` -> `OrderService::Validate`).
-  const seedIds = new Set(
-    createWorkspaceRepository(workspace.rootPath)
-      .findGraphNodes(searchLabel, limit)
-      .map((node) => String(node.id)),
-  );
+  const seedIds = new Set(repo.findGraphNodes(searchLabel, limit).map((node) => String(node.id)));
   const keptLabels = new Set(edges.flatMap((edge) => [edge.from, edge.to]));
   const nodes = allNodes.filter(
     (node, index) => index === 0 || seedIds.has(node.id) || keptLabels.has(node.label),
@@ -291,7 +285,12 @@ export async function codeContext(input: {
   }
   if (otherDefinitions.length > 0) {
     selected.otherDefinitions = otherDefinitions.slice(0, MAX_OTHER_DEFINITIONS);
-    selected.definitionCount = rankedSymbols.length;
+    // The lookup above stops at 200; count past it so the total is not capped.
+    selected.definitionCount =
+      matches.length < 200
+        ? rankedSymbols.length
+        : repo.findGraphNodes(input.symbolOrPath, 100_000).filter((node) => node.type === "symbol")
+            .length;
   }
   const describeRelated = (entry: {
     relation: InheritanceRelation;

@@ -373,7 +373,8 @@ export function createCppResolver(options: {
     name: string,
     line: number | undefined,
   ): ReceiverKind {
-    const key = `${file}\u0000${callerName}\u0000${name}\u0000${line ?? ""}`;
+    const bodies = callerDefinitions(file, callerName, line);
+    const key = `${file}\u0000${callerName}\u0000${name}\u0000${bodiesKey(bodies)}`;
     const cached = receiverCache.get(key);
     if (cached) return cached;
     const texts = callerBodies(file, callerName, line);
@@ -384,21 +385,23 @@ export function createCppResolver(options: {
     return kind;
   }
 
-  const bodiesCache = new Map<string, CallerBody[] | null>();
-  /** Blanked text of every definition of `callerName` in `file`, or only the
-   *  innermost one whose lines hold `line` when overloads share the name. */
-  function callerBodies(
+  /** Every definition of `callerName` in `file`, or only the innermost one
+   *  whose lines hold `line` when overloads share the name. */
+  // Definitions named `callerName` in a file, filtered once per caller.
+  const definitionsByCaller = new Map<string, ReturnType<typeof options.symbolsFor>>();
+  function callerDefinitions(
     file: string,
     callerName: string,
     line: number | undefined,
-  ): CallerBody[] | null {
-    const key = `${file}\u0000${callerName}\u0000${line ?? ""}`;
-    let texts = bodiesCache.get(key);
-    if (texts !== undefined) return texts;
-    texts = null;
-    let bodies = (symbolsByFile.get(file) ?? []).filter(
-      (s) => s.name === callerName && (s.symbolType === "method" || s.symbolType === "function"),
-    );
+  ): ReturnType<typeof options.symbolsFor> {
+    const nameKey = `${file}\0${callerName}`;
+    let bodies = definitionsByCaller.get(nameKey);
+    if (!bodies) {
+      bodies = (symbolsByFile.get(file) ?? []).filter(
+        (s) => s.name === callerName && (s.symbolType === "method" || s.symbolType === "function"),
+      );
+      definitionsByCaller.set(nameKey, bodies);
+    }
     if (line != null && bodies.length > 1) {
       const holding = bodies.filter(
         (b) => b.startLine != null && b.endLine != null && b.startLine <= line && line <= b.endLine,
@@ -406,6 +409,24 @@ export function createCppResolver(options: {
       holding.sort((a, b) => a.endLine! - a.startLine! - (b.endLine! - b.startLine!));
       if (holding.length > 0) bodies = [holding[0]!];
     }
+    return bodies;
+  }
+  /** Which definitions were picked, so calls on different lines of one body share a cache entry. */
+  const bodiesKey = (bodies: ReturnType<typeof options.symbolsFor>) =>
+    bodies.map((b) => `${b.startLine ?? ""}-${b.endLine ?? ""}`).join(",");
+
+  const bodiesCache = new Map<string, CallerBody[] | null>();
+  /** Blanked text of the definitions `callerDefinitions` picks. */
+  function callerBodies(
+    file: string,
+    callerName: string,
+    line: number | undefined,
+  ): CallerBody[] | null {
+    const bodies = callerDefinitions(file, callerName, line);
+    const key = `${file}\u0000${callerName}\u0000${bodiesKey(bodies)}`;
+    let texts = bodiesCache.get(key);
+    if (texts !== undefined) return texts;
+    texts = null;
     const source = bodies.length > 0 ? sourceFor(file) : null;
     if (source && bodies.every((b) => b.startLine && b.endLine)) {
       texts = bodies.map((b) =>
@@ -558,12 +579,13 @@ type ReceiverKind =
 /** Blank comments, string/char literals and preprocessor lines; keep lines. */
 function blankCppCode(content: string): string {
   const blank = (m: string) => m.replace(/[^\n]/g, " ");
+  // One left-to-right pass, so `//` inside a string (`"https://…"`) starts no
+  // comment and a quote inside a comment starts no string.
   return content
-    .replace(/\/\*[\s\S]*?\*\//g, blank)
-    .replace(/\/\/[^\n]*/g, blank)
-    .replace(/R"([^(\s]*)\([\s\S]*?\)\1"/g, blank)
-    .replace(/"(?:\\[\s\S]|[^"\\\n])*"/g, blank)
-    .replace(/'(?:\\[\s\S]|[^'\\\n])*'/g, blank)
+    .replace(
+      /\/\*[\s\S]*?\*\/|\/\/[^\n]*|R"([^(\s]*)\([\s\S]*?\)\1"|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'/g,
+      blank,
+    )
     .replace(/^[ \t]*#[^\n]*(?:\\\n[^\n]*)*/gm, blank);
 }
 

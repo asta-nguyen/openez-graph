@@ -184,6 +184,63 @@ describe("SqlParser", () => {
     expect(masked).not.toContain("d;");
   });
 
+  it("keeps a T-SQL routine without BEGIN, or with TRY ... CATCH, whole up to GO", () => {
+    const source = [
+      "CREATE PROCEDURE dbo.Report AS", // 1
+      "SELECT 1;", // 2
+      "SELECT 2;", // 3
+      "GO", // 4
+      "CREATE PROCEDURE dbo.Safe AS", // 5
+      "BEGIN TRY", // 6
+      "  SELECT 1;", // 7
+      "END TRY", // 8
+      "BEGIN CATCH", // 9
+      "  SELECT 2;", // 10
+      "END CATCH", // 11
+      "GO", // 12
+    ].join("\n");
+    expect(symbols(source)).toEqual(["procedure dbo.Report 1-3", "procedure dbo.Safe 5-11"]);
+  });
+
+  it("does not let an apostrophe in a double-quoted span hide later statements", () => {
+    const source = [
+      'CREATE TABLE "O\'Reilly" (id int);',
+      `INSERT INTO notes VALUES ("it's");`,
+      "CREATE TABLE inventory (id int);",
+    ].join("\n");
+    expect(symbols(source)).toEqual(["table O'Reilly 1-1", "table inventory 3-3"]);
+  });
+
+  it("does not switch to MySQL escapes for a backtick in a comment or string", () => {
+    const source = [
+      "-- copied from `orders`",
+      "INSERT INTO notes VALUES ('`x`', \"a`b\");",
+      "INSERT INTO paths VALUES ('C:\\');",
+      "CREATE TABLE inventory (id int);",
+    ].join("\n");
+    expect(symbols(source)).toEqual(["table inventory 4-4"]);
+  });
+
+  it("honours a backslash-escaped double quote in a MySQL file", () => {
+    const source = [
+      "DELIMITER ;", // 1
+      'INSERT INTO notes VALUES ("a\\"b\'c");', // 2
+      "CREATE TABLE inventory (id int);", // 3
+    ].join("\n");
+    expect(symbols(source)).toEqual(["table inventory 3-3"]);
+  });
+
+  it("does not end a routine at a quoted name that reads END", () => {
+    const source = [
+      "CREATE PROCEDURE p()", // 1
+      "BEGIN", // 2
+      '  SELECT "END", [END] FROM t;', // 3
+      "  SELECT 2;", // 4
+      "END;", // 5
+    ].join("\n");
+    expect(symbols(source)).toEqual(["procedure p 1-5"]);
+  });
+
   it("never throws on unbalanced input", () => {
     expect(() => parseSql("CREATE FUNCTION broken() AS $$ BEGIN\n")).not.toThrow();
     expect(() => parseSql("'unterminated\nCREATE TABLE t (")).not.toThrow();

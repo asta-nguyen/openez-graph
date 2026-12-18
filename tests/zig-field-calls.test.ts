@@ -126,7 +126,8 @@ describe("zig calls through self.field with a declared type", () => {
         "};",
       ),
       "src/service.zig": lines(
-        'const Store = @import("db.zig").Database;',
+        'const Db = @import("db.zig").Database;',
+        'const Store = @import("store.zig").Store;',
         'const Cache = @import("cache.zig").Cache;',
         "",
         "pub const Holder = struct {",
@@ -134,15 +135,20 @@ describe("zig calls through self.field with a declared type", () => {
         "};",
         "",
         "pub const Service = struct {",
+        "    db: Db,",
         "    store: Store,",
+        "    cache: Cache,",
         "",
         "    pub fn run(self: *Service, holder: *Holder) void {",
-        "        self.store.save();",
+        "        self.db.save();",
         "        holder.cache.save();",
+        "        self.store.save();",
         "    }",
         "};",
       ),
     });
-    expect(edges).toEqual([]);
+    // Only the control call, which proves the file was indexed. A leaked
+    // `holder.cache` edge would add Cache::save, a target the control never has.
+    expect(edges).toEqual(["src/service.zig#Service::run -> src/store.zig#Store::save"]);
   });
 });

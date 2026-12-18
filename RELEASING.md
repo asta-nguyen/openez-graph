@@ -89,7 +89,8 @@ Run these on the pull request's branch, up to date with `beta`.
   restarted, and later edits never reached the search index.
 
 - [ ] **Speed, memory and index size against `beta`.** On the same machine, measure `beta` first
-      and then the branch:
+      and then the branch. Use throwaway clones of the benchmark projects: the script deletes their
+      `.openez` directory (saved memories included) and reverts its test edit with `git checkout`.
 
   ```bash
   git switch beta
@@ -136,11 +137,13 @@ Run these on the pull request's branch, up to date with `beta`.
 ### 2.1 Check `beta`
 
 - [ ] The `binary` run for the `beta` commit you are releasing is green on all five platforms:
-      `gh run list --workflow binary.yml --commit "$(git rev-parse origin/beta)"`. If that commit
+      `git fetch origin beta && gh run list --workflow binary.yml --commit "$(git rev-parse origin/beta)"`,
+      and use that same commit for the clean checkout below. If that commit
       has no run because it did not touch the paths that start the workflow, run it by hand on
       `beta`.
 - [ ] In a clean checkout of `beta`, every check from the first two items of section 1 passes.
-- [ ] `## [Unreleased]` covers every pull request merged since the last release:
+- [ ] `## [Unreleased]` covers every pull request merged since the last release (when you run 2.1
+      again after 2.3, the new `## [X.Y.Z]` section covers them instead):
       `gh pr list --base beta --state merged --search "merged:>YYYY-MM-DD"`.
 
 ### 2.2 Choose the version

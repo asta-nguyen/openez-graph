@@ -265,14 +265,14 @@ public class Service
 
     public void Pattern(object o)
     {
-        if (o is Cache store) { }
+        if (!(o is Cache store)) return;
         store.Save();
     }
 
     public void LocalFunction()
     {
-        void Inner() { store.Save(); }
         Cache store = new Cache();
+        void Inner() { store.Save(); }
         Inner();
     }
 }
@@ -281,6 +281,10 @@ public class Service
     expect(from(edges, "Child")).toEqual([]);
     expect(from(edges, "Part")).toEqual([]);
     expect(from(edges, "Generic")).toEqual([]);
-    expect(from(edges, "Service")).toEqual(["Service::Untyped -> Service::TryMake"]);
+    // The local function's `store` is the local `Cache`, never the `Store` field.
+    expect(from(edges, "Service")).toEqual([
+      "Service::LocalFunction -> Cache::Save",
+      "Service::Untyped -> Service::TryMake",
+    ]);
   });
 });

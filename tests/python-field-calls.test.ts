@@ -319,8 +319,21 @@ class Owned(Plain):
 
     def run(self):
         self.store.persist()
+
+
+class Rebound:
+    store = Store()
+
+    @classmethod
+    def reset(cls):
+        cls.store = Cache()
+
+    def run(self):
+        self.store.save()
 `,
     });
+    // A classmethod rebinds `cls.store`, so the class-body type is unsure.
+    expect(from(edges, `${S}Rebound::run`)).toEqual([]);
     // A base class in the file binds `self.cache` too, so its type is unsure.
     expect(from(edges, `${S}Sub::run`)).toEqual([]);
     // A base that never binds the attribute leaves the subclass's type certain.

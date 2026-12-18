@@ -77,6 +77,9 @@ describe("symbolReferenceFromQuery", () => {
     expect(symbolReferenceFromQuery("what calls settleLedger?")).toBe("settleLedger");
     expect(symbolReferenceFromQuery("callers of crate::db::open")).toBe("crate::db::open");
     expect(symbolReferenceFromQuery("where is roundCents defined")).toBe("roundCents");
+    expect(symbolReferenceFromQuery("src/a.ts:42")).toBe("src/a.ts:42");
+    expect(symbolReferenceFromQuery("src\\a.ts:42")).toBe("src\\a.ts:42");
+    expect(symbolReferenceFromQuery("what calls src/a.ts:42")).toBe("src/a.ts:42");
     expect(symbolReferenceFromQuery("how is auth checked")).toBeUndefined();
     expect(symbolReferenceFromQuery("auth middleware")).toBeUndefined();
   });

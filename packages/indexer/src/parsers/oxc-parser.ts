@@ -438,7 +438,19 @@ function calleeName(callee: OxcNode): string | null {
     return callee.name;
   }
   if (callee.type === "ThisExpression") return "this";
-  if (callee.type === "MemberExpression") {
+  // `this.cache!.save()`, `(this.cache).save()` and `(x satisfies T).save()`
+  // keep the receiver and its type. `as` and `<T>` casts change the type, so
+  // they stay unresolved.
+  if (
+    callee.type === "TSNonNullExpression" ||
+    callee.type === "ParenthesizedExpression" ||
+    callee.type === "TSSatisfiesExpression"
+  ) {
+    const inner = callee.expression as OxcNode | undefined;
+    return inner ? calleeName(inner) : null;
+  }
+  // `s[save]()` calls the method named by `save`'s value, not `save`.
+  if (callee.type === "MemberExpression" && callee.computed !== true) {
     const object = callee.object as OxcNode | undefined;
     const property = callee.property as OxcNode | undefined;
     const objectName = object ? calleeName(object) : null;

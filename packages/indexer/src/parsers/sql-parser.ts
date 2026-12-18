@@ -79,16 +79,27 @@ function normalizeName(raw: string): string {
  * strings honour backslash escapes only in files that look like MySQL.
  */
 export function maskSqlNonCode(source: string): string {
+  const mysql = /^\s*DELIMITER\s+/im.test(source);
+  // MySQL escapes a quote with a backslash (`'it\'s'`); standard SQL and
+  // Postgres take a backslash literally (`'C:\'` is a whole string), so only
+  // files that look like MySQL (DELIMITER, backtick names outside comments and
+  // strings) skip escapes.
+  if (mysql) return maskWith(source, true, false);
+  const plain = maskWith(source, false, true);
+  // A backtick inside a double-quoted name or string does not count.
+  return plain.replace(DOUBLE_QUOTED, "").includes("`") ? maskWith(source, true, true) : plain;
+}
+
+/** A double-quoted span on one line. */
+const DOUBLE_QUOTED = /"[^"\n]*"/g;
+/** Quoted names on one line (`"END"`, `[END]`, `` `END` ``), which hold no keywords. */
+const QUOTED_NAMES = /"[^"\n]*"|\[[^\]\n]*\]|`[^`\n]*`/g;
+
+function maskWith(source: string, backslashEscapes: boolean, dollarQuotes: boolean): string {
   const out = source.split("");
   const blank = (from: number, to: number) => {
     for (let i = from; i < to; i++) if (out[i] !== "\n" && out[i] !== "\r") out[i] = " ";
   };
-  const mysql = /^\s*DELIMITER\s+/im.test(source);
-  const dollarQuotes = !mysql;
-  // MySQL escapes a quote with a backslash (`'it\'s'`); standard SQL and
-  // Postgres take a backslash literally (`'C:\'` is a whole string), so only
-  // files that look like MySQL (DELIMITER, backtick names) skip escapes.
-  const backslashEscapes = mysql || source.includes("`");
   let i = 0;
   while (i < source.length) {
     const char = source[i];
@@ -103,6 +114,14 @@ export function maskSqlNonCode(source: string): string {
       const stop = end === -1 ? source.length : end + 2;
       blank(i, stop);
       i = stop;
+    } else if (char === '"') {
+      // A quoted name (or a MySQL string) on one line: skip it unblanked, so a
+      // header keeps its name and an apostrophe inside (`"O'Reilly"`) opens no string.
+      let j = i + 1;
+      while (j < source.length && source[j] !== '"' && source[j] !== "\n") {
+        j += backslashEscapes && source[j] === "\\" ? 2 : 1;
+      }
+      i = source[j] === '"' ? j + 1 : i + 1;
     } else if (char === "'") {
       let j = i + 1;
       while (j < source.length) {
@@ -201,6 +220,12 @@ function statementEnd(
     blocks(maskedLines.slice(header.line, nextHeader).join("\n")),
   );
   if (!header.routine || (delimiter === ";" && !hasBegin)) limit = Math.min(limit, nextHeader);
+  // T-SQL and Oracle scripts end a routine's batch with `GO` or `/`: then the
+  // whole batch is the routine, `;` included (`CREATE PROCEDURE p AS SELECT 1; SELECT 2; GO`).
+  let batchEnds = false;
+  for (let line = header.line + 1; line < limit && !batchEnds; line++) {
+    batchEnds = BATCH_SEPARATOR.test(maskedLines[line]!);
+  }
   let depth = 0;
   let sawBegin = false;
   for (let line = header.line; line < limit; line++) {
@@ -218,10 +243,13 @@ function statementEnd(
     }
     // Walk the routine's words and semicolons: it ends where its outer
     // BEGIN ... END closes, or at a `;` when it has no BEGIN at all.
-    const tokens = blocks(text).match(/\b(?:BEGIN|CASE|END)\b(?:\s+\w+)?|;/gi) ?? [];
+    const words = blocks(text).replace(QUOTED_NAMES, (m) => " ".repeat(m.length));
+    const tokens = words.match(/\b(?:BEGIN|CASE|END)\b(?:\s+\w+)?|;/gi) ?? [];
     for (const token of tokens) {
       if (token === ";") {
-        if (depth === 0 && (sawBegin || !hasBegin)) return { end: line, closed: true };
+        if (depth === 0 && !batchEnds && (sawBegin || !hasBegin)) {
+          return { end: line, closed: true };
+        }
         continue;
       }
       const [word, follower = ""] = token.toUpperCase().split(/\s+/);
@@ -234,7 +262,8 @@ function statementEnd(
       } else if (word === "END") {
         if (/^(?:IF|LOOP|WHILE|REPEAT|FOR)$/.test(follower)) continue;
         depth = Math.max(0, depth - 1);
-        if (depth === 0 && sawBegin) return { end: line, closed: true };
+        // `END TRY` is followed by its `BEGIN CATCH ... END CATCH`.
+        if (depth === 0 && sawBegin && follower !== "TRY") return { end: line, closed: true };
       }
     }
   }

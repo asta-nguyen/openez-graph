@@ -12,8 +12,10 @@ import type { CodeParser, ParseInput, ParsedDocument } from "./types";
 export class TextParser implements CodeParser {
   readonly name = "text";
 
-  canParse(_path: string, language: string | null): boolean {
-    return language !== null && TEXT_LANGUAGES.has(language);
+  // `kind` too: an unmapped extension such as `notes.shell` gets language `shell` from its
+  // extension but kind `text`, and keeps the plain fallback.
+  canParse(_path: string, language: string | null, kind: string): boolean {
+    return kind === "code" && language !== null && TEXT_LANGUAGES.has(language);
   }
 
   parse(input: ParseInput, language: string | null): ParsedDocument {
