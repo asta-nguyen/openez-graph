@@ -427,7 +427,7 @@ describe("indexWorkspace", () => {
 
     await indexWorkspace({ workspaceId: workspace.id });
     const triggersBefore = await repo.queryRaw(
-      "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_fts_*' ORDER BY name",
+      "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_search_*' ORDER BY name",
     );
     const journalModeBefore = await repo.queryRaw("PRAGMA journal_mode");
     const synchronousBefore = await repo.queryRaw("PRAGMA synchronous");
@@ -443,7 +443,7 @@ describe("indexWorkspace", () => {
     expect(sourceWasRead()).toBe(true);
     expect(
       await repo.queryRaw(
-        "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_fts_*' ORDER BY name",
+        "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_search_*' ORDER BY name",
       ),
     ).toEqual(triggersBefore);
     expect(await repo.queryRaw("PRAGMA journal_mode")).toEqual(journalModeBefore);
@@ -456,7 +456,7 @@ describe("indexWorkspace", () => {
     expect(sourceWasRead()).toBe(false);
     expect(
       await repo.queryRaw(
-        "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_fts_*' ORDER BY name",
+        "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_search_*' ORDER BY name",
       ),
     ).toEqual(triggersBefore);
     expect(await repo.queryRaw("PRAGMA journal_mode")).toEqual(journalModeBefore);
@@ -508,10 +508,10 @@ describe("indexWorkspace", () => {
     );
     const fts = await afterFailure.queryRaw(
       `SELECT count(*) AS rows, count(DISTINCT rowid) AS ids,
-        sum(rowid NOT IN (SELECT fts_key FROM chunks)) AS orphans FROM chunks_fts`,
+        sum(rowid NOT IN (SELECT fts_key FROM chunks)) AS orphans FROM chunks_search`,
     );
     const triggers = await afterFailure.queryRaw(
-      "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_fts_*'",
+      "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_search_*'",
     );
     expect(afterChunks).toEqual(beforeChunks);
     expect(Number(fts[0]?.rows)).toBe(beforeChunks.length);
@@ -520,13 +520,13 @@ describe("indexWorkspace", () => {
     expect(triggers).toHaveLength(3);
 
     const beforeOpen = await afterFailure.queryRaw(
-      "SELECT max(rowid) AS max_rowid FROM chunks_fts",
+      "SELECT max(rowid) AS max_rowid FROM chunks_search",
     );
     closeAllWorkspaceDbs();
     const startedAt = performance.now();
     const reopened = createWorkspaceRepository(workspaceRoot);
     const elapsedMs = performance.now() - startedAt;
-    const afterOpen = await reopened.queryRaw("SELECT max(rowid) AS max_rowid FROM chunks_fts");
+    const afterOpen = await reopened.queryRaw("SELECT max(rowid) AS max_rowid FROM chunks_search");
     expect(afterOpen[0]?.max_rowid).toBe(beforeOpen[0]?.max_rowid);
     expect(elapsedMs).toBeLessThan(500);
   });
@@ -583,10 +583,10 @@ describe("indexWorkspace", () => {
     );
     const fts = await afterCrash.queryRaw(
       `SELECT count(*) AS rows, count(DISTINCT rowid) AS ids,
-        sum(rowid NOT IN (SELECT fts_key FROM chunks)) AS orphans FROM chunks_fts`,
+        sum(rowid NOT IN (SELECT fts_key FROM chunks)) AS orphans FROM chunks_search`,
     );
     const triggers = await afterCrash.queryRaw(
-      "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_fts_*'",
+      "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_search_*'",
     );
     expect(afterChunks).toEqual(beforeChunks);
     expect(Number(fts[0]?.rows)).toBe(beforeChunks.length);
@@ -594,12 +594,14 @@ describe("indexWorkspace", () => {
     expect(Number(fts[0]?.orphans ?? 0)).toBe(0);
     expect(triggers).toHaveLength(3);
 
-    const beforeOpen = await afterCrash.queryRaw("SELECT max(rowid) AS max_rowid FROM chunks_fts");
+    const beforeOpen = await afterCrash.queryRaw(
+      "SELECT max(rowid) AS max_rowid FROM chunks_search",
+    );
     closeAllWorkspaceDbs();
     const startedAt = performance.now();
     const reopened = createWorkspaceRepository(workspaceRoot);
     const elapsedMs = performance.now() - startedAt;
-    const afterOpen = await reopened.queryRaw("SELECT max(rowid) AS max_rowid FROM chunks_fts");
+    const afterOpen = await reopened.queryRaw("SELECT max(rowid) AS max_rowid FROM chunks_search");
     expect(afterOpen[0]?.max_rowid).toBe(beforeOpen[0]?.max_rowid);
     expect(elapsedMs).toBeLessThan(500);
   }, 60_000);
@@ -621,22 +623,22 @@ describe("indexWorkspace", () => {
     const rows = await repo.queryRaw(
       `SELECT (SELECT count(*) FROM chunks) AS chunks,
         count(*) AS rows, count(DISTINCT rowid) AS ids,
-        sum(rowid NOT IN (SELECT fts_key FROM chunks)) AS orphans FROM chunks_fts`,
+        sum(rowid NOT IN (SELECT fts_key FROM chunks)) AS orphans FROM chunks_search`,
     );
     const triggers = await repo.queryRaw(
-      "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_fts_*'",
+      "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_search_*'",
     );
     expect(Number(rows[0]?.rows)).toBe(Number(rows[0]?.chunks));
     expect(Number(rows[0]?.ids)).toBe(Number(rows[0]?.chunks));
     expect(Number(rows[0]?.orphans ?? 0)).toBe(0);
     expect(triggers).toHaveLength(3);
 
-    const beforeOpen = await repo.queryRaw("SELECT max(rowid) AS max_rowid FROM chunks_fts");
+    const beforeOpen = await repo.queryRaw("SELECT max(rowid) AS max_rowid FROM chunks_search");
     closeAllWorkspaceDbs();
     const startedAt = performance.now();
     const reopened = createWorkspaceRepository(workspaceRoot);
     const elapsedMs = performance.now() - startedAt;
-    const afterOpen = await reopened.queryRaw("SELECT max(rowid) AS max_rowid FROM chunks_fts");
+    const afterOpen = await reopened.queryRaw("SELECT max(rowid) AS max_rowid FROM chunks_search");
     expect(afterOpen[0]?.max_rowid).toBe(beforeOpen[0]?.max_rowid);
     expect(elapsedMs).toBeLessThan(500);
   });
@@ -684,7 +686,12 @@ describe("indexWorkspace", () => {
     const runsBefore = await repo.queryRaw("SELECT count(*) AS c FROM index_runs");
     const runsBeforeCount = Number(runsBefore[0].c);
 
+    fs.writeFileSync(path.join(workspaceRoot, "a.ts"), "export function rebuiltNeedle() {}\n");
     await indexWorkspace({ workspaceId: workspace.id, mode: "full" });
+    // Search must work on this connection, without reopening the DB to repair FTS.
+    expect((await repo.fullTextSearch("rebuiltNeedle", 5)).map((hit) => hit.path)).toEqual([
+      "a.ts",
+    ]);
 
     expect(await repo.queryRaw("SELECT count(*) AS c FROM memories")).toEqual([{ c: 1 }]);
     expect(await repo.queryRaw("SELECT count(*) AS c FROM query_logs")).toEqual([{ c: 1 }]);
@@ -908,7 +915,7 @@ describe("indexWorkspace", () => {
 
     const triggers = () =>
       repo.queryRaw(
-        "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_fts_*' ORDER BY name",
+        "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_search_*' ORDER BY name",
       );
     const before = await triggers();
     expect(before).toHaveLength(3);
@@ -920,14 +927,14 @@ describe("indexWorkspace", () => {
       Number((await repo.queryRaw(sql, params))[0]!.c);
     const marks = goneKeys.map(() => "?").join(",");
     expect(
-      await count(`SELECT count(*) c FROM chunks_fts WHERE rowid IN (${marks})`, goneKeys),
+      await count(`SELECT count(*) c FROM chunks_search WHERE rowid IN (${marks})`, goneKeys),
     ).toBe(0);
-    expect(await count("SELECT count(*) c FROM chunks_fts")).toBe(
+    expect(await count("SELECT count(*) c FROM chunks_search")).toBe(
       await count("SELECT count(*) c FROM chunks"),
     );
     expect(
       await count(
-        "SELECT count(*) c FROM chunks_fts WHERE rowid NOT IN (SELECT fts_key FROM chunks)",
+        "SELECT count(*) c FROM chunks_search WHERE rowid NOT IN (SELECT fts_key FROM chunks)",
       ),
     ).toBe(0);
     expect(
@@ -939,7 +946,7 @@ describe("indexWorkspace", () => {
     await indexWorkspace({ workspaceId: workspace.id, mode: "incremental" });
     await waitForFts(workspace.id);
     expect((await repo.fullTextSearch("addedLater", 5)).length).toBeGreaterThan(0);
-    expect(await count("SELECT count(*) c FROM chunks_fts")).toBe(
+    expect(await count("SELECT count(*) c FROM chunks_search")).toBe(
       await count("SELECT count(*) c FROM chunks"),
     );
   });

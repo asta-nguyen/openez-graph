@@ -166,6 +166,7 @@ const catchupState = new Map<
   {
     lastRunAt: number;
     inFlight?: Promise<void>;
+    progress?: Promise<void>;
     /** Stores the indexing error if the last inFlight failed, so strict
      * callers can rethrow it even when the ordinary path swallowed it. */
     lastError?: unknown;
@@ -722,7 +723,8 @@ async function catchUpWorkspaceIndexStrict(workspaceId: string): Promise<void> {
     return;
   }
 
-  const inFlight = indexWorkspace({ workspaceId, mode: "incremental" })
+  const { run, progress } = startCatchUp(workspaceId);
+  const inFlight = run
     .then(() => {
       catchupState.set(workspaceId, { lastRunAt: Date.now() });
     })
@@ -733,22 +735,26 @@ async function catchUpWorkspaceIndexStrict(workspaceId: string): Promise<void> {
       throw error;
     });
 
-  catchupState.set(workspaceId, { lastRunAt: current?.lastRunAt ?? 0, inFlight });
+  catchupState.set(workspaceId, { lastRunAt: current?.lastRunAt ?? 0, inFlight, progress });
   await inFlight;
 }
 
-/** Waits for an index run, or with `untilProgress` only until a first index has committed files. */
-async function awaitIndexRun(
-  workspaceId: string,
-  run: Promise<void>,
-  untilProgress: boolean,
-): Promise<void> {
-  if (!untilProgress) return run;
-  let finished = false;
-  void run.then(() => (finished = true));
-  while (!finished && !getIndexingProgress(workspaceId)) {
-    await Promise.race([run, new Promise((resolve) => setTimeout(resolve, 50))]);
-  }
+/** Wake attached queries as soon as a first index has a validated list of files to scan. */
+function startCatchUp(workspaceId: string) {
+  let notify: (() => void) | undefined;
+  const progress = new Promise<void>((resolve) => (notify = resolve));
+  const run = indexWorkspace({
+    workspaceId,
+    mode: "incremental",
+    onProgress() {
+      if (!notify || !getIndexingProgress(workspaceId)) return;
+      notify();
+      notify = undefined;
+      // Let the waiting query run before parser workers compete for CPU.
+      return new Promise<void>((resolve) => setImmediate(resolve));
+    },
+  });
+  return { run, progress };
 }
 
 async function catchUpWorkspaceIndex(
@@ -759,8 +765,9 @@ async function catchUpWorkspaceIndex(
   const current = catchupState.get(workspaceId);
 
   if (current?.inFlight) {
-    await awaitIndexRun(workspaceId, current.inFlight, options.untilProgress ?? false);
-    return;
+    return options.untilProgress && current.progress
+      ? Promise.race([current.inFlight, current.progress])
+      : current.inFlight;
   }
 
   // force: the startup index, which no earlier catch-up may skip.
@@ -773,7 +780,8 @@ async function catchUpWorkspaceIndex(
     return;
   }
 
-  const inFlight = indexWorkspace({ workspaceId, mode: "incremental" })
+  const { run, progress } = startCatchUp(workspaceId);
+  const inFlight = run
     .then(() => {
       catchupState.set(workspaceId, { lastRunAt: Date.now() });
     })
@@ -786,8 +794,8 @@ async function catchUpWorkspaceIndex(
       catchupState.set(workspaceId, { lastRunAt: current?.lastRunAt ?? 0, lastError: error });
     });
 
-  catchupState.set(workspaceId, { lastRunAt: current?.lastRunAt ?? 0, inFlight });
-  await awaitIndexRun(workspaceId, inFlight, options.untilProgress ?? false);
+  catchupState.set(workspaceId, { lastRunAt: current?.lastRunAt ?? 0, inFlight, progress });
+  return options.untilProgress ? Promise.race([inFlight, progress]) : inFlight;
 }
 
 const LIVE_SCAN_BUDGET_MS = 300;

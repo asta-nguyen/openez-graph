@@ -13,6 +13,7 @@ import {
   FTS_STATE_KEY,
   setFtsState,
   FTS_SCHEMA_VERSION,
+  FTS_VERSION_KEY,
   restoreFtsTriggerDefinitions,
 } from "./fts-repository";
 import { assertNotFilesystemRoot, assertSafeLocalDataDir } from "./utils";
@@ -209,13 +210,14 @@ export function getFullWorkspaceDdl(): string {
       "CREATE UNIQUE INDEX IF NOT EXISTS idx_graph_edges_from_to_type ON graph_edges(from_node_id, to_node_id, type)",
       MEMORIES_SUPERSEDES_INDEX,
       CHUNKS_FTS_DDL,
+      `INSERT OR IGNORE INTO index_meta (key, value) VALUES ('${FTS_VERSION_KEY}', '${FTS_SCHEMA_VERSION}')`,
     ].join(";\n") + ";"
   );
 }
 
 /**
  * `chunks` as created now. `fts_key` is the rowid of the chunk's row in the contentless
- * `chunks_fts`, which cannot store `id`. An INTEGER PRIMARY KEY keeps its values through VACUUM
+ * `chunks_search`, which cannot store `id`. An INTEGER PRIMARY KEY keeps its values through VACUUM
  * (a plain rowid may change), and AUTOINCREMENT never hands a deleted chunk's key to a new one, so
  * an FTS row left behind while the triggers are down can never be mistaken for a new chunk's.
  */
@@ -236,21 +238,25 @@ function chunksTableSql(name: string): string {
 }
 
 /**
- * Indexes from before the contentless full-text table: rebuild `chunks` with `fts_key` (keeping
- * every chunk and its embeddings) and drop the old `chunks_fts` and its triggers; the caller then
- * creates the new table and fills it.
+ * Older versions keep full-text rows in `chunks_fts` (with a copy of every chunk's text, keyed by
+ * `chunk_id`). The table has its own name here so that an older version opening this index finds
+ * no `chunks_fts`, builds its own from `chunks` and works; `chunks_search` stays current meanwhile
+ * through its own triggers.
+ *
+ * On open: drop any `chunks_fts` and its triggers (an index from before, or one an older version
+ * used since), and mark full-text state dirty so the full consistency check runs. If `chunks` has
+ * no `fts_key` (an index from before, or one whose `chunks` an older version recreated), rebuild
+ * it with `fts_key`, keeping every chunk and its embeddings, and drop `chunks_search`, whose keys
+ * no longer match; the caller then creates and fills it.
  */
 function migrateChunksToFtsKey(sqlite: ReturnType<typeof createNativeDatabase>): void {
   const hasKey = (
     sqlite.prepare("PRAGMA table_info(chunks)").all() as Array<{ name: string }>
   ).some((column) => column.name === "fts_key");
-  const ftsSql = (
-    sqlite.prepare("SELECT sql FROM sqlite_master WHERE name = 'chunks_fts'").get() as
-      | { sql: string }
-      | undefined
-  )?.sql;
-  const ftsCurrent = ftsSql === undefined || ftsSql.includes("contentless_delete");
-  if (hasKey && ftsCurrent) return;
+  const hasLegacyFts = sqlite
+    .prepare("SELECT 1 FROM sqlite_master WHERE name = 'chunks_fts'")
+    .get();
+  if (hasKey && !hasLegacyFts) return;
   const foreignKeysOn =
     (sqlite.prepare("PRAGMA foreign_keys").get() as { foreign_keys: number } | undefined)
       ?.foreign_keys === 1;
@@ -263,7 +269,16 @@ function migrateChunksToFtsKey(sqlite: ReturnType<typeof createNativeDatabase>):
         sqlite.exec(`DROP TRIGGER IF EXISTS ${trigger}`);
       }
       sqlite.exec("DROP TABLE IF EXISTS chunks_fts");
+      setFtsState(sqlite, "dirty");
       if (!hasKey) {
+        for (const trigger of [
+          "chunks_search_insert",
+          "chunks_search_delete",
+          "chunks_search_update",
+        ]) {
+          sqlite.exec(`DROP TRIGGER IF EXISTS ${trigger}`);
+        }
+        sqlite.exec("DROP TABLE IF EXISTS chunks_search");
         sqlite.exec(chunksTableSql("chunks_rebuilt"));
         sqlite.exec(`INSERT INTO chunks_rebuilt (fts_key, id, document_id, chunk_index, heading,
             content, token_count, content_hash, metadata, created_at, updated_at)
@@ -316,7 +331,7 @@ export function initializeWorkspaceSchema(sqlite: ReturnType<typeof createNative
       (
         sqlite
           .prepare(
-            "SELECT count(*) as c FROM sqlite_master WHERE type='table' AND name='chunks_fts'",
+            "SELECT count(*) as c FROM sqlite_master WHERE type='table' AND name='chunks_search'",
           )
           .get() as { c: number }
       ).c > 0;
@@ -324,13 +339,17 @@ export function initializeWorkspaceSchema(sqlite: ReturnType<typeof createNative
       sqlite.exec(CHUNKS_FTS_DDL);
       // Backfill existing chunks into the newly created FTS table.
       sqlite.exec(`
-        INSERT INTO chunks_fts (rowid, path, heading, language, search_text)
+        INSERT INTO chunks_search (rowid, path, heading, language, search_text)
         SELECT c.fts_key, d.path, coalesce(c.heading, ''),
           coalesce(d.language, ''),
           ${composeFtsSearchTextSql("c.metadata", "c.content")}
         FROM chunks c
         INNER JOIN documents d ON d.id = c.document_id;
       `);
+      // The backfill already used the current text policy; don't repeat it on the first query.
+      sqlite
+        .prepare("INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)")
+        .run(FTS_VERSION_KEY, FTS_SCHEMA_VERSION);
     } else {
       // FTS table already exists — but indexing may have been interrupted
       // (triggers were down, process crashed before restore). Backfill any
@@ -343,7 +362,7 @@ export function initializeWorkspaceSchema(sqlite: ReturnType<typeof createNative
       const chunkCount = (sqlite.prepare("SELECT count(*) as c FROM chunks").get() as { c: number })
         .c;
       const ftsCount = (
-        sqlite.prepare("SELECT count(*) as c FROM chunks_fts").get() as { c: number }
+        sqlite.prepare("SELECT count(*) as c FROM chunks_search").get() as { c: number }
       ).c;
       let ftsInSync = chunkCount === ftsCount;
       // The full check scans the whole FTS table (0.2 s on a 45k-chunk index), so it runs only
@@ -352,7 +371,7 @@ export function initializeWorkspaceSchema(sqlite: ReturnType<typeof createNative
         // FTS rowids are unique, so equal counts and no orphan mean one row per chunk.
         const orphans = sqlite
           .prepare(
-            `SELECT count(*) AS c FROM chunks_fts f
+            `SELECT count(*) AS c FROM chunks_search f
              WHERE NOT EXISTS (SELECT 1 FROM chunks c WHERE c.fts_key = f.rowid)`,
           )
           .get() as { c: number };
@@ -464,12 +483,9 @@ export function initializeWorkspaceSchema(sqlite: ReturnType<typeof createNative
   migrateEmbeddingToBlob(sqlite);
   migrateEmbeddingDedup(sqlite);
 
-  // Create FTS triggers — getFullWorkspaceDdl creates the chunks_fts table but
+  // Create FTS triggers — getFullWorkspaceDdl creates the chunks_search table but
   // not the triggers that auto-populate it on INSERT/DELETE/UPDATE.
   restoreFtsTriggerDefinitions(sqlite);
-  sqlite
-    .prepare("INSERT OR REPLACE INTO index_meta (key, value) VALUES ('fts_schema_version', ?)")
-    .run(FTS_SCHEMA_VERSION);
   setFtsState(sqlite, "clean");
 }
 

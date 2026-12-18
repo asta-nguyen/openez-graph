@@ -98,7 +98,7 @@ export function createWorkspaceRepository(rootPath: string): WorkspaceRepository
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     ),
     insertFtsRow: native.prepare(
-      "INSERT INTO chunks_fts (rowid, path, heading, language, search_text) SELECT fts_key, ?, ?, ?, ? FROM chunks WHERE id = ?",
+      "INSERT INTO chunks_search (rowid, path, heading, language, search_text) SELECT fts_key, ?, ?, ?, ? FROM chunks WHERE id = ?",
     ),
   };
 
@@ -241,7 +241,7 @@ export function createWorkspaceRepository(rootPath: string): WorkspaceRepository
         // grow unbounded.
         native.pragma("synchronous = NORMAL");
         native.pragma("journal_mode = WAL");
-        native.exec("PRAGMA wal_checkpoint(PASSIVE)");
+        native.exec("PRAGMA main.wal_checkpoint(PASSIVE)");
         native.pragma("cache_size = -2000");
         native.pragma("temp_store = DEFAULT");
       }

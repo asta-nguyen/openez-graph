@@ -38,17 +38,17 @@ describe("opening an existing index", () => {
 
   test("still replaces an out-of-date FTS trigger", () => {
     const db = createNativeDatabase(dbPath);
-    db.exec("DROP TRIGGER chunks_fts_delete");
-    db.exec("CREATE TRIGGER chunks_fts_delete AFTER DELETE ON chunks BEGIN SELECT 1; END");
+    db.exec("DROP TRIGGER chunks_search_delete");
+    db.exec("CREATE TRIGGER chunks_search_delete AFTER DELETE ON chunks BEGIN SELECT 1; END");
     initializeWorkspaceSchema(db);
     const sql = (
       db
         .prepare(
-          "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'chunks_fts_delete'",
+          "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'chunks_search_delete'",
         )
         .get() as { sql: string }
     ).sql;
     db.close();
-    expect(sql).toContain("DELETE FROM chunks_fts WHERE rowid = old.fts_key");
+    expect(sql).toContain("DELETE FROM chunks_search WHERE rowid = old.fts_key");
   });
 });

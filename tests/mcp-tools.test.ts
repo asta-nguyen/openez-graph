@@ -696,10 +696,10 @@ describe("MCP agent contracts", () => {
         indexing?: Array<{ workspaceId: string; filesTotal: number; percent: number }>;
       };
       expect(body.indexing).toEqual([
-        expect.objectContaining({ workspaceId: workspace.id, filesTotal: 301 }),
+        expect.objectContaining({ workspaceId: workspace.id, filesTotal: 301, filesIndexed: 0 }),
       ]);
       expect(body.answerContext).toContain("call graph not built yet");
-      // Found either as an indexed chunk or by the scan of files not committed yet.
+      // A waiting first query can scan the validated files before the parser pool starts.
       expect(body.sources.map((source) => source.path)).toContain("src/zz-late.ts");
     } finally {
       await client.close();

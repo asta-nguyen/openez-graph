@@ -73,6 +73,8 @@ describe("first index", () => {
     // Some progress report saw a partly written index, consistent with the progress counts.
     const partial = seen.filter((entry) => entry.documents > 0 && entry.documents < FILES);
     expect(partial.length).toBeGreaterThan(0);
+    // Worker replies arriving on separate ticks must not each force a tiny commit.
+    expect(partial.every((entry) => entry.done % 32 === 0)).toBe(true);
     for (const entry of seen) {
       expect(entry.documents).toBe(entry.done);
       // Stored for other processes in the same commit as the files.

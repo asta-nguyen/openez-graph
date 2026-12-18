@@ -9,7 +9,12 @@ import {
   closeRegistryDb,
   createWorkspaceRepository,
 } from "../packages/db/src/sqlite/index";
-import { composeFtsSearchText, FTS_SCHEMA_VERSION } from "../packages/db/src/sqlite/fts-repository";
+import {
+  composeFtsSearchText,
+  FTS_SCHEMA_VERSION,
+  FTS_VERSION_KEY,
+} from "../packages/db/src/sqlite/fts-repository";
+import { getFullWorkspaceDdl } from "../packages/db/src/sqlite/workspace-db";
 import { indexedSearchTerms, termsOf } from "./helpers/fts";
 
 let tempRoot: string;
@@ -352,6 +357,14 @@ describe("createWorkspaceRepository", () => {
     expect(await repo.fullTextSearch("written?", 5)).toHaveLength(1);
   });
 
+  it("does not defer a full FTS rebuild to the first query on a template index", () => {
+    fs.mkdirSync(path.join(tempRoot, ".openez"));
+    const db = new Database(path.join(tempRoot, ".openez", "index.sqlite"));
+    db.exec(getFullWorkspaceDdl());
+    db.close();
+    expect(createWorkspaceRepository(tempRoot).getMeta(FTS_VERSION_KEY)).toBe(FTS_SCHEMA_VERSION);
+  });
+
   it("backfills FTS rows when opening an existing database", async () => {
     const repo = createWorkspaceRepository(tempRoot);
     const docId = await repo.insertDocument({
@@ -364,10 +377,11 @@ describe("createWorkspaceRepository", () => {
       mtimeMs: 1,
     });
 
-    await repo.executeRaw("DROP TRIGGER chunks_fts_insert");
-    await repo.executeRaw("DROP TRIGGER chunks_fts_delete");
-    await repo.executeRaw("DROP TRIGGER chunks_fts_update");
-    await repo.executeRaw("DROP TABLE chunks_fts");
+    await repo.executeRaw("DROP TRIGGER chunks_search_insert");
+    await repo.executeRaw("DROP TRIGGER chunks_search_delete");
+    await repo.executeRaw("DROP TRIGGER chunks_search_update");
+    await repo.executeRaw("DROP TABLE chunks_search");
+    repo.setMeta(FTS_VERSION_KEY, "2");
     await repo.insertChunks([
       {
         documentId: docId,
@@ -381,6 +395,7 @@ describe("createWorkspaceRepository", () => {
 
     closeAllWorkspaceDbs();
     const reopened = createWorkspaceRepository(tempRoot);
+    expect(reopened.getMeta(FTS_VERSION_KEY)).toBe(FTS_SCHEMA_VERSION);
     expect(await reopened.fullTextSearch("searchable", 5)).toHaveLength(1);
   });
 
@@ -436,7 +451,7 @@ describe("createWorkspaceRepository", () => {
     closeAllWorkspaceDbs();
     const reopened = createWorkspaceRepository(tempRoot);
     const ftsChunks = await reopened.queryRaw(
-      "SELECT c.id AS chunk_id FROM chunks_fts f LEFT JOIN chunks c ON c.fts_key = f.rowid",
+      "SELECT c.id AS chunk_id FROM chunks_search f LEFT JOIN chunks c ON c.fts_key = f.rowid",
     );
     expect(ftsChunks.map((row) => row.chunk_id)).toEqual(expect.arrayContaining([newChunkId]));
     expect(ftsChunks.map((row) => row.chunk_id)).not.toContain(oldChunkId);
@@ -465,7 +480,7 @@ describe("createWorkspaceRepository", () => {
       })),
     );
     await repo.executeRaw(
-      "DELETE FROM chunks_fts WHERE rowid = (SELECT min(rowid) FROM chunks_fts)",
+      "DELETE FROM chunks_search WHERE rowid = (SELECT min(rowid) FROM chunks_search)",
     );
 
     closeAllWorkspaceDbs();
@@ -473,7 +488,7 @@ describe("createWorkspaceRepository", () => {
     const reopened = createWorkspaceRepository(tempRoot);
     const elapsedMs = performance.now() - startedAt;
     const rows = await reopened.queryRaw(
-      "SELECT count(*) AS rows, count(DISTINCT rowid) AS ids FROM chunks_fts",
+      "SELECT count(*) AS rows, count(DISTINCT rowid) AS ids FROM chunks_search",
     );
 
     expect(Number(rows[0]?.rows)).toBe(6_000);
@@ -526,10 +541,10 @@ describe("createWorkspaceRepository", () => {
     );
     // A row for a key no chunk has, and a chunk without its row.
     await repo.executeRaw(
-      "INSERT INTO chunks_fts (rowid, path, heading, language, search_text) VALUES (999999, 'gone.md', '', '', 'orphan row')",
+      "INSERT INTO chunks_search (rowid, path, heading, language, search_text) VALUES (999999, 'gone.md', '', '', 'orphan row')",
     );
     await repo.executeRaw(
-      "DELETE FROM chunks_fts WHERE rowid = (SELECT fts_key FROM chunks WHERE id = ?)",
+      "DELETE FROM chunks_search WHERE rowid = (SELECT fts_key FROM chunks WHERE id = ?)",
       [chunkIds[1]],
     );
     // A write that can leave FTS like this drops the triggers first, which marks it dirty.
@@ -539,7 +554,7 @@ describe("createWorkspaceRepository", () => {
     const firstOpen = createWorkspaceRepository(tempRoot);
     const firstRows = await firstOpen.queryRaw(
       `SELECT count(*) AS rows, sum(rowid NOT IN (SELECT fts_key FROM chunks)) AS orphans,
-        max(rowid) AS max_rowid FROM chunks_fts`,
+        max(rowid) AS max_rowid FROM chunks_search`,
     );
     expect(Number(firstRows[0]?.rows)).toBe(500);
     expect(Number(firstRows[0]?.orphans)).toBe(0);
@@ -549,7 +564,9 @@ describe("createWorkspaceRepository", () => {
     const startedAt = performance.now();
     const secondOpen = createWorkspaceRepository(tempRoot);
     const elapsedMs = performance.now() - startedAt;
-    const secondRows = await secondOpen.queryRaw("SELECT max(rowid) AS max_rowid FROM chunks_fts");
+    const secondRows = await secondOpen.queryRaw(
+      "SELECT max(rowid) AS max_rowid FROM chunks_search",
+    );
 
     expect(Number(secondRows[0]?.max_rowid)).toBe(firstMaxRowId);
     expect(elapsedMs).toBeLessThan(500);
@@ -577,7 +594,7 @@ describe("createWorkspaceRepository", () => {
       })),
     );
     await repo.executeRaw(
-      "DELETE FROM chunks_fts WHERE rowid = (SELECT fts_key FROM chunks WHERE id = ?)",
+      "DELETE FROM chunks_search WHERE rowid = (SELECT fts_key FROM chunks WHERE id = ?)",
       [chunkIds[0]],
     );
     repo.dropFtsTriggers();
@@ -587,13 +604,13 @@ describe("createWorkspaceRepository", () => {
     const reopened = createWorkspaceRepository(tempRoot);
     const rows = await reopened.queryRaw(
       `SELECT count(*) AS rows, sum(rowid NOT IN (SELECT fts_key FROM chunks)) AS orphans
-       FROM chunks_fts`,
+       FROM chunks_search`,
     );
 
     expect(Number(rows[0]?.rows)).toBe(2);
     expect(Number(rows[0]?.orphans)).toBe(0);
     const ftsRows = await reopened.queryRaw(
-      "SELECT c.id AS chunk_id FROM chunks_fts f JOIN chunks c ON c.fts_key = f.rowid",
+      "SELECT c.id AS chunk_id FROM chunks_search f JOIN chunks c ON c.fts_key = f.rowid",
     );
     expect(ftsRows.map((row) => String(row.chunk_id)).sort()).toEqual(
       [chunkIds[0], chunkIds[2]].sort(),
@@ -607,10 +624,10 @@ describe("createWorkspaceRepository", () => {
     const legacy = new Database(path.join(tempRoot, ".openez", "index.sqlite"));
     legacy.exec(`
       PRAGMA foreign_keys = OFF;
-      DROP TRIGGER chunks_fts_insert;
-      DROP TRIGGER chunks_fts_delete;
-      DROP TRIGGER chunks_fts_update;
-      DROP TABLE chunks_fts;
+      DROP TRIGGER chunks_search_insert;
+      DROP TRIGGER chunks_search_delete;
+      DROP TRIGGER chunks_search_update;
+      DROP TABLE chunks_search;
       DROP TABLE chunks;
       CREATE TABLE chunks (id TEXT PRIMARY KEY,
         document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
@@ -641,6 +658,61 @@ describe("createWorkspaceRepository", () => {
     // Deleting a chunk still cascades to its embeddings.
     await repo.executeRaw("DELETE FROM chunks WHERE id = 'c2'");
     expect(await repo.queryRaw("SELECT id FROM embeddings")).toEqual([]);
+    expect(
+      await repo.queryRaw("SELECT name FROM sqlite_master WHERE name LIKE 'chunks_fts%'"),
+    ).toEqual([]);
+  });
+
+  it("reopens an index an older version used meanwhile: drops its chunks_fts and repairs chunks_search", async () => {
+    const repo = createWorkspaceRepository(tempRoot);
+    await repo.executeRaw(`INSERT INTO documents (id, path, absolute_path, kind, language,
+      content_hash, size_bytes, mtime_ms) VALUES ('d1', 'a.ts', '/x/a.ts', 'code', 'typescript', 'h', 1, 1)`);
+    await repo.executeRaw(`INSERT INTO chunks (id, document_id, chunk_index, content, token_count,
+      content_hash) VALUES ('c1', 'd1', 0, 'alpha needle', 2, 'h1'), ('c2', 'd1', 1, 'bravo needle', 2, 'h2')`);
+    closeAllWorkspaceDbs();
+
+    // What an older version does on open: no chunks_fts, so it builds its own, with its triggers.
+    const older = new Database(path.join(tempRoot, ".openez", "index.sqlite"));
+    older.exec(`
+      CREATE VIRTUAL TABLE chunks_fts USING fts5(chunk_id UNINDEXED, path, heading, language, search_text, tokenize = 'unicode61');
+      INSERT OR REPLACE INTO index_meta (key, value) VALUES ('fts_schema_version', '2');
+      INSERT INTO chunks_fts (chunk_id, path, heading, language, search_text)
+        SELECT id, 'a.ts', '', 'typescript', content FROM chunks;
+      CREATE TRIGGER chunks_fts_insert AFTER INSERT ON chunks BEGIN
+        INSERT INTO chunks_fts (chunk_id, path, heading, language, search_text)
+        VALUES (new.id, 'a.ts', '', 'typescript', new.content); END;
+      CREATE TRIGGER chunks_fts_delete AFTER DELETE ON chunks BEGIN
+        DELETE FROM chunks_fts WHERE chunk_id = old.id; END;
+      -- Its writes: chunks_search keeps up through its own triggers.
+      INSERT INTO chunks (id, document_id, chunk_index, content, token_count, content_hash)
+        VALUES ('c3', 'd1', 2, 'charlie needle', 2, 'h3');
+      DELETE FROM chunks WHERE id = 'c1';
+      -- A drift with equal row counts, which only the full check finds.
+      DELETE FROM chunks_search WHERE rowid = (SELECT fts_key FROM chunks WHERE id = 'c2');
+      INSERT INTO chunks_search (rowid, path, heading, language, search_text)
+        VALUES (999999, 'gone.ts', '', 'typescript', 'stale delta');
+    `);
+    older.close();
+
+    const reopened = createWorkspaceRepository(tempRoot);
+    expect(
+      await reopened.queryRaw("SELECT name FROM sqlite_master WHERE name LIKE 'chunks_fts%'"),
+    ).toEqual([]);
+    const changes = await reopened.queryRaw("SELECT total_changes()");
+    const ids = async (query: string) =>
+      (await reopened.fullTextSearch(query, 5)).map((hit) => hit.id).sort();
+    // One hit per document, so each chunk is checked by its own word.
+    expect(await ids("bravo")).toEqual(["c2"]);
+    expect(await ids("charlie")).toEqual(["c3"]);
+    expect(await ids("alpha")).toEqual([]);
+    expect(await ids("delta")).toEqual([]);
+    // The old version's marker must not force the new table to rebuild on first search.
+    expect(await reopened.queryRaw("SELECT total_changes()")).toEqual(changes);
+    expect(
+      await reopened.queryRaw(
+        "SELECT count(*) AS c FROM chunks_search WHERE rowid NOT IN (SELECT fts_key FROM chunks)",
+      ),
+    ).toEqual([{ c: 0 }]);
   });
 
   it("opens a database with zero chunks without error", async () => {
@@ -655,8 +727,8 @@ describe("createWorkspaceRepository", () => {
     // An up-to-date index opens without writing (see workspace-db-readonly-open.test.ts), so
     // give the open a stale FTS trigger to replace, which needs the write lock.
     const stale = new Database(dbPath);
-    stale.exec("DROP TRIGGER chunks_fts_delete");
-    stale.exec("CREATE TRIGGER chunks_fts_delete AFTER DELETE ON chunks BEGIN SELECT 1; END");
+    stale.exec("DROP TRIGGER chunks_search_delete");
+    stale.exec("CREATE TRIGGER chunks_search_delete AFTER DELETE ON chunks BEGIN SELECT 1; END");
     stale.close();
     const child = Bun.spawn(
       [
@@ -717,12 +789,12 @@ describe("createWorkspaceRepository", () => {
     }));
     const chunkIds = await repo.insertChunks(inputs);
 
-    await repo.executeRaw("DELETE FROM chunks_fts");
+    await repo.executeRaw("DELETE FROM chunks_search");
     await repo.executeRaw(
-      "INSERT INTO chunks_fts (rowid, path, heading, language, search_text) SELECT fts_key, ?, ?, ?, ? FROM chunks WHERE id = ?",
+      "INSERT INTO chunks_search (rowid, path, heading, language, search_text) SELECT fts_key, ?, ?, ?, ? FROM chunks WHERE id = ?",
       ["stale-text.ts", "", "typescript", "v1", chunkIds[0]],
     );
-    repo.setMeta("fts_schema_version", "1");
+    repo.setMeta(FTS_VERSION_KEY, "1");
 
     closeAllWorkspaceDbs();
     const reopened = createWorkspaceRepository(tempRoot);
@@ -765,18 +837,18 @@ describe("createWorkspaceRepository", () => {
       },
     ]);
 
-    await repo.executeRaw("DELETE FROM chunks_fts");
+    await repo.executeRaw("DELETE FROM chunks_search");
     await repo.executeRaw(
-      "INSERT INTO chunks_fts (rowid, path, heading, language, search_text) SELECT fts_key, ?, ?, ?, ? FROM chunks WHERE id = ?",
+      "INSERT INTO chunks_search (rowid, path, heading, language, search_text) SELECT fts_key, ?, ?, ?, ? FROM chunks WHERE id = ?",
       ["legacy-long.ts", "", "typescript", content.slice(0, 400), chunkId],
     );
-    repo.setMeta("fts_schema_version", "1");
+    repo.setMeta(FTS_VERSION_KEY, "1");
 
     closeAllWorkspaceDbs();
     const reopened = createWorkspaceRepository(tempRoot);
-    expect(await reopened.getMeta("fts_schema_version")).toBe("1");
+    expect(await reopened.getMeta(FTS_VERSION_KEY)).toBe("1");
     expect(await reopened.fullTextSearch("endNeedle", 5)).toHaveLength(1);
-    expect(await reopened.getMeta("fts_schema_version")).toBe(FTS_SCHEMA_VERSION);
+    expect(await reopened.getMeta(FTS_VERSION_KEY)).toBe(FTS_SCHEMA_VERSION);
 
     const postRebuildDocumentId = await reopened.insertDocument({
       path: "post-rebuild.ts",
@@ -807,7 +879,7 @@ describe("createWorkspaceRepository", () => {
 
     expect(
       await repo.queryRaw(
-        "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_fts_*'",
+        "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_search_*'",
       ),
     ).toHaveLength(3);
 
@@ -865,7 +937,7 @@ describe("createWorkspaceRepository", () => {
     expect(await repo.getChunkCount()).toBe(0);
     expect(
       await repo.queryRaw(
-        "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_fts_*'",
+        "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_search_*'",
       ),
     ).toHaveLength(3);
   });
@@ -880,7 +952,7 @@ describe("createWorkspaceRepository", () => {
 
     expect(
       await repo.queryRaw(
-        "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_fts_*'",
+        "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'chunks_search_*'",
       ),
     ).toHaveLength(3);
   });

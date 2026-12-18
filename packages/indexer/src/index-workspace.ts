@@ -702,14 +702,16 @@ function resolveParseWorkerEntry(): string | null {
 }
 
 /** `OPENEZ_PARSE_WORKERS`: 0 or 1 disables workers; otherwise that many, capped at the task count. */
-function resolveParseWorkerCount(taskCount: number, threshold: number): number {
-  if (taskCount < threshold) return 0;
+function resolveParseWorkerCount(tasks: ParseTask[], threshold: number): number {
+  if (tasks.length < threshold) return 0;
   const raw = process.env.OPENEZ_PARSE_WORKERS;
   if (raw !== undefined && raw !== "") {
     const requested = Number(raw);
     if (!Number.isFinite(requested) || requested <= 1) return 0;
-    return Math.min(Math.floor(requested), taskCount);
+    return Math.min(Math.floor(requested), tasks.length);
   }
+  // Starting the pool costs more than parsing a small tree inline, even with many files.
+  if (tasks.reduce((bytes, task) => bytes + task.sizeBytes, 0) < 1024 * 1024) return 0;
   return Math.max(1, Math.min(os.availableParallelism() - 1, 8));
 }
 
@@ -912,11 +914,13 @@ export async function parseTaskBatch(
   // passes. Markdown, config and other cheap files cost less than starting workers for them.
   const isPooledNative = (task: ParseTask) =>
     POOLED_NATIVE_LANGUAGES.has(inferDocumentKind(task.relativePath).language!);
-  const oxcTasks = otherTasks.filter((task) =>
-    OXC_GRAPH_LANGUAGES.has(inferDocumentKind(task.relativePath).language ?? ""),
-  );
-  const pooledNativeTasks = batchTasks.filter(isPooledNative);
-  const inlineTasks = otherTasks.filter((task) => !oxcTasks.includes(task));
+  const oxcTasks: ParseTask[] = [];
+  const inlineTasks: ParseTask[] = [];
+  for (const task of otherTasks) {
+    const oxc = OXC_GRAPH_LANGUAGES.has(inferDocumentKind(task.relativePath).language ?? "");
+    (oxc ? oxcTasks : inlineTasks).push(task);
+  }
+  const pooledTasks = [...batchTasks.filter(isPooledNative), ...oxcTasks];
   const finishInline = (task: ParseTask) =>
     task.native
       ? finishNativeParse(task, task.native, task.counter)
@@ -924,14 +928,10 @@ export async function parseTaskBatch(
   const workerEntry =
     options.workerEntry === undefined ? resolveParseWorkerEntry() : options.workerEntry;
   const workerCount = workerEntry
-    ? resolveParseWorkerCount(
-        pooledNativeTasks.length + oxcTasks.length,
-        options.workerThreshold ?? PARSE_WORKER_MIN_TASKS,
-      )
+    ? resolveParseWorkerCount(pooledTasks, options.workerThreshold ?? PARSE_WORKER_MIN_TASKS)
     : 0;
   const useWorkers =
-    workerCount > 0 &&
-    [...pooledNativeTasks, ...oxcTasks].every((task) => task.counter === fastTokenCounter);
+    workerCount > 0 && pooledTasks.every((task) => task.counter === fastTokenCounter);
 
   // Tree-sitter files are parsed natively (rayon-parallel) in chunks that grow from 16 files to
   // 256: the first results reach the workers, and the index, quickly, and the event loop runs
@@ -995,7 +995,7 @@ export async function parseTaskBatch(
 
   if (useWorkers) {
     process.stderr.write(
-      `[t]   parse-workers: ${workerCount} workers (${pooledNativeTasks.length + oxcTasks.length} files)\n`,
+      `[t]   parse-workers: ${workerCount} workers (${pooledTasks.length} files)\n`,
     );
   }
   let nativeDone: Promise<void> = Promise.resolve();
@@ -1019,7 +1019,9 @@ export async function parseTaskBatch(
   for (const task of inlineTasks) {
     complete(task, await finishInline(task));
     onProgress?.(completed.size, tasks.length);
-    if (pool) await new Promise((resolve) => setImmediate(resolve));
+    if (pool || (options.onResult && completed.size % PROGRESSIVE_WRITE_FILES === 0)) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
   }
   await pool;
   // Tasks a worker failed to parse or left behind by crashing or not loading (all of them
@@ -1028,6 +1030,10 @@ export async function parseTaskBatch(
     if (completed.has(task.id)) continue;
     complete(task, await finishInline(task));
     onProgress?.(completed.size, tasks.length);
+    // Inline parsing must also let queued batches commit before the final file.
+    if (options.onResult && completed.size % PROGRESSIVE_WRITE_FILES === 0) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
   }
   // Completion order is not deterministic: return results in task order, native files first.
   for (const task of [...batchTasks, ...otherTasks]) {
@@ -1304,14 +1310,6 @@ export async function indexWorkspace(input: {
       );
     }
 
-    const workspaceFileResolver = createWorkspaceFileResolver(
-      workspace.rootPath,
-      files.map((file) => ({
-        relativePath: file.relativePath,
-        absolutePath: file.absolutePath,
-      })),
-    );
-
     let filesUpdated = 0;
     let chunksWritten = 0;
     let bulkWriteMode = false;
@@ -1337,6 +1335,7 @@ export async function indexWorkspace(input: {
 
       // ── Phase 1: Check which files changed (fast DB lookups, no file reads) ──
       const parseTasks: ParseTask[] = [];
+      const contentHashes = new Map<string, string>();
       const filesToRead: typeof files = [];
 
       for (const file of files) {
@@ -1426,6 +1425,7 @@ export async function indexWorkspace(input: {
             mtimeMs: file.mtimeMs,
           });
         } else {
+          contentHashes.set(file.relativePath, contentHash);
           parseTasks.push({
             id: file.relativePath,
             content,
@@ -1466,7 +1466,7 @@ export async function indexWorkspace(input: {
         const docIdMap = new Map<string, string>(); // relativePath -> documentId
         for (const file of tasks) {
           const indexed = results.get(file.id)!;
-          const contentHash = hashContent(file.content);
+          const contentHash = contentHashes.get(file.id)!;
           const existingDocument = existingDocumentsByPath.get(
             normalizeRelativePath(file.relativePath),
           );
@@ -1529,7 +1529,7 @@ export async function indexWorkspace(input: {
         let chunkOffset = 0;
         for (const file of tasks) {
           const indexed = results.get(file.id)!;
-          for (let ci = 0; ci < indexed.chunks.length; ci++) {
+          for (let ci = 0; !progressive && ci < indexed.chunks.length; ci++) {
             const chunk = indexed.chunks[ci];
             ftsInputs.push({
               chunkId: chunkIds[chunkOffset + ci],
@@ -1548,7 +1548,7 @@ export async function indexWorkspace(input: {
           // document and invalidated on content change.
           repo.insertParsedDocument({
             documentId: docIdMap.get(normalizeRelativePath(file.relativePath))!,
-            contentHash: hashContent(file.content),
+            contentHash: contentHashes.get(file.id)!,
             symbols: JSON.stringify(indexed.definedSymbols ?? []),
             imports: serializeCachedImports(
               indexed.importPaths ?? [],
@@ -1573,8 +1573,12 @@ export async function indexWorkspace(input: {
       const writeQueue: ParseTask[] = [];
       let writing: Promise<void> | null = null;
       let writeError: unknown;
+      // Wait for a full batch rather than committing every worker reply. Flush the tail last.
+      const batchReady = () =>
+        writeQueue.length >= PROGRESSIVE_WRITE_FILES ||
+        (writeQueue.length > 0 && progressiveResults.size === parseTasks.length);
       const drainWrites = async () => {
-        while (writeQueue.length > 0 && writeError === undefined) {
+        while (batchReady() && writeError === undefined) {
           // Let pending worker replies hand out their next task before this batch's writes.
           await new Promise((resolve) => setImmediate(resolve));
           const group = writeQueue.splice(0, PROGRESSIVE_WRITE_FILES);
@@ -1613,6 +1617,7 @@ export async function indexWorkspace(input: {
           pending: new Map(parseTasks.map((task) => [task.relativePath, task.mtimeMs])),
         });
         repo.setMeta(INDEX_PROGRESS_META, JSON.stringify({ done: 0, total: parseTasks.length }));
+        await reportProgress(`Parsing 0/${parseTasks.length} files...`, 10);
       }
       const parseResults = await parseTaskBatch(
         parseTasks,
@@ -1628,7 +1633,7 @@ export async function indexWorkspace(input: {
             ? (task, result) => {
                 progressiveResults.set(task.id, result);
                 writeQueue.push(task);
-                writing ??= drainWrites();
+                if (batchReady() && writeError === undefined) writing ??= drainWrites();
               }
             : undefined,
         },

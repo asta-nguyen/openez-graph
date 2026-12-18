@@ -106,6 +106,19 @@ describe("parseTaskBatch workers", () => {
     expect(progress.every((done, i) => i === 0 || done > progress[i - 1])).toBe(true);
   });
 
+  it("keeps many tiny files inline unless workers are explicitly requested", async () => {
+    delete process.env.OPENEZ_PARSE_WORKERS;
+    const { entry, marker } = wrapperWorkerEntry();
+    const [file] = makeTasks();
+    const tasks = Array.from({ length: 64 }, (_, i) => ({ ...file, id: `tiny-${i}.ts` }));
+    const inline = await parseTaskBatch(tasks, undefined, { workerEntry: entry });
+    expect(fs.existsSync(marker)).toBe(false);
+    process.env.OPENEZ_PARSE_WORKERS = "2";
+    const pooled = await parseTaskBatch(tasks, undefined, { workerEntry: entry });
+    expect(fs.existsSync(marker)).toBe(true);
+    expect(pooled).toEqual(inline);
+  });
+
   it("spawns no worker when OPENEZ_PARSE_WORKERS=0", async () => {
     const tasks = makeTasks();
     const marker = path.join(root, "no-worker.txt");

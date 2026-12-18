@@ -1,7 +1,18 @@
 import type { NativeDatabase } from "./shared-types";
 import { safeParseJson, sanitizeFtsQuery } from "./utils";
 
+// Older binaries write fts_schema_version for chunks_fts, not for chunks_search.
+export const FTS_VERSION_KEY = "chunks_search_version";
 export const FTS_SCHEMA_VERSION = "3";
+
+type FtsInput = {
+  chunkId: string;
+  path: string;
+  heading: string | null;
+  language: string | null;
+  content: string;
+  metadata: string;
+};
 
 /**
  * The full-text table stores only its index, not a copy of the text (chunks already hold it), and
@@ -9,10 +20,10 @@ export const FTS_SCHEMA_VERSION = "3";
  * lookup where the old `chunk_id` column took a scan of the whole table.
  */
 export const CHUNKS_FTS_DDL =
-  "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(path, heading, language, search_text, content = '', contentless_delete = 1, tokenize = 'unicode61')";
+  "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_search USING fts5(path, heading, language, search_text, content = '', contentless_delete = 1, tokenize = 'unicode61')";
 
 /**
- * `index_meta` key: "clean" while chunks_fts is known to match chunks with its triggers in place.
+ * `index_meta` key: "clean" while chunks_search is known to match chunks with its triggers in place.
  * Whatever drops the triggers marks it "dirty" first (in the same transaction, when there is one),
  * so opening the database runs the full FTS consistency check only after a write that may have
  * been interrupted.
@@ -48,18 +59,18 @@ export function composeFtsSearchTextSql(metadata: string, content: string): stri
 }
 
 export function deleteStaleFtsRows(native: NativeDatabase): void {
-  native.exec("DELETE FROM chunks_fts WHERE rowid NOT IN (SELECT fts_key FROM chunks)");
+  native.exec("DELETE FROM chunks_search WHERE rowid NOT IN (SELECT fts_key FROM chunks)");
 }
 
 export function repairChunksFts(native: NativeDatabase): void {
   deleteStaleFtsRows(native);
   native.exec(`
-    INSERT INTO chunks_fts (rowid, path, heading, language, search_text)
+    INSERT INTO chunks_search (rowid, path, heading, language, search_text)
     SELECT c.fts_key, d.path, coalesce(c.heading, ''), coalesce(d.language, ''),
       ${composeFtsSearchTextSql("c.metadata", "c.content")}
     FROM chunks c
     INNER JOIN documents d ON d.id = c.document_id
-    WHERE c.fts_key NOT IN (SELECT rowid FROM chunks_fts)
+    WHERE c.fts_key NOT IN (SELECT rowid FROM chunks_search)
   `);
 }
 
@@ -101,17 +112,11 @@ export function createFtsOps(native: NativeDatabase, stmts: FtsStmts, deps: FtsO
   return {
     // ── Chunk Operations (FTS bulk insert) ──
 
-    async bulkInsertFts(
-      inputs: Array<{
-        chunkId: string;
-        path: string;
-        heading: string | null;
-        language: string | null;
-        content: string;
-        metadata: string;
-      }>,
-    ): Promise<void> {
-      if (inputs.length === 0) return;
+    async bulkInsertFts(inputs: FtsInput[]): Promise<void> {
+      this.insertFtsBatch(inputs);
+    },
+
+    insertFtsBatch(inputs: FtsInput[]): void {
       const BATCH = 2000;
       for (let i = 0; i < inputs.length; i += BATCH) {
         const batch = inputs.slice(i, i + BATCH);
@@ -134,7 +139,7 @@ export function createFtsOps(native: NativeDatabase, stmts: FtsStmts, deps: FtsO
         }
         native
           .prepare(
-            `INSERT INTO chunks_fts (rowid, path, heading, language, search_text) VALUES ${placeholders}`,
+            `INSERT INTO chunks_search (rowid, path, heading, language, search_text) VALUES ${placeholders}`,
           )
           .run(...params);
       }
@@ -153,17 +158,17 @@ export function createFtsOps(native: NativeDatabase, stmts: FtsStmts, deps: FtsO
           `SELECT
             chunks.id, chunks.content, chunks.heading, chunks.metadata,
             documents.path,
-            bm25(chunks_fts, 4, 3, 1.5, 2)
+            bm25(chunks_search, 4, 3, 1.5, 2)
               * CASE
                   WHEN documents.path GLOB '*.gen.*' THEN 0.5
                   WHEN documents.path LIKE 'tests/%' OR documents.path LIKE '%/__tests__/%' OR documents.path GLOB '*.test.*' THEN 0.8
                   WHEN documents.kind = 'code' THEN 1.35
                   ELSE 1
                 END AS bm25_score
-           FROM chunks_fts
-           INNER JOIN chunks ON chunks.fts_key = chunks_fts.rowid
+           FROM chunks_search
+           INNER JOIN chunks ON chunks.fts_key = chunks_search.rowid
            INNER JOIN documents ON documents.id = chunks.document_id
-           WHERE chunks_fts MATCH ?
+           WHERE chunks_search MATCH ?
            ORDER BY bm25_score ASC, documents.path, chunks.chunk_index
            LIMIT ?`,
         )
@@ -194,9 +199,9 @@ export function createFtsOps(native: NativeDatabase, stmts: FtsStmts, deps: FtsO
 
     dropFtsTriggers(): void {
       setFtsState(native, "dirty");
-      native.exec("DROP TRIGGER IF EXISTS chunks_fts_insert");
-      native.exec("DROP TRIGGER IF EXISTS chunks_fts_delete");
-      native.exec("DROP TRIGGER IF EXISTS chunks_fts_update");
+      native.exec("DROP TRIGGER IF EXISTS chunks_search_insert");
+      native.exec("DROP TRIGGER IF EXISTS chunks_search_delete");
+      native.exec("DROP TRIGGER IF EXISTS chunks_search_update");
     },
 
     dropNonUniqueIndexes(): void {
@@ -219,39 +224,6 @@ export function createFtsOps(native: NativeDatabase, stmts: FtsStmts, deps: FtsO
       native.exec("CREATE INDEX IF NOT EXISTS idx_embeddings_chunk_id ON embeddings(chunk_id)");
     },
 
-    insertFtsBatch(
-      rows: Array<{
-        chunkId: string;
-        path: string;
-        heading: string;
-        language: string;
-        content: string;
-        metadata: string;
-      }>,
-    ): void {
-      if (rows.length === 0) return;
-      const BATCH = 500;
-      for (let i = 0; i < rows.length; i += BATCH) {
-        const batch = rows.slice(i, i + BATCH);
-        const placeholders = batch.map(() => "(?, ?, ?, ?, ?)").join(",");
-        const params: unknown[] = [];
-        for (const r of batch) {
-          params.push(
-            r.chunkId,
-            r.path,
-            r.heading,
-            r.language,
-            composeFtsSearchText(r.content, r.metadata),
-          );
-        }
-        native
-          .prepare(
-            `INSERT INTO chunks_fts (chunk_id, path, heading, language, search_text) VALUES ${placeholders}`,
-          )
-          .run(...params);
-      }
-    },
-
     streamFtsRow(input: {
       chunkId: string;
       path: string;
@@ -270,16 +242,16 @@ export function createFtsOps(native: NativeDatabase, stmts: FtsStmts, deps: FtsO
     },
 
     ensureFtsReady(): void {
-      if (deps.getMeta("fts_schema_version") === FTS_SCHEMA_VERSION) return;
+      if (deps.getMeta(FTS_VERSION_KEY) === FTS_SCHEMA_VERSION) return;
       native.exec("BEGIN IMMEDIATE");
       try {
-        if (deps.getMeta("fts_schema_version") === FTS_SCHEMA_VERSION) {
+        if (deps.getMeta(FTS_VERSION_KEY) === FTS_SCHEMA_VERSION) {
           native.exec("COMMIT");
           return;
         }
-        native.exec("INSERT INTO chunks_fts (chunks_fts) VALUES ('delete-all')");
+        native.exec("INSERT INTO chunks_search (chunks_search) VALUES ('delete-all')");
         native.exec(`
-          INSERT INTO chunks_fts (rowid, path, heading, language, search_text)
+          INSERT INTO chunks_search (rowid, path, heading, language, search_text)
           SELECT c.fts_key, d.path, coalesce(c.heading, ''), coalesce(d.language, ''),
             ${composeFtsSearchTextSql("c.metadata", "c.content")}
           FROM chunks c
@@ -287,7 +259,7 @@ export function createFtsOps(native: NativeDatabase, stmts: FtsStmts, deps: FtsO
         `);
 
         restoreFtsTriggerDefinitions(native, { withinTransaction: true });
-        deps.setMeta("fts_schema_version", FTS_SCHEMA_VERSION);
+        deps.setMeta(FTS_VERSION_KEY, FTS_SCHEMA_VERSION);
         native.exec("COMMIT");
       } catch (error) {
         try {
@@ -314,7 +286,7 @@ export function createFtsOps(native: NativeDatabase, stmts: FtsStmts, deps: FtsO
     deleteFtsRowsOfDocument(documentId: string): void {
       native
         .prepare(
-          "DELETE FROM chunks_fts WHERE rowid IN (SELECT fts_key FROM chunks WHERE document_id = ?)",
+          "DELETE FROM chunks_search WHERE rowid IN (SELECT fts_key FROM chunks WHERE document_id = ?)",
         )
         .run(documentId);
     },
@@ -329,18 +301,18 @@ export function createFtsOps(native: NativeDatabase, stmts: FtsStmts, deps: FtsO
     resetIndexArtifacts(): void {
       // Drop the FTS triggers before deleting chunks: dropping the whole FTS table is cheaper
       // than a triggered delete per chunk.
-      setFtsState(native, "dirty");
-      native.exec("DROP TRIGGER IF EXISTS chunks_fts_insert");
-      native.exec("DROP TRIGGER IF EXISTS chunks_fts_delete");
-      native.exec("DROP TRIGGER IF EXISTS chunks_fts_update");
+      this.dropFtsTriggers();
       // Drop and recreate the FTS table directly — cheaper than 92K triggered
       // row deletes and avoids rebuilding the FTS index incrementally.
-      native.exec("DROP TABLE IF EXISTS chunks_fts");
+      native.exec("DROP TABLE IF EXISTS chunks_search");
       native.exec(CHUNKS_FTS_DDL);
       native.exec("DELETE FROM graph_edges");
       native.exec("DELETE FROM graph_nodes");
       native.exec("DELETE FROM chunks");
       native.exec("DELETE FROM documents");
+      // Progressive reindex commits searchable batches through these triggers.
+      this.restoreFtsTriggersOnly();
+      deps.setMeta(FTS_VERSION_KEY, FTS_SCHEMA_VERSION);
       // Recreate embeddings table with current BLOB schema. This handles
       // legacy TEXT embeddings: DROP the old table and CREATE with BLOB
       // column type so reindex can insert new BLOB embeddings.
@@ -368,32 +340,32 @@ export function createFtsOps(native: NativeDatabase, stmts: FtsStmts, deps: FtsO
   };
 }
 
-/** The three triggers that keep chunks_fts in step with chunks, as SQLite stores them. */
+/** The three triggers that keep chunks_search in step with chunks, as SQLite stores them. */
 function ftsTriggerDefinitions(): Record<string, string> {
-  const insertRow = `INSERT INTO chunks_fts (rowid, path, heading, language, search_text)
+  const insertRow = `INSERT INTO chunks_search (rowid, path, heading, language, search_text)
         SELECT new.fts_key, documents.path, coalesce(new.heading, ''),
           coalesce(documents.language, ''),
           ${composeFtsSearchTextSql("new.metadata", "new.content")}
         FROM documents WHERE documents.id = new.document_id;`;
   return {
-    chunks_fts_insert: `CREATE TRIGGER chunks_fts_insert AFTER INSERT ON chunks
+    chunks_search_insert: `CREATE TRIGGER chunks_search_insert AFTER INSERT ON chunks
       BEGIN
         ${insertRow}
       END`,
-    chunks_fts_delete: `CREATE TRIGGER chunks_fts_delete AFTER DELETE ON chunks
+    chunks_search_delete: `CREATE TRIGGER chunks_search_delete AFTER DELETE ON chunks
       BEGIN
-        DELETE FROM chunks_fts WHERE rowid = old.fts_key;
+        DELETE FROM chunks_search WHERE rowid = old.fts_key;
       END`,
-    chunks_fts_update: `CREATE TRIGGER chunks_fts_update AFTER UPDATE ON chunks
+    chunks_search_update: `CREATE TRIGGER chunks_search_update AFTER UPDATE ON chunks
       BEGIN
-        DELETE FROM chunks_fts WHERE rowid = old.fts_key;
+        DELETE FROM chunks_search WHERE rowid = old.fts_key;
         ${insertRow}
       END`,
   };
 }
 
 /**
- * Creates the chunks_fts triggers, replacing any whose definition is out of date. When all three
+ * Creates the chunks_search triggers, replacing any whose definition is out of date. When all three
  * are already current it writes nothing, so opening an index to read it (`openez memory list`, a
  * query) leaves the file untouched.
  */

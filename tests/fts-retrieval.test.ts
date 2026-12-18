@@ -169,6 +169,33 @@ describe("FTS retrieval", () => {
     );
   });
 
+  it("maps chunk IDs to search rowids for batch writes", async () => {
+    const repo = createWorkspaceRepository(tempRoot);
+    const documentId = await insertTestDocument(repo, "src/batch.ts");
+    repo.dropFtsTriggers();
+    const [chunkId] = await repo.insertChunks([
+      {
+        documentId,
+        chunkIndex: 0,
+        content: "needle",
+        tokenCount: 1,
+        contentHash: "h",
+        metadata: "{}",
+      },
+    ]);
+    repo.insertFtsBatch([
+      {
+        chunkId,
+        path: "src/batch.ts",
+        heading: "",
+        language: "typescript",
+        content: "needle",
+        metadata: "{}",
+      },
+    ]);
+    expect((await repo.fullTextSearch("needle", 5)).map((hit) => hit.id)).toEqual([chunkId]);
+  });
+
   it("uses the composer for bulk and streaming FTS writes", async () => {
     const repo = createWorkspaceRepository(tempRoot);
     repo.dropFtsTriggers();
