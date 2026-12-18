@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { codeQuery, graphExpand } from "../packages/core/src/retrieval";
+import { codeQuery, graphExpand, keepBelowAnchors } from "../packages/core/src/retrieval";
 import {
   closeAllWorkspaceDbs,
   closeRegistryDb,
@@ -144,6 +144,53 @@ describe("graphExpand neighbor ordering", () => {
     expect(before).toEqual(["guide.md", "c2.ts", "c3.ts", "c4.ts", "c1.ts", "helper.ts"]);
     expect(after[0]).toBe("guide.md");
     expect(after[1]).toBe("helper.ts"); // the graph still lifts code, just not above the guide
+  });
+
+  it("never lifts a caller above the seed it was reached from", async () => {
+    // top.ts is the best text match; core.ts is the next one and defines queueAfterSend; three
+    // example files call it and match weakly. The graph boost used to lift them over core.ts.
+    write(
+      "top.ts",
+      'export function top() { return "queued tasks run after the response is sent"; }\n',
+    );
+    write(
+      "core.ts",
+      'export function queueAfterSend() { return "tasks queued to run after the response"; }\n',
+    );
+    for (const n of [1, 2, 3]) {
+      write(`filler${n}.ts`, `export function filler${n}() { return "tasks run after ${n}"; }\n`);
+    }
+    for (const n of [1, 2, 3]) {
+      write(
+        `example${n}.ts`,
+        `import { queueAfterSend } from "./core";\nexport function example${n}() { queueAfterSend(); return "response ${n} with more words here"; }\n`,
+      );
+    }
+    const workspace = await createRegistryRepository().ensureWorkspace({ rootPath: workspaceRoot });
+    await indexWorkspace({ workspaceId: workspace.id });
+    const run = async (graph: boolean) =>
+      (
+        await codeQuery({
+          workspaceId: workspace.id,
+          query: "where are tasks run after the response is sent",
+          recordMetrics: false,
+          ...(graph ? { ensureGraph: ensureGraphReady } : { skipGraphExpand: true as const }),
+        })
+      ).sources.map((s) => s.path);
+    const before = await run(false);
+    const after = await run(true);
+    expect(before.slice(0, 2)).toEqual(["top.ts", "core.ts"]);
+    expect(before.indexOf("example1.ts")).toBeGreaterThan(4);
+    expect(after.slice(0, 2)).toEqual(["top.ts", "core.ts"]);
+  });
+
+  it("moves an anchored entry only as far as its anchor", () => {
+    const entry = (path: string) => ({ item: { path } });
+    const order = keepBelowAnchors(
+      ["a", "lifted", "b", "seed", "c"].map(entry),
+      new Map([["lifted", "seed"]]),
+    ).map((e) => e.item.path);
+    expect(order).toEqual(["a", "b", "seed", "lifted", "c"]);
   });
 
   it("breaks equal-degree ties by path", async () => {
