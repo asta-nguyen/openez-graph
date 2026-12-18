@@ -51,12 +51,17 @@ export interface RustResolver {
 
 /** Blank Rust comments and string literals; line structure preserved. */
 function blankRustCode(content: string): string {
-  return content
-    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
-    .replace(/\/\/[^\n]*/g, (m) => " ".repeat(m.length))
-    .replace(/r(#*)"[\s\S]*?"\1/g, (m) => m.replace(/[^\n]/g, " "))
-    .replace(/"(?:\\.|[^"\\])*"/g, (m) => m.replace(/[^\n]/g, " "))
-    .replace(/'(?:\\.|[^'\\])*'/g, (m) => m.replace(/[^\n]/g, " "));
+  return (
+    content
+      .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
+      .replace(/\/\/[^\n]*/g, (m) => " ".repeat(m.length))
+      .replace(/r(#*)"[\s\S]*?"\1/g, (m) => m.replace(/[^\n]/g, " "))
+      .replace(/"(?:\\.|[^"\\])*"/g, (m) => m.replace(/[^\n]/g, " "))
+      // A char literal holds one char or escape; `'a` alone is a lifetime.
+      .replace(/'(?:\\(?:u\{[0-9a-fA-F]+\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])'/g, (m) =>
+        m.replace(/[^\n]/g, " "),
+      )
+  );
 }
 
 // ── Cargo crate discovery ──
@@ -521,6 +526,150 @@ type PathPosition =
 
 const MAX_FORWARD_HOPS = 3;
 
+interface StructFields {
+  file: string;
+  /** Field name → declared type text (a name declared twice is left out). */
+  types: Map<string, string>;
+  /** The struct's own generic parameter names. */
+  generics: Set<string>;
+}
+
+/** Methods a smart pointer answers itself (`rc.clone()` is `Rc::clone`). */
+const RUST_WRAPPER_METHODS = new Set([
+  "clone",
+  "as_ref",
+  "as_mut",
+  "as_ptr",
+  "borrow",
+  "borrow_mut",
+  "deref",
+  "deref_mut",
+  "downcast",
+  "downgrade",
+  "drop",
+  "eq",
+  "ne",
+  "cmp",
+  "partial_cmp",
+  "fmt",
+  "hash",
+  "into",
+  "into_inner",
+  "into_raw",
+  "leak",
+  "get_mut",
+  "make_mut",
+  "ptr_eq",
+  "strong_count",
+  "weak_count",
+  "to_owned",
+  "try_unwrap",
+]);
+
+/** Split `text` at top-level commas (outside `<>`, `()`, `[]`, `{}`). */
+function splitTopLevel(text: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "-" && text[i + 1] === ">") {
+      i++;
+      continue;
+    }
+    if (c === "<" || c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ">" || c === ")" || c === "]" || c === "}") depth--;
+    else if (c === "," && depth === 0) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+/** Index of the bracket closing the one at `open`, or -1. */
+function matchingClose(text: string, open: number): number {
+  const opener = text[open];
+  const closer = opener === "<" ? ">" : opener === "{" ? "}" : ")";
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === "-" && text[i + 1] === ">") {
+      i++;
+      continue;
+    }
+    if (text[i] === opener) depth++;
+    else if (text[i] === closer && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/** Named fields of `struct name<…> { … }` in blanked struct text. */
+function parseStructFields(
+  text: string,
+  name: string,
+): { types: Map<string, string>; generics: Set<string> } | null {
+  const head = new RegExp(String.raw`\bstruct\s+${name}\b`).exec(text);
+  if (!head) return null;
+  let i = head.index + head[0].length;
+  while (/\s/.test(text[i] ?? "")) i++;
+  const generics = new Set<string>();
+  if (text[i] === "<") {
+    const close = matchingClose(text, i);
+    if (close < 0) return null;
+    for (const param of splitTopLevel(text.slice(i + 1, close))) {
+      const m = /^\s*(?:const\s+)?([A-Za-z_]\w*)/.exec(param);
+      if (m) generics.add(m[1]!);
+    }
+    i = close + 1;
+  }
+  const open = text.indexOf("{", i);
+  // A tuple or unit struct has no named fields.
+  if (open < 0 || /[;(]/.test(text.slice(i, open))) return null;
+  const close = matchingClose(text, open);
+  if (close < 0) return null;
+  const types = new Map<string, string>();
+  const seen = new Set<string>();
+  for (const raw of splitTopLevel(text.slice(open + 1, close))) {
+    const entry = raw
+      .replace(/#!?\[[^\]]*\]/g, " ")
+      .trim()
+      .replace(/^pub\b\s*(?:\([^)]*\))?/, "")
+      .trim();
+    const m = /^([A-Za-z_]\w*)\s*:\s*([\s\S]+)$/.exec(entry);
+    if (!m) continue;
+    const field = m[1]!;
+    if (seen.has(field)) types.delete(field);
+    else types.set(field, m[2]!.replace(/\s+/g, " ").trim());
+    seen.add(field);
+  }
+  return { types, generics };
+}
+
+/**
+ * A field type whose methods are certain: a type path (`Store`,
+ * `crate::store::Store`), a reference to one, or `Box`/`Rc`/`Arc` of one.
+ * Generic types and the struct's own type parameters give nothing.
+ */
+function plainFieldType(
+  declared: string,
+  generics: Set<string>,
+): { path: string; wrapped: boolean } | null {
+  let text = declared.replace(/^&\s*(?:'\w+\s*)?(?:mut\s+)?/, "").replace(/\s+/g, "");
+  if (text.startsWith("&")) return null;
+  let wrapped = false;
+  const wrapper = /^(?:(?:std|alloc)::(?:boxed|rc|sync)::)?(?:Box|Rc|Arc)<(.+)>$/.exec(text);
+  if (wrapper) {
+    text = wrapper[1]!;
+    wrapped = true;
+  }
+  if (!/^(?:\w+::)*[A-Z]\w*$/.test(text)) return null;
+  const segs = text.split("::");
+  if (segs.length === 1 && generics.has(text)) return null;
+  if (segs[0] === "Self") return null;
+  return { path: text, wrapped };
+}
+
 export function createRustResolver(
   rustFiles: RustResolverFileInput[],
   allFilePaths: string[],
@@ -756,6 +905,8 @@ export function createRustResolver(
       // does not match.)
       new RegExp(String.raw`\b${name}\s*:\s*${typeText}\s*[,)=;|]`),
       new RegExp(String.raw`\blet\s+(?:mut\s+)?${name}\s*=\s*${typeText}\s*(?:::|\{)`),
+      // A unit struct value: `let x = Type;` (`None` is no type).
+      new RegExp(String.raw`\blet\s+(?:mut\s+)?${name}\s*=\s*((?:\w+::)*(?!None\b)[A-Z]\w*)\s*;`),
     ];
     for (const re of patterns) {
       const m = re.exec(body);
@@ -1016,6 +1167,88 @@ export function createRustResolver(
     return methodCount(defFile, label) === 1 ? { filePath: defFile, name: label } : null;
   }
 
+  const structFieldsCache = new Map<string, StructFields | null>();
+  /** Fields of the one `struct typeName` that `fromFile` sees. */
+  function structFieldsFor(fromFile: string, typeName: string): StructFields | null {
+    const defFile = typeDefiningFile(typeName, fromFile);
+    if (!defFile) return null;
+    const key = `${defFile}\u0000${typeName}`;
+    const cached = structFieldsCache.get(key);
+    if (cached !== undefined) return cached;
+    let fields: StructFields | null = null;
+    const structs = (symbolsByFile.get(defFile) ?? []).filter(
+      (s) => s.name === typeName && s.symbolType === "struct",
+    );
+    const sym = structs.length === 1 ? structs[0]! : null;
+    const lines = sym?.startLine && sym.endLine ? readLines(defFile) : null;
+    if (sym && lines) {
+      const text = blankRustCode(lines.slice(sym.startLine! - 1, sym.endLine).join("\n"));
+      const parsed = parseStructFields(text, typeName);
+      if (parsed) fields = { file: defFile, ...parsed };
+    }
+    structFieldsCache.set(key, fields);
+    return fields;
+  }
+
+  /**
+   * `self.field.m()`: the struct of the caller's `Self` declares `field: T`
+   * (or `Box`/`Rc`/`Arc<T>`, a reference to `T`) and `T` is a workspace type
+   * whose `T::m` is unique. `undefined` when the field's type is not known
+   * to be a workspace type (the caller then falls back to the name rules).
+   */
+  function resolveSelfFieldCall(
+    filePath: string,
+    callerName: string,
+    field: string,
+    method: string,
+  ): RustResolvedTarget | null | undefined {
+    if (!callerName.includes("::")) return undefined;
+    const selfType = callerName.slice(0, callerName.lastIndexOf("::")).replace(/<.*$/, "");
+    if (!/^[A-Za-z_]\w*$/.test(selfType)) return undefined;
+    const fields = structFieldsFor(filePath, selfType);
+    const declared = fields?.types.get(field);
+    if (!fields || !declared) return undefined;
+    const fieldType = plainFieldType(declared, fields.generics);
+    if (!fieldType) return undefined;
+    if (fieldType.wrapped && RUST_WRAPPER_METHODS.has(method)) return null;
+    const segs = fieldType.path.split("::");
+    const name = segs[segs.length - 1]!;
+    let typeFile: string | null = null;
+    if (segs.length === 1) {
+      typeFile = typeDefiningFile(name, fields.file);
+    } else {
+      const pos = resolvePath(segs, fields.file, 0);
+      typeFile = pos?.kind === "item" && pos.name === name ? pos.file : null;
+    }
+    // A type alias or trait names no inherent methods of its own.
+    if (
+      typeFile &&
+      !(symbolsByFile.get(typeFile) ?? []).some(
+        (s) => s.name === name && /^(?:struct|enum|union)$/.test(s.symbolType),
+      )
+    ) {
+      return undefined;
+    }
+    const label = `${name}::${method}`;
+    if (!typeFile) {
+      // No module tree (no Cargo.toml): an in-crate `use` path still proves
+      // a workspace type; its one `T::m` answers.
+      const bound = segs.length === 1 ? bindingsForFile(fields.file).get(name) : null;
+      const inCrate =
+        (bound?.size === 1 && /^(?:crate|self|super)::/.test([...bound][0]!)) ||
+        /^(?:crate|self|super)::/.test(fieldType.path);
+      if (!inCrate || crateForFile.has(filePath) || !declaredTypeNames.has(name)) return undefined;
+      return uniqueFunction(labelTargets.get(label));
+    }
+    const inFile = methodCount(typeFile, label);
+    if (inFile === 1) return { filePath: typeFile, name: label };
+    if (inFile > 1) return null;
+    // The impl lives in another file of the type's crate.
+    const hit = uniqueFunction(labelTargets.get(label));
+    if (!hit || crateForFile.get(hit.filePath) !== crateForFile.get(typeFile)) return null;
+    return crateReachable(filePath, hit.filePath) ? hit : null;
+  }
+
   function resolveCall(
     filePath: string,
     callerName: string,
@@ -1036,6 +1269,11 @@ export function createRustResolver(
           ? callerName.slice(0, callerName.lastIndexOf("::"))
           : null;
         target = resolveTypeMethod(filePath, typeName, method);
+      }
+      // `self.field.m()`: the field's declared type decides; never a guess.
+      if (segs.length === 3 && segs[0] === "self" && method) {
+        const field = resolveSelfFieldCall(filePath, callerName, segs[1]!, method);
+        if (field !== undefined) return field;
       }
       if (!target && method && segs[0] !== "Self") {
         target = resolveByMethodName(filePath, callerName, segs.slice(0, -1).join("."), method);

@@ -109,9 +109,9 @@ export function isSyntacticSelfCall(
   return SELF_RECEIVERS.has(receiver) && member === callerMember && caller.includes(".");
 }
 
-const PARSER_VERSION_OXC = "oxc-v8";
-const PARSER_VERSION_NATIVE = "native-v12";
-const PARSER_VERSION_FALLBACK = "fallback-v13";
+const PARSER_VERSION_OXC = "oxc-v9";
+const PARSER_VERSION_NATIVE = "native-v13";
+const PARSER_VERSION_FALLBACK = "fallback-v14";
 /** Dart `export 'src/client.dart' show Client;` → the exported library. */
 const DART_EXPORT_DIRECTIVE = /^\s*export\s+['"]([^'"]+)['"]/gm;
 /** Bumped when building the graph from parsed files changes (graph-v2: each
@@ -221,7 +221,7 @@ export function resetNativeParserCache(): void {
  * version tag stored in `parsed_documents.parser_version`. Native
  * tree-sitter results use `native-v9`, the fallback parser uses
  * `fallback-v9`, and every other parser (oxc, markdown, config, regex)
- * is grouped under `oxc-v8` since they share the same chunking/call-
+ * is grouped under `oxc-v9` since they share the same chunking/call-
  * extraction contract. Non-native tree-sitter/regex fallbacks for
  * Python/Go/Rust/Ruby/C++/C#/Java use `fallback-v9` so cache validation matches
  * the expected version when the native extension is unavailable.
@@ -1718,6 +1718,7 @@ export async function buildGraphGeneration(
       calleeName: string;
       start?: number;
       shadowedLocal?: boolean;
+      receiverType?: string;
     }>;
     importBindings?: ImportBinding[];
     exportBindings?: ExportBinding[];
@@ -2195,6 +2196,7 @@ export async function buildGraphGeneration(
     filePath: string;
     start?: number;
     shadowedLocal?: boolean;
+    receiverType?: string;
   }> = [];
 
   // Map: filePath -> { fileNodeIdx, symNodeStart, symCount }
@@ -2291,6 +2293,7 @@ export async function buildGraphGeneration(
         filePath,
         start: call.start,
         shadowedLocal: call.shadowedLocal,
+        receiverType: call.receiverType,
       });
     }
 
@@ -2797,6 +2800,39 @@ export async function buildGraphGeneration(
     }
     return target.nodeId;
   };
+  /**
+   * `recv.m()` whose receiver's class the caller's source declares (a typed
+   * field, parameter or local, or one built with `new T()`): `T.m` when T is
+   * a workspace class (same file or imported) that declares `m`. Otherwise
+   * undefined, and the usual rules apply.
+   */
+  const resolveTypedReceiverCall = (call: {
+    calleeName: string;
+    filePath: string;
+    start?: number;
+    receiverType?: string;
+  }): string | undefined => {
+    const type = call.receiverType;
+    if (!type) return undefined;
+    const member = call.calleeName.slice(call.calleeName.lastIndexOf(".") + 1);
+    let target: { filePath: string; symbolName: string } | null = null;
+    if (oxcClassNamesFor(call.filePath).has(type)) {
+      target = { filePath: call.filePath, symbolName: type };
+    } else {
+      // `import type { Store }` counts: the name is only used as a type here.
+      const binding = findImportBinding(call.filePath, type, call.start);
+      if (!binding || binding.imported === "*") return undefined;
+      const moduleFile = resolveModuleSpecifier(call.filePath, binding.module);
+      target = moduleFile ? resolveUniqueModuleExport(moduleFile, binding.imported) : null;
+    }
+    if (!target || !oxcClassNamesFor(target.filePath).has(target.symbolName)) return undefined;
+    const callerLanguage = parsedFiles.get(call.filePath)?.language ?? "";
+    const targetLanguage = parsedFiles.get(target.filePath)?.language ?? "";
+    if (JS_GRAPH_LANGUAGES.has(callerLanguage) && !JS_GRAPH_LANGUAGES.has(targetLanguage)) {
+      return undefined;
+    }
+    return symbolNodeIdsByFileAndName.get(`${target.filePath}\0${target.symbolName}.${member}`);
+  };
   const _callMeta = `{"heuristic":true,"confidence":"low"}`;
   for (const call of pendingCallEdges) {
     // An empty caller name is module-scope code (top-level statements, test
@@ -2921,7 +2957,9 @@ export async function buildGraphGeneration(
         .find((id): id is string => Boolean(id));
       if (!calleeNodeId) {
         calleeNodeId = isOxcCaller
-          ? (resolveOxcCallTarget(call) ?? resolveUniqueMethod(call))
+          ? (resolveTypedReceiverCall(call) ??
+            resolveOxcCallTarget(call) ??
+            resolveUniqueMethod(call))
           : globalSymbolNodes.get(call.calleeName);
       }
     }

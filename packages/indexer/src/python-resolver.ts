@@ -431,18 +431,34 @@ function boundNamesInStatement(stmt: string, out: Set<string>): void {
   }
 }
 
-/** Local names bound inside `[startLine, endLine]` (1-based, inclusive). */
-function boundNamesInRange(
+/** Logical statements starting in `[startLine, endLine]` (1-based,
+ *  inclusive); the file is split once, on first use. */
+function pythonStatementsInRange(
   blankedLines: string[],
-  startLine: number,
-  endLine: number,
-): Set<string> {
+): (startLine: number, endLine: number) => PythonStatement[] {
+  let all: PythonStatement[] | null = null;
+  return (startLine, endLine) => {
+    all ??= pythonLogicalStatements(blankedLines.join("\n"));
+    let low = 0;
+    let high = all.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (all[middle]!.startLine < startLine) low = middle + 1;
+      else high = middle;
+    }
+    const out: PythonStatement[] = [];
+    for (let i = low; i < all.length && all[i]!.startLine <= endLine; i++) out.push(all[i]!);
+    return out;
+  };
+}
+
+/** Local names bound by the statements of one function. */
+function boundNamesInRange(statements: PythonStatement[]): Set<string> {
   const names = new Set<string>();
-  const slice = blankedLines.slice(startLine - 1, endLine).join("\n");
   // The range's own `def` header binds its name in the parent scope, not
   // inside the function, so a recursive call is not a shadowed local.
   let ownHeader = true;
-  for (const stmt of pythonLogicalStatements(slice)) {
+  for (const stmt of statements) {
     const text = stmt.text.trim();
     if (ownHeader && text.startsWith("@")) continue;
     if (ownHeader) {
@@ -464,11 +480,16 @@ function boundNamesInRange(
  * Mark calls whose callee root is bound as a local value in the calling
  * function or an enclosing function. Mutates the call records in place and
  * returns the same array. `self`/`cls` are exempt.
+ *
+ * Calls through a receiver whose class is certain are first rewritten to
+ * `Type.method` (see `typePythonReceivers`), so they resolve like
+ * `Class.method()` and are not dropped as shadowed locals.
  */
 export function markPythonCallShadowing<
   T extends { callerName: string; calleeName: string; shadowedLocal?: boolean },
 >(content: string, symbols: SymbolRange[], calls: T[]): T[] {
   const blankedLines = blankPythonTrivia(content).split("\n");
+  const statementsIn = pythonStatementsInRange(blankedLines);
   const symbolByName = new Map(symbols.map((s) => [s.name, s]));
   const boundCache = new Map<string, Set<string>>();
 
@@ -489,12 +510,16 @@ export function markPythonCallShadowing<
     }
     const bound =
       range && range.startLine !== undefined && range.endLine !== undefined
-        ? boundNamesInRange(blankedLines, range.startLine, range.endLine)
+        ? boundNamesInRange(statementsIn(range.startLine, range.endLine))
         : new Set<string>();
     boundCache.set(callerName, bound);
     return bound;
   };
 
+  // Only a name bound in the caller's function can be a typed local.
+  typePythonReceivers(statementsIn, symbols, calls, (call, root) =>
+    boundForCaller(call.callerName).has(root),
+  );
   for (const call of calls) {
     const root = call.calleeName.split(".")[0];
     if (root === "self" || root === "cls") continue;
@@ -503,6 +528,377 @@ export function markPythonCallShadowing<
     }
   }
   return calls;
+}
+
+// ── Receiver types ──
+//
+// `self.x.m()` and `x.m()` become `T.m()` when the receiver's class `T` is
+// certain from the file: every binding of local `x` in the calling function
+// (or of attribute `x` in the enclosing class) is `x = T(...)`, `x: T`, a
+// parameter `x: T`, or `self.x = p` for such a parameter, and no other
+// statement can rebind it. `T` is a dotted name whose last segment is
+// capitalized (a class by convention); the resolver still requires it to be
+// a class. Anything less certain keeps the call as it was.
+
+const PYTHON_TYPE_NAME = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/;
+
+/** Class named by an annotation: `T`, `mod.T`, `Optional[T]`, `T | None`. */
+function annotationType(annotation: string): string | null {
+  let text = annotation.trim();
+  const optional = /^(?:typing\.)?Optional\[([\s\S]+)\]$/.exec(text);
+  if (optional) text = optional[1]!.trim();
+  const union = /^([\s\S]+?)\s*\|\s*None$/.exec(text) ?? /^None\s*\|\s*([\s\S]+)$/.exec(text);
+  if (union) text = union[1]!.trim();
+  if (!PYTHON_TYPE_NAME.test(text)) return null;
+  const last = text.slice(text.lastIndexOf(".") + 1);
+  return /^[A-Z]/.test(last) ? text : null;
+}
+
+/** `T(...)` with nothing after the closing paren → `T`. */
+function constructorType(value: string): string | null {
+  const text = value.trim();
+  const match = /^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\(/.exec(text);
+  if (!match) return null;
+  const open = match[0].length - 1;
+  const args = parenSlice(text, open);
+  if (args === null || open + args.length + 2 !== text.length) return null;
+  return annotationType(match[1]!);
+}
+
+/** Split at top-level occurrences of `sep` (brackets respected). */
+function splitTopLevel(text: string, sep: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") depth--;
+    else if (c === sep && depth === 0) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+/** Index of the first top-level plain `=` (not `==`, `<=`, `:=`, `+=`…). */
+function plainAssignIndex(text: string): number {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") depth--;
+    else if (c === "=" && depth === 0) {
+      const prev = text[i - 1] ?? "";
+      const next = text[i + 1] ?? "";
+      if (next === "=" || "=!<>:+-*/%@&|^".includes(prev)) return -1;
+      return i;
+    }
+  }
+  return -1;
+}
+
+const BINDING_KEYWORDS = new Set([
+  "for",
+  "as",
+  "del",
+  "global",
+  "nonlocal",
+  "import",
+  "def",
+  "class",
+]);
+const BINDS_EVERY_NAME =
+  /^\s*(?:(?:async\s+)?def|class|case|import|from|global|nonlocal|del)\b|\blambda\b/;
+const WALRUS_AFTER = /\s*:=/y;
+const namePatterns = new Map<string, RegExp>();
+/** A target (`x` or an escaped `self.x`) as a whole word not after a `.`. */
+function namePattern(source: string): RegExp {
+  let pattern = namePatterns.get(source);
+  if (!pattern) {
+    if (namePatterns.size > 10_000) namePatterns.clear();
+    pattern = new RegExp(`(?<![\\w.])${source}(?!\\w)`, "g");
+    namePatterns.set(source, pattern);
+  }
+  return pattern;
+}
+const isSpace = (c: number) => c === 32 || (c >= 9 && c <= 13);
+const isWordChar = (c: number) =>
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c > 127;
+const ASSIGN_AFTER = /\s*(?:=(?!=)|(?:\/\/|\*\*|>>|<<|[-+*/%@&|^])=|,)/y;
+const COLON_AFTER = /\s*:/y;
+
+/**
+ * Occurrences of `pattern` (a global regex matching a target such as `x`
+ * or `self.x`, not preceded by `.` or a word character) in a statement,
+ * each flagged when it may rebind the target. Reads (`x.a`, `x(…)`,
+ * `x[…]`, `x == y`, keyword arguments) do not; assignments, augmented
+ * assignments, tuple targets, leading annotations, `for`/`as`/`del`/
+ * `global` forms and `def`/`class`/`lambda`/`case`/import statements do.
+ * One linear pass per statement.
+ */
+function targetOccurrences(
+  stmt: string,
+  pattern: RegExp,
+): Array<{ index: number; text: string; rebinds: boolean; leading: boolean }> {
+  const out: Array<{ index: number; text: string; rebinds: boolean; leading: boolean }> = [];
+  const leadingAt = stmt.length - stmt.trimStart().length;
+  const everyName = BINDS_EVERY_NAME.test(stmt);
+  const forTargets: Array<[number, number]> = [];
+  if (!everyName) {
+    for (const m of stmt.matchAll(/\bfor\s+([^=]+?)\s+in\b/g)) {
+      const start = m.index! + m[0].indexOf(m[1]!);
+      forTargets.push([start, start + m[1]!.length]);
+    }
+  }
+  let depth = 0;
+  let scanned = 0;
+  pattern.lastIndex = 0;
+  for (const m of stmt.matchAll(pattern)) {
+    const index = m.index!;
+    const text = m[0];
+    const leading = index === leadingAt;
+    for (; scanned < index; scanned++) {
+      const c = stmt[scanned];
+      if (c === "(" || c === "[" || c === "{") depth++;
+      else if (c === ")" || c === "]" || c === "}") depth--;
+    }
+    let rebinds = everyName;
+    if (!rebinds) {
+      // Keyword right before the target (`for x`, `as x`, `del x`, …).
+      let j = index - 1;
+      while (j >= 0 && isSpace(stmt.charCodeAt(j))) j--;
+      let k = j;
+      while (k >= 0 && isWordChar(stmt.charCodeAt(k))) k--;
+      const word = stmt.slice(k + 1, j + 1);
+      rebinds =
+        (BINDING_KEYWORDS.has(word) && stmt[k] !== ".") ||
+        stmt[index - 1] === "*" ||
+        forTargets.some(([start, end]) => index >= start && index < end);
+    }
+    if (!rebinds) {
+      const after = index + text.length;
+      WALRUS_AFTER.lastIndex = after;
+      ASSIGN_AFTER.lastIndex = after;
+      COLON_AFTER.lastIndex = after;
+      rebinds =
+        WALRUS_AFTER.test(stmt) ||
+        (depth <= 0 && (ASSIGN_AFTER.test(stmt) || (leading && COLON_AFTER.test(stmt))));
+    }
+    out.push({ index, text, rebinds, leading });
+  }
+  return out;
+}
+
+/** The type a typed-form statement gives `target`, or null. Forms:
+ *  `target = T(...)`, `target: T [= …]`, `target = p` (p typed in `params`). */
+function typedBinding(
+  stmt: string,
+  target: string,
+  paramType?: (name: string) => string | null,
+): string | null {
+  const text = stmt.trim();
+  if (!text.startsWith(target)) return null;
+  const rest = text.slice(target.length);
+  const annotated = /^\s*:([\s\S]*)$/.exec(rest);
+  if (annotated) {
+    const eq = plainAssignIndex(annotated[1]!);
+    const annotation = eq < 0 ? annotated[1]! : annotated[1]!.slice(0, eq);
+    return annotationType(annotation);
+  }
+  const assign = /^\s*=(?!=)([\s\S]*)$/.exec(rest);
+  if (!assign || plainAssignIndex(assign[1]!) >= 0) return null; // chained
+  const value = assign[1]!.trim();
+  return constructorType(value) ?? (PYTHON_IDENT.test(value) ? (paramType?.(value) ?? null) : null);
+}
+
+/** Merge binding types: one agreed type, else null. */
+function agreed(types: Array<string | null>): string | null {
+  if (types.length === 0 || types.some((t) => t === null)) return null;
+  return types.every((t) => t === types[0]) ? types[0]! : null;
+}
+
+/** Typed parameters of a `def` header statement. */
+function typedParams(header: string): Map<string, string | null> {
+  const params = new Map<string, string | null>();
+  const def = /^\s*(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(/.exec(header);
+  if (!def) return params;
+  const inner = parenSlice(header, def[0].length - 1);
+  if (inner === null) return params;
+  for (const item of splitTopLevel(inner, ",")) {
+    const piece = item.trim().replace(/^\*{1,2}/, "");
+    const name = /^([A-Za-z_]\w*)/.exec(piece)?.[1];
+    if (!name) continue;
+    const annotated = /^[A-Za-z_]\w*\s*:([\s\S]*)$/.exec(piece);
+    let type: string | null = null;
+    if (annotated && !item.trim().startsWith("*")) {
+      const eq = plainAssignIndex(annotated[1]!);
+      type = annotationType(eq < 0 ? annotated[1]! : annotated[1]!.slice(0, eq));
+    }
+    params.set(name, type);
+  }
+  return params;
+}
+
+/**
+ * Rewrite calls through typed receivers in place: `x.m` → `T.m` for a typed
+ * local of the calling function, `self.x.m` → `T.m` for a typed attribute
+ * of the enclosing class.
+ */
+export function typePythonReceivers<T extends { callerName: string; calleeName: string }>(
+  statementsIn: (startLine: number, endLine: number) => PythonStatement[],
+  symbols: SymbolRange[],
+  calls: T[],
+  mayBeLocal: (call: T, root: string) => boolean = () => true,
+): void {
+  const typeOf = (s: SymbolRange) => s.symbolType ?? s.type ?? "";
+  const symbolByName = new Map(symbols.map((s) => [s.name, s]));
+  const statementsOf = (sym: SymbolRange) => statementsIn(sym.startLine!, sym.endLine!);
+  const hasRange = (s: SymbolRange | undefined): s is SymbolRange =>
+    s !== undefined && s.startLine !== undefined && s.endLine !== undefined;
+
+  // Type of one local (parameters included) of a function, or null.
+  const headerCache = new Map<string, { header: number; params: Map<string, string | null> }>();
+  const localCache = new Map<string, string | null>();
+  const localType = (fn: SymbolRange, name: string): string | null => {
+    const key = `${fn.name}\0${name}`;
+    const cached = localCache.get(key);
+    if (cached !== undefined) return cached;
+    const statements = statementsOf(fn);
+    let info = headerCache.get(fn.name);
+    if (!info) {
+      const header = statements.findIndex((st) => /^\s*(?:async\s+)?def\b/.test(st.text));
+      info = { header, params: header >= 0 ? typedParams(statements[header]!.text) : new Map() };
+      headerCache.set(fn.name, info);
+    }
+    const bindings: Array<string | null> = info.params.has(name) ? [info.params.get(name)!] : [];
+    const pattern = namePattern(name);
+    for (let i = info.header + 1; i < statements.length; i++) {
+      const stmt = statements[i]!.text;
+      if (!stmt.includes(name)) continue;
+      for (const occurrence of targetOccurrences(stmt, pattern)) {
+        if (occurrence.rebinds) bindings.push(occurrence.leading ? typedBinding(stmt, name) : null);
+      }
+    }
+    const type = name === "self" || name === "cls" ? null : agreed(bindings);
+    localCache.set(key, type);
+    return type;
+  };
+
+  // Type of one attribute of a class, or null.
+  const classCache = new Map<
+    string,
+    { dynamic: boolean; owners: Array<{ stmt: string; fn: SymbolRange | null }> }
+  >();
+  const attrCache = new Map<string, string | null>();
+  const attrType = (klass: SymbolRange, attr: string): string | null => {
+    const key = `${klass.name}\0${attr}`;
+    const cached = attrCache.get(key);
+    if (cached !== undefined) return cached;
+    const prefix = `${klass.name}::`;
+    // A method or property of the same name wins over the attribute.
+    if (symbolByName.has(`${prefix}${attr}`)) {
+      attrCache.set(key, null);
+      return null;
+    }
+    let info = classCache.get(klass.name);
+    if (!info) {
+      // Each statement of the class body or its methods, with its method;
+      // statements of nested classes belong to them.
+      const inner = symbols
+        .filter((s) => s.name.startsWith(prefix) && hasRange(s))
+        .sort((a, b) => a.startLine! - b.startLine! || b.endLine! - a.endLine!);
+      const owners: Array<{ stmt: string; fn: SymbolRange | null }> = [];
+      let dynamic = false;
+      // Sweep: `open` holds the nested symbols whose range covers the line.
+      const open: SymbolRange[] = [];
+      let next = 0;
+      for (const st of statementsOf(klass)) {
+        if (/\bsetattr\s*\(|__dict__|\bvars\s*\(|__setattr__/.test(st.text)) dynamic = true;
+        while (next < inner.length && inner[next]!.startLine! <= st.startLine) {
+          open.push(inner[next++]!);
+        }
+        for (let i = open.length - 1; i >= 0; i--) {
+          if (open[i]!.endLine! < st.startLine) open.splice(i, 1);
+        }
+        let owner: SymbolRange | null = null;
+        for (const s of open) {
+          if (!owner || s.endLine! - s.startLine! < owner.endLine! - owner.startLine!) owner = s;
+        }
+        const path = owner ? owner.name.slice(prefix.length).split("::") : [];
+        const inNestedClass = path.some((_, i) => {
+          const sym = symbolByName.get(prefix + path.slice(0, i + 1).join("::"));
+          return sym !== undefined && typeOf(sym) === "class";
+        });
+        if (inNestedClass) continue;
+        const fn = owner && typeOf(owner) === "function" ? owner : null;
+        if (!fn && st.startLine === klass.startLine) continue; // class header
+        if (fn && st.startLine === fn.startLine && /^\s*(?:async\s+)?def\b/.test(st.text)) continue;
+        owners.push({ stmt: st.text, fn });
+      }
+      info = { dynamic, owners };
+      classCache.set(klass.name, info);
+    }
+    const bindings: Array<string | null> = [];
+    if (!info.dynamic) {
+      const selfTarget = `self.${attr}`;
+      const selfPattern = namePattern(`self\\.${attr}`);
+      const bodyPattern = namePattern(attr);
+      for (const { stmt, fn } of info.owners) {
+        if (fn) {
+          if (!stmt.includes(selfTarget)) continue;
+          for (const occurrence of targetOccurrences(stmt, selfPattern)) {
+            if (!occurrence.rebinds) continue;
+            bindings.push(
+              occurrence.leading
+                ? typedBinding(stmt, selfTarget, (param) => localType(fn, param))
+                : null,
+            );
+          }
+        } else {
+          if (!stmt.includes(attr)) continue;
+          for (const occurrence of targetOccurrences(stmt, bodyPattern)) {
+            if (occurrence.rebinds)
+              bindings.push(occurrence.leading ? typedBinding(stmt, attr) : null);
+          }
+        }
+      }
+    }
+    const type = info.dynamic ? null : agreed(bindings);
+    attrCache.set(key, type);
+    return type;
+  };
+
+  const enclosingClassOf = (callerName: string): SymbolRange | null => {
+    const parts = callerName.split("::");
+    for (let i = parts.length - 1; i >= 1; i--) {
+      const sym = symbolByName.get(parts.slice(0, i).join("::"));
+      if (sym && typeOf(sym) === "class") return hasRange(sym) ? sym : null;
+    }
+    return null;
+  };
+
+  for (const call of calls) {
+    const segs = call.calleeName.split(".");
+    if (!segs.every((seg) => PYTHON_IDENT.test(seg))) continue;
+    const caller = symbolByName.get(call.callerName);
+    if (!hasRange(caller) || typeOf(caller) !== "function") continue;
+    let type: string | undefined;
+    if (segs.length === 3 && segs[0] === "self") {
+      const klass = enclosingClassOf(call.callerName);
+      if (klass) type = attrType(klass, segs[1]!) ?? undefined;
+    } else if (
+      segs.length === 2 &&
+      segs[0] !== "self" &&
+      segs[0] !== "cls" &&
+      mayBeLocal(call, segs[0]!)
+    ) {
+      type = localType(caller, segs[0]!) ?? undefined;
+    }
+    if (type) call.calleeName = `${type}.${segs[segs.length - 1]}`;
+  }
 }
 
 // ── Module resolution ──

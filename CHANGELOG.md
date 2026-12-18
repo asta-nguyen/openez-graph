@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - C# overloads each point at their own code. Before, every overload of a method showed the source and lines of the last one. Existing indexes rebuild their graph once on the next index or query; no files are parsed again.
 - Search results from C#, Java, C, C++, Zig, PHP, Kotlin, Swift and Dart files now show line numbers and get the same ranking boost as other code files.
 - Other definitions listed on a symbol card show their line numbers instead of `path:?`.
+- Calls made through a field, a property, a parameter or a local variable are linked to the right method when the receiver's type is certain from the same file, in every language with classes: `this.store.save()`, `self.store.save()`, `@store.save`, `_store.Save()`, `$this->store->save()`, `store->save()`, `s.flush()` after `s = new Store()`. Before, these calls got no edge in Python, Ruby, Rust, C++, C# and Java, and in the other languages only when the method name was unique in the project, so `what calls Store.save` missed callers whenever another class also had a `save`. A receiver whose type is not certain (inherited fields, generics, factory results, untyped parameters) is left unlinked rather than guessed. Ruby calls without parentheses (`check`) and on instance variables are now recorded at all. Existing indexes re-parse their code files once on the next index or query.
 
 ## [1.9.1] - 2026-12-17
 

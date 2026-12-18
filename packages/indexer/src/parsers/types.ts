@@ -80,6 +80,9 @@ export interface ParsedDocument {
     /** The callee's root identifier is a param/local variable visible at the
      *  call site (e.g. `run(NS) { NS.x() }`) — it cannot be a module import. */
     shadowedLocal?: boolean;
+    /** The receiver's class name as written in this file, when the source
+     *  declares it (`this.store.save()` with `store = new Store()`). */
+    receiverType?: string;
   }>;
   /** Static ESM import + CommonJS require bindings (oxc only). */
   importBindings?: ImportBinding[];
