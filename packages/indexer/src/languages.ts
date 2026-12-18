@@ -1616,9 +1616,11 @@ function parseJsonConfig(content: string, counter: TokenCounter): IndexedChunk[]
       return makeFallbackConfigChunk(content, "json", counter);
     }
 
+    const memberLines = topLevelJsonMemberLines(content);
     const entries = Object.entries(parsed);
     for (const [key, value] of entries) {
       const text = JSON.stringify(value, null, 2);
+      const lines = memberLines.get(key);
       chunks.push({
         heading: key,
         content: text,
@@ -1629,6 +1631,7 @@ function parseJsonConfig(content: string, counter: TokenCounter): IndexedChunk[]
           language: "json",
           section: key,
           valueType: Array.isArray(value) ? "array" : typeof value,
+          ...(lines ?? {}),
         },
       });
     }
@@ -1709,6 +1712,73 @@ function parseTomlConfig(content: string, counter: TokenCounter): IndexedChunk[]
   return chunks;
 }
 
+/**
+ * The 1-based first and last line of each top-level member of a JSON object (from the key to the
+ * end of its value) or element of a JSON array (keyed "0", "1", ... as Object.entries keys it).
+ * Expects text that JSON.parse accepted. A repeated key keeps its last place, as JSON.parse keeps
+ * its last value.
+ */
+export function topLevelJsonMemberLines(
+  content: string,
+): Map<string, { startLine: number; endLine: number }> {
+  const members = new Map<string, { startLine: number; endLine: number }>();
+  let line = 1;
+  let depth = 0;
+  let topLevelArray = false;
+  let elementCount = 0;
+  let key: string | null = null;
+  let keyLine = 1;
+  let lastValueLine = 1;
+  // An array element has no key, so it is named when its value starts.
+  const startElement = () => {
+    if (topLevelArray && depth === 1 && key === null) {
+      key = String(elementCount++);
+      keyLine = line;
+    }
+  };
+  for (let index = 0; index < content.length; index++) {
+    const char = content[index];
+    if (char === "\n") {
+      line++;
+      continue;
+    }
+    if (char === " " || char === "\t" || char === "\r") continue;
+    if (char === '"') {
+      const start = index;
+      for (index++; index < content.length && content[index] !== '"'; index++) {
+        if (content[index] === "\\") index++;
+      }
+      // JSON strings cannot hold a raw newline, so the line count stays right.
+      if (!topLevelArray && depth === 1 && key === null) {
+        key = JSON.parse(content.slice(start, index + 1)) as string;
+        keyLine = line;
+      } else {
+        startElement();
+      }
+      lastValueLine = line;
+      continue;
+    }
+    if (char === "{" || char === "[") {
+      if (depth === 0) topLevelArray = char === "[";
+      else startElement();
+      depth++;
+      lastValueLine = line;
+      continue;
+    }
+    if (char === "}" || char === "]") depth--;
+    // The comma after a member, or the bracket that closes the top level, ends the member.
+    if (depth === 0 || (char === "," && depth === 1)) {
+      if (key !== null) members.set(key, { startLine: keyLine, endLine: lastValueLine });
+      key = null;
+    } else if (char !== ":" && char !== ",") {
+      // A closing bracket inside the value, or part of a number, true, false or null.
+      startElement();
+      lastValueLine = line;
+    }
+  }
+  return members;
+}
+
 function makeFallbackConfigChunk(
   content: string,
   language: string,
@@ -1722,6 +1792,8 @@ function makeFallbackConfigChunk(
       metadata: {
         kind: "config",
         language,
+        startLine: 1,
+        endLine: Math.max(1, content.split("\n").length),
       },
     },
   ];

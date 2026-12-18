@@ -361,8 +361,14 @@ export async function scanWorkspaceFiles(input: {
     openez: loadIgnoreRules(path.join(rootPath, ".openezignore")),
   });
   // Workspace exclude globs (picomatch) and the always-skipped directories.
-  const hardExcludes = [...EXCLUDED_DIR_GLOBS, ...splitPatterns(input.exclude)];
-  const isHardExcluded = picomatch(hardExcludes, { dot: true });
+  const userExcludes = splitPatterns(input.exclude);
+  const hardExcludes = [...EXCLUDED_DIR_GLOBS, ...userExcludes];
+  // `**/dir` and `**/dir/**` for each always-skipped directory match exactly the paths with a
+  // segment named dir, so a segment lookup replaces those globs on every path.
+  const isUserExcluded = userExcludes.length > 0 ? picomatch(userExcludes, { dot: true }) : null;
+  const isHardExcluded = (relativePath: string) =>
+    relativePath.split("/").some((segment) => EXCLUDED_DIRS.has(segment)) ||
+    (isUserExcluded !== null && isUserExcluded(relativePath));
   const isIgnored = (relativePath: string) =>
     isHardExcluded(relativePath) || isIgnoredByRules(relativePath);
 

@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
@@ -523,10 +524,16 @@ describe("createWorkspaceRepository", () => {
     await expect(repo.getChunkCount()).resolves.toBe(0);
   });
 
-  it("waits for a concurrent workspace write lock when opening the database", async () => {
+  it("waits for a concurrent workspace write lock when opening the database needs a repair", async () => {
     createWorkspaceRepository(tempRoot);
     closeAllWorkspaceDbs();
     const dbPath = path.join(tempRoot, ".openez", "index.sqlite");
+    // An up-to-date index opens without writing (see workspace-db-readonly-open.test.ts), so
+    // give the open a stale FTS trigger to replace, which needs the write lock.
+    const stale = new Database(dbPath);
+    stale.exec("DROP TRIGGER chunks_fts_delete");
+    stale.exec("CREATE TRIGGER chunks_fts_delete AFTER DELETE ON chunks BEGIN SELECT 1; END");
+    stale.close();
     const child = Bun.spawn(
       [
         process.execPath,

@@ -209,7 +209,7 @@ The server sends MCP server instructions telling agents to call `code_query` fir
 
 1. **`openez setup <agent>`** writes MCP server config to the file each agent reads at user scope (`~/.claude.json` for Claude Code, `~/.codex/config.toml` for Codex, `~/.config/opencode/opencode.json` for OpenCode, `~/.config/devin/mcp_config.json` for Devin CLI, `~/.gemini/settings.json` for Gemini CLI, `~/.gemini/config/mcp_config.json` for Antigravity CLI, `~/.cursor/mcp.json` for Grok Build CLI (formerly Cursor), `~/.kiro/settings/mcp.json` for Kiro CLI, `~/.copilot/mcp-config.json` for GitHub Copilot CLI) and installs agent instructions (`AGENTS.md`, `CLAUDE.md` or `GEMINI.md`) in the project root. These instruction files tell the agent to prefer OpenEZ MCP tools over grep/ripgrep. They are safe to commit or gitignore — `openez setup` will update them idempotently if already present.
 2. When Claude Code starts, it launches the MCP server via `openez serve --mcp`
-3. The MCP server finds the project that `openez setup`, `openez init` or `openez index` registered; it never registers a folder on its own
+3. The MCP server finds the project that `openez setup` or `openez init` registered; it never registers a folder on its own
 4. It indexes the project if it has no documents yet, skipping common secret files and very large files
 5. Live file watching is opt-in via `OPENEZ_MCP_WATCH=1` (2s debounce); without it, read tools run throttled incremental catch-up before querying
 6. All data is stored in `<project>/.openez/index.sqlite` — local and portable; `openez init` adds `.openez/` to `.git/info/exclude`
