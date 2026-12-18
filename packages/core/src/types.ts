@@ -96,11 +96,11 @@ export interface CodeContextResult {
   /** Uncapped number of callers / callees of `symbol` in the graph. */
   totalCallers?: number;
   totalCallees?: number;
-  /** Other symbols with the same name (or, for a bare name, other members with
-   *  that name), in the order `symbol` was picked: non-test files first, then
-   *  most callers, then path. Ask again with `path#symbol` or `path:line`. */
+  /** Other symbols with the same name (for a bare name with no exact match, other
+   *  members with that name), in the order `symbol` was picked: non-test files first, then
+   *  most callers, then path. At most 20. Ask again with `path#symbol` or `path:line`. */
   otherDefinitions?: Array<{ label?: string; path?: string; startLine?: number; endLine?: number }>;
-  /** How many symbols the reference matched, `symbol` included. */
+  /** How many symbols the reference matched, `symbol` included. Absent when only one matches. */
   definitionCount?: number;
   /** What `symbol` extends or implements (classes and interfaces). */
   supertypes?: Array<CodeSymbolContext & { relation: InheritanceRelation }>;

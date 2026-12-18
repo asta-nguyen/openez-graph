@@ -540,7 +540,8 @@ export function markPythonCallShadowing<
 // certain from the file: every binding of local `x` in the calling function
 // (or of attribute `x` in the enclosing class) is `x = T(...)`, `x: T`, a
 // parameter `x: T`, or `self.x = p` for such a parameter, and no other
-// statement can rebind it. `T` is a dotted name whose last segment is
+// statement in the function or class can rebind it (`cls.x = …` and writes from
+// outside the class are not checked). `T` is a dotted name whose last segment is
 // capitalized (a class by convention); the resolver still requires it to be
 // a class. Anything less certain keeps the call as it was.
 
