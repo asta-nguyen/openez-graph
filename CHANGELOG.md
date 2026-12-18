@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `.sql` files are indexed. Each `CREATE` table, view, function, procedure, trigger, index, type, sequence, schema or package becomes a symbol with its own line range, so `code_query` finds `get_customer_total` or `dbo.ArchiveOrders` by name; T-SQL `GO` batches and MySQL `DELIMITER` blocks are handled. The rest of the file (inserts, grants, `ALTER TABLE`) is indexed as plain text. SQL symbols have no call edges. Existing projects pick up their `.sql` files on the next `openez index` or query.
+- `.sql` files are indexed. Each `CREATE` table, view, function, procedure, trigger, index, type, sequence, schema or package becomes a symbol with its own line range, and so does `ALTER VIEW`, `FUNCTION`, `PROCEDURE` or `TRIGGER` (as written in T-SQL migrations), so `code_query` finds `get_customer_total` or `dbo.ArchiveOrders` by name; T-SQL `GO` batches and MySQL `DELIMITER` blocks are handled. The rest of the file (inserts, grants, `ALTER TABLE`) is indexed as plain text. SQL symbols have no call edges. Existing projects pick up their `.sql` files on the next `openez index` or query.
 
 ### Changed
 

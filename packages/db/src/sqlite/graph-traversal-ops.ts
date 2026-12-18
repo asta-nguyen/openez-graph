@@ -3,15 +3,20 @@ import { safeParseJson } from "./utils";
 import { type GraphStmts } from "./graph-ops-shared";
 
 /** Graph traversal only. Graph lifecycle and construction live in the indexer. */
-/** Split `path#label` or `path:label` (path must end in a file extension)
- *  into its parts; other references come back without a path. */
-export function splitGraphReference(reference: string): { path?: string; label: string } {
+/** Split `path#label` or `path:label` (path must end in a file extension,
+ *  `.c++` and `.h++` included) into its parts; other references come back
+ *  without a path. `separator` tells `path:42` (a line) from `path#42`. */
+export function splitGraphReference(reference: string): {
+  path?: string;
+  label: string;
+  separator?: "#" | ":";
+} {
   const hash = reference.lastIndexOf("#");
   if (hash > 0 && hash < reference.length - 1) {
-    return { path: reference.slice(0, hash), label: reference.slice(hash + 1) };
+    return { path: reference.slice(0, hash), label: reference.slice(hash + 1), separator: "#" };
   }
-  const match = /^([^:]+\.[A-Za-z0-9]+):([^:].*)$/.exec(reference);
-  if (match) return { path: match[1], label: match[2]! };
+  const match = /^([^:]+\.[A-Za-z0-9+]+):([^:].*)$/.exec(reference);
+  if (match) return { path: match[1], label: match[2]!, separator: ":" };
   return { label: reference };
 }
 
@@ -105,11 +110,23 @@ export function createGraphTraversalOps(native: NativeDatabase, _stmts: GraphStm
           ORDER BY type = 'symbol' DESC, json_extract(metadata, '$.filePath'), id LIMIT ?`,
       )
       .all(reference, Math.max(1, limit)) as Array<Record<string, unknown>>;
+    // `Type.member` may be indexed in both spellings (TS `.`, tree-sitter `::`):
+    // an exact hit on one must not hide the other.
+    if (
+      exact.length > 0 &&
+      /\.|::/.test(reference) &&
+      !reference.includes("#") &&
+      exact.every((node) => node.type === "symbol")
+    ) {
+      return findSymbolsByName(reference, undefined, limit);
+    }
     if (exact.length > 0) return exact;
-    const { path: filePath, label } = splitGraphReference(reference);
+    const { path: filePath, label, separator } = splitGraphReference(reference);
     if (!filePath) return findSymbolsByName(label, undefined, limit);
     const normalized = filePath.replace(/\\/g, "/").replace(/^\.\//, "");
-    if (/^\d+$/.test(label)) return findSymbolAtLine(normalized, Number(label));
+    if (separator === ":" && /^\d+$/.test(label)) {
+      return findSymbolAtLine(normalized, Number(label));
+    }
     return findSymbolsByName(label, normalized, limit);
   }
 

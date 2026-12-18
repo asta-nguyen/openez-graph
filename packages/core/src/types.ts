@@ -86,7 +86,8 @@ export interface CodeContextResult {
   totalCallers?: number;
   totalCallees?: number;
   /** Other symbols with the same name (or, for a bare name, other members with
-   *  that name), most used first; ask again with `path#symbol` or `path:line`. */
+   *  that name), in the order `symbol` was picked: non-test files first, then
+   *  most callers, then path. Ask again with `path#symbol` or `path:line`. */
   otherDefinitions?: Array<{ label?: string; path?: string; startLine?: number; endLine?: number }>;
   /** How many symbols the reference matched, `symbol` included. */
   definitionCount?: number;

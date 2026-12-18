@@ -117,6 +117,54 @@ describe("SqlParser", () => {
     expect(symbols(source)).toEqual(["function add_one 1-1"]);
   });
 
+  it("reads headers that wrap or have comments between their words", () => {
+    const source = [
+      "CREATE TABLE", // 1
+      "  billing.invoices (", // 2
+      "  id int", // 3
+      ");", // 4
+      "CREATE /* audit */ VIEW -- recent", // 5
+      "  recent_invoices AS SELECT * FROM billing.invoices;", // 6
+    ].join("\n");
+    expect(symbols(source)).toEqual(["table billing.invoices 1-4", "view recent_invoices 5-6"]);
+  });
+
+  it("keeps a CREATE inside a routine body in that routine", () => {
+    const source = [
+      "CREATE PROCEDURE dbo.Rebuild AS", // 1
+      "BEGIN", // 2
+      "  CREATE TABLE #work (id int);", // 3
+      "  INSERT INTO #work SELECT id FROM dbo.Orders;", // 4
+      "  DROP TABLE #work;", // 5
+      "END", // 6
+      "", // 7
+      "CREATE PROCEDURE dbo.Next AS", // 8
+      "BEGIN", // 9
+      "  SELECT 1;", // 10
+      "END", // 11
+    ].join("\n");
+    expect(symbols(source)).toEqual(["procedure dbo.Rebuild 1-6", "procedure dbo.Next 8-11"]);
+  });
+
+  it("ends a statement without a semicolon at the next CREATE", () => {
+    const source = ["CREATE TABLE a (id int)", "CREATE TABLE b (id int);"].join("\n");
+    expect(symbols(source)).toEqual(["table a 1-1", "table b 2-2"]);
+  });
+
+  it("honours backslash escapes in MySQL files only", () => {
+    const mysql = [
+      "INSERT INTO `notes` VALUES ('it\\'s", // 1
+      "CREATE TABLE fake (id int)');", // 2
+      "CREATE TABLE `real_one` (id int);", // 3
+    ].join("\n");
+    expect(symbols(mysql)).toEqual(["table real_one 3-3"]);
+    const postgres = [
+      "INSERT INTO paths VALUES ('C:\\');",
+      "CREATE TABLE after_path (id int);",
+    ].join("\n");
+    expect(symbols(postgres)).toEqual(["table after_path 2-2"]);
+  });
+
   it("ignores CREATE inside comments and strings", () => {
     const source = [
       "/* CREATE TABLE hidden (id int); */",

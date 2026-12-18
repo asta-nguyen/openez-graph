@@ -56,7 +56,7 @@ function formatContextBlock(
 }
 
 // `name`, `Type.member`, `Type::member`, `path#name`, or `path:line` (the symbol at that line).
-const SYMBOL_REFERENCE = String.raw`([\w./@-]+\.[A-Za-z0-9]+:\d+|(?:[\w./@-]+\.[A-Za-z0-9]+#)?[A-Za-z_$][\w$]*(?:(?:::|\.)[A-Za-z_$][\w$]*)*)`;
+const SYMBOL_REFERENCE = String.raw`([\w./@-]+\.[A-Za-z0-9+]+:\d+|(?:[\w./@-]+\.[A-Za-z0-9+]+#)?[A-Za-z_$][\w$]*(?:(?:::|\.)[A-Za-z_$][\w$]*)*)`;
 const SYMBOL_QUERIES = [
   new RegExp(String.raw`^\`?${SYMBOL_REFERENCE}(?:\(\))?\`?\??$`),
   new RegExp(

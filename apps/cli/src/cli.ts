@@ -642,8 +642,13 @@ program
       console.log(
         `\n${card.definitionCount} symbols match '${symbol}'; the others (pass path:line to pick one):`,
       );
-      for (const other of card.otherDefinitions)
-        console.log(`${other.path ?? "?"}:${other.startLine ?? "?"} ${other.label ?? ""}`);
+      for (const other of card.otherDefinitions) {
+        const span =
+          other.startLine && other.endLine && other.endLine !== other.startLine
+            ? `${other.startLine}-${other.endLine}`
+            : String(other.startLine ?? "?");
+        console.log(`${other.path ?? "?"}:${span} ${other.label ?? ""}`);
+      }
       if (card.definitionCount > card.otherDefinitions.length + 1)
         console.log(`… ${card.definitionCount - card.otherDefinitions.length - 1} more`);
     }

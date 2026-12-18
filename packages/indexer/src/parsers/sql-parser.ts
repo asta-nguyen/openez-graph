@@ -75,14 +75,20 @@ function normalizeName(raw: string): string {
  * Comments and string literals blanked to spaces, newlines kept, so offsets
  * and line numbers match the source. Dollar-quoted bodies (`$$ ... $$`,
  * `$fn$ ... $fn$`) are blanked too unless the file switches delimiters with
- * MySQL's `DELIMITER`, where `$$` is a statement delimiter.
+ * MySQL's `DELIMITER`, where `$$` is a statement delimiter. Single-quoted
+ * strings honour backslash escapes only in files that look like MySQL.
  */
 export function maskSqlNonCode(source: string): string {
   const out = source.split("");
   const blank = (from: number, to: number) => {
     for (let i = from; i < to; i++) if (out[i] !== "\n" && out[i] !== "\r") out[i] = " ";
   };
-  const dollarQuotes = !/^\s*DELIMITER\s+/im.test(source);
+  const mysql = /^\s*DELIMITER\s+/im.test(source);
+  const dollarQuotes = !mysql;
+  // MySQL escapes a quote with a backslash (`'it\'s'`); standard SQL and
+  // Postgres take a backslash literally (`'C:\'` is a whole string), so only
+  // files that look like MySQL (DELIMITER, backtick names) skip escapes.
+  const backslashEscapes = mysql || source.includes("`");
   let i = 0;
   while (i < source.length) {
     const char = source[i];
@@ -100,7 +106,8 @@ export function maskSqlNonCode(source: string): string {
     } else if (char === "'") {
       let j = i + 1;
       while (j < source.length) {
-        if (source[j] === "'" && source[j + 1] === "'") j += 2;
+        if (backslashEscapes && source[j] === "\\") j += 2;
+        else if (source[j] === "'" && source[j + 1] === "'") j += 2;
         else if (source[j] === "'") break;
         else j++;
       }
@@ -134,14 +141,17 @@ interface Header {
   routine: boolean;
 }
 
-function findHeaders(maskedLines: string[], originalLines: string[]): Header[] {
+/** Lines a CREATE header may wrap over (`CREATE TABLE` / `  orders (`). */
+const HEADER_SPAN_LINES = 4;
+
+function findHeaders(maskedLines: string[]): Header[] {
   const headers: Header[] = [];
   for (let line = 0; line < maskedLines.length; line++) {
-    const masked = maskedLines[line]!;
-    if (!/^\s*(?:CREATE|ALTER)\b/i.test(masked)) continue;
-    // The mask blanks quoted names in strings only; `"name"`, `[name]` and
-    // backtick names survive, so the original line gives the exact name.
-    const match = HEADER.exec(originalLines[line]!);
+    if (!/^\s*(?:CREATE|ALTER)\b/i.test(maskedLines[line]!)) continue;
+    // Match on the masked text, so comments between words are blank space and
+    // a header can wrap. Strings are blanked, but quoted names (`"name"`,
+    // `[name]`, backticks) are not strings and survive.
+    const match = HEADER.exec(maskedLines.slice(line, line + HEADER_SPAN_LINES).join("\n"));
     if (!match) continue;
     const verb = match[1]!.toLowerCase();
     const kind = match[2]!.toLowerCase().replace(/\s+/g, " ");
@@ -170,44 +180,48 @@ function delimitersByLine(maskedLines: string[]): string[] {
   return result;
 }
 
-/** Last line (0-based, inclusive) of the statement that starts at `start`. */
+/**
+ * Last line (0-based, inclusive) of the statement that starts at `header`,
+ * and whether a terminator was found before `limit`. `nextHeader` is the line
+ * of the next CREATE: a routine with no BEGIN block never runs past it.
+ */
 function statementEnd(
   header: Header,
   maskedLines: string[],
   delimiters: string[],
+  nextHeader: number,
   limit: number,
-): number {
+): { end: number; closed: boolean } {
   const delimiter = delimiters[header.line] ?? ";";
   // `BEGIN;` and `BEGIN TRAN` start a transaction, not a block.
   const blocks = (text: string) =>
     text.replace(/\bBEGIN\s*;/gi, (m) => " ".repeat(m.length - 1) + ";");
   // A routine with no BEGIN block (`AS $$ ... $$`, `RETURN expr;`) ends at its first `;`.
   const hasBegin = /\bBEGIN\b(?!\s+(?:TRAN|TRANSACTION|WORK|DISTRIBUTED)\b)/i.test(
-    blocks(maskedLines.slice(header.line, limit).join("\n")),
+    blocks(maskedLines.slice(header.line, nextHeader).join("\n")),
   );
+  if (!header.routine || (delimiter === ";" && !hasBegin)) limit = Math.min(limit, nextHeader);
   let depth = 0;
   let sawBegin = false;
   for (let line = header.line; line < limit; line++) {
     const text = maskedLines[line]!;
     if (line > header.line && (BATCH_SEPARATOR.test(text) || DELIMITER_LINE.test(text))) {
-      return line - 1;
+      return { end: line - 1, closed: true };
     }
     if (delimiter !== ";") {
-      if (text.includes(delimiter)) return line;
+      if (text.includes(delimiter)) return { end: line, closed: true };
       continue;
     }
     if (!header.routine) {
-      if (text.includes(";")) return line;
+      if (text.includes(";")) return { end: line, closed: true };
       continue;
     }
-    // Walk the routine's words and semicolons: a `;` ends it at depth 0 once
-    // its BEGIN ... END has closed, or when it has no BEGIN at all.
+    // Walk the routine's words and semicolons: it ends where its outer
+    // BEGIN ... END closes, or at a `;` when it has no BEGIN at all.
     const tokens = blocks(text).match(/\b(?:BEGIN|CASE|END)\b(?:\s+\w+)?|;/gi) ?? [];
     for (const token of tokens) {
       if (token === ";") {
-        if (depth === 0) {
-          if (sawBegin || !hasBegin) return line;
-        }
+        if (depth === 0 && (sawBegin || !hasBegin)) return { end: line, closed: true };
         continue;
       }
       const [word, follower = ""] = token.toUpperCase().split(/\s+/);
@@ -220,10 +234,11 @@ function statementEnd(
       } else if (word === "END") {
         if (/^(?:IF|LOOP|WHILE|REPEAT|FOR)$/.test(follower)) continue;
         depth = Math.max(0, depth - 1);
+        if (depth === 0 && sawBegin) return { end: line, closed: true };
       }
     }
   }
-  return limit - 1;
+  return { end: limit - 1, closed: false };
 }
 
 function trimRange(lines: string[], start: number, end: number): number {
@@ -282,13 +297,24 @@ export function parseSql(
   const lines = content.split("\n");
   const maskedLines = maskSqlNonCode(content).split("\n");
   const delimiters = delimitersByLine(maskedLines);
-  const headers = findHeaders(maskedLines, lines);
+  const headers = findHeaders(maskedLines);
   const symbols: ExtractedSymbol[] = [];
   const covered = new Array<boolean>(lines.length).fill(false);
+  let enclosingEnd = -1;
   for (let index = 0; index < headers.length; index++) {
     const header = headers[index]!;
-    const limit = headers[index + 1]?.line ?? lines.length;
-    const end = trimRange(lines, header.line, statementEnd(header, maskedLines, delimiters, limit));
+    // A CREATE inside a routine body (`CREATE TABLE #tmp` in a procedure)
+    // belongs to that routine, not to the file.
+    if (header.line <= enclosingEnd) continue;
+    const nextHeader = headers[index + 1]?.line ?? lines.length;
+    // A routine's body may hold CREATE statements of its own, so look for its
+    // end past the next header; if it never closes, stop at that header.
+    let found = statementEnd(header, maskedLines, delimiters, nextHeader, lines.length);
+    if (!found.closed && found.end >= nextHeader) {
+      found = statementEnd(header, maskedLines, delimiters, nextHeader, nextHeader);
+    }
+    const end = trimRange(lines, header.line, found.end);
+    enclosingEnd = end;
     for (let line = header.line; line <= end; line++) covered[line] = true;
     symbols.push({
       name: header.name,

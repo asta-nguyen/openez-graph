@@ -212,7 +212,7 @@ const tiers = [
   },
   {
     title: "Structure-aware",
-    desc: "Config, docs and SQL are chunked by their keys, sections and CREATE statements.",
+    desc: "Config, docs and SQL are chunked by their keys, sections and CREATE or ALTER statements.",
     langs: [
       { name: "YAML", color: "text-red-400" },
       { name: "JSON", color: "text-emerald-400" },

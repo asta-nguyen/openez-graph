@@ -138,6 +138,73 @@ describe("member lookups by bare name", () => {
     expect(card).toContain("src/OrderService.cs:4 OrderService::Create");
   });
 
+  it("reads path:line for .c++ files and treats path#123 as a name, not a line", async () => {
+    write(
+      "src/engine.c++",
+      [
+        "class Engine {", // 1
+        "public:", // 2
+        "  void start();", // 3
+        "};", // 4
+        "void Engine::start() {", // 5
+        "}", // 6
+        "",
+      ].join("\n"),
+    );
+    await index();
+
+    const byLine = await codeContext({
+      workspaceId,
+      symbolOrPath: "src/engine.c++:5",
+      hops: 1,
+      limit: 10,
+    });
+    expect(byLine.symbol?.label).toBe("Engine::start");
+    expect(byLine.symbol?.startLine).toBe(5);
+
+    const byHash = await codeContext({
+      workspaceId,
+      symbolOrPath: "src/engine.c++#5",
+      hops: 1,
+      limit: 10,
+    });
+    expect(byHash.symbol?.label).not.toBe("Engine::start");
+  });
+
+  it("finds both spellings of a qualified name when one spelling matches exactly", async () => {
+    write(
+      "src/cart.ts",
+      ["export class Cart {", "  total(): number { return 0; }", "}", ""].join("\n"),
+    );
+    write(
+      "src/Cart.cs",
+      [
+        "namespace Shop;",
+        "public class Cart",
+        "{",
+        "    public int total() { return 0; }",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    await index();
+
+    for (const reference of ["Cart.total", "Cart::total"]) {
+      const context = await codeContext({
+        workspaceId,
+        symbolOrPath: reference,
+        hops: 1,
+        limit: 10,
+      });
+      const labels = [
+        context.symbol?.label,
+        ...(context.otherDefinitions ?? []).map((other) => other.label),
+      ];
+      expect(labels.sort()).toEqual(["Cart.total", "Cart::total"]);
+      expect(context.definitionCount).toBe(2);
+    }
+  });
+
   it("lists every same-named symbol with its lines and says which one is shown", async () => {
     writeServices();
     await index();
