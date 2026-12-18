@@ -20,7 +20,8 @@ follow the same steps. Each check exists because the problem it catches has alre
   five platforms.
 - `release.yml` runs on `v*.*.*` tags, or by hand with an existing tag to publish npm only. It
   checks the tag against `apps/cli/package.json`, builds, attests, creates the GitHub release and
-  publishes the npm packages.
+  publishes the npm packages. The npm job is skipped when the `NPM_TOKEN` repository secret is not
+  set.
 
 No workflow runs `pnpm typecheck` or the full `pnpm test`, and no pull request builds for macOS
 Intel (`darwin-x64`) or Linux arm64. Those problems show up only when you run the checks yourself,
@@ -118,8 +119,10 @@ Run these on the pull request's branch, up to date with `beta`.
   whose setup relied on that needs the CHANGELOG line to know why it stopped working.
 
 - [ ] **Workflow and dependency updates** (Dependabot pull requests, anything in
-      `.github/workflows`). Pull request CI may not run the workflow that changed at all. Run the
-      `binary` workflow on the branch by hand and wait for all five platforms:
+      `.github/workflows`). Dependabot security updates always target `main`, whatever
+      `.github/dependabot.yml` says, so change their base to `beta` first. Pull request CI may not
+      run the workflow that changed at all. Run the `binary` workflow on the branch by hand and
+      wait for all five platforms:
 
   ```bash
   gh workflow run binary.yml --ref <branch>
@@ -132,9 +135,10 @@ Run these on the pull request's branch, up to date with `beta`.
 
 ### 2.1 Check `beta`
 
-- [ ] The latest `binary` run for the `beta` commit you are releasing is green on all five
-      platforms: `gh run list --workflow binary.yml --branch beta --limit 1`. If that commit did
-      not touch the paths that start the workflow, run it by hand on `beta`.
+- [ ] The `binary` run for the `beta` commit you are releasing is green on all five platforms:
+      `gh run list --workflow binary.yml --commit "$(git rev-parse origin/beta)"`. If that commit
+      has no run because it did not touch the paths that start the workflow, run it by hand on
+      `beta`.
 - [ ] In a clean checkout of `beta`, every check from the first two items of section 1 passes.
 - [ ] `## [Unreleased]` covers every pull request merged since the last release:
       `gh pr list --base beta --state merged --search "merged:>YYYY-MM-DD"`.
@@ -168,7 +172,9 @@ On a branch from `beta`:
 
 Open a pull request from `beta` into `main` titled `Release vX.Y.Z`. Its description is the
 CHANGELOG section, followed by one `Closes #N` line for every issue closed by the pull requests it
-releases (GitHub only closes issues when a pull request merges into `main`). The maintainer merges
+releases (GitHub only closes issues when a pull request merges into `main`). Take them from the
+description of every pull request merged into `beta` since the last release, whatever merge
+method it used: `gh pr list --base beta --state merged --search "merged:>YYYY-MM-DD"`. The maintainer merges
 it with a **merge commit**, not squash or rebase, so `main` keeps the history of `beta`.
 
 ### 2.5 Tag `main` (maintainer)
@@ -200,11 +206,13 @@ instead.
 
 ### 2.6 Check the published release
 
-- [ ] The `release` run for the tag is green: `gh run list --workflow release.yml --limit 1`.
+- [ ] The `release` run for the tag is green:
+      `gh run list --workflow release.yml --branch vX.Y.Z` (a tag run is listed under the tag name).
 - [ ] The GitHub release `vX.Y.Z` has seven files: `openez-linux-x64.tar.gz`,
       `openez-linux-arm64.tar.gz`, `openez-darwin-arm64.tar.gz`, `openez-darwin-x64.tar.gz`,
       `openez-win32-x64.zip`, `SHA256SUMS` and the Scoop manifest `openez.json`.
-- [ ] npm has the new version: `npm view @openez-graph/cli version`, and the same for the platform
+- [ ] npm has the new version (skip this when the `NPM_TOKEN` secret is not set, since the npm job
+      was skipped): `npm view @openez-graph/cli version`, and the same for the platform
       packages (`@openez-graph/cli-linux-x64`, `-linux-arm64`, `-darwin-arm64`, `-darwin-x64`,
       `-win32-x64`). If the npm job failed, run the `release` workflow by hand with the tag. Versions
       already on npm are skipped.
@@ -213,7 +221,7 @@ instead.
   ```bash
   curl -fsSL https://raw.githubusercontent.com/asta-nguyen/openez-graph/main/install.sh | sh
   openez --version                       # X.Y.Z
-  npm i -g @openez-graph/cli@X.Y.Z
+  npm i -g @openez-graph/cli@X.Y.Z       # only when npm was published
   openez --version                       # X.Y.Z
   ```
 
