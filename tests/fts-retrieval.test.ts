@@ -134,6 +134,36 @@ describe("FTS retrieval", () => {
     expect(hits.map((hit) => hit.path)).toEqual(["src/b.ts", "src/a.gen.ts"]);
   });
 
+  it("ranks project files below code before the limit when asked to demote them", async () => {
+    const repo = createWorkspaceRepository(tempRoot);
+    // The project file matches more strongly, so without demotion it takes the only slot.
+    for (const [file, content] of [
+      ["src/Orders/OrderService.cs", "order created order service"],
+      ["src/Orders/Orders.csproj", "order created order created"],
+    ]) {
+      const documentId = await insertTestDocument(repo, file!);
+      await repo.insertChunks([
+        {
+          documentId,
+          chunkIndex: 0,
+          content: content!,
+          tokenCount: 4,
+          contentHash: file,
+          metadata: "{}",
+        },
+      ]);
+    }
+
+    expect((await repo.fullTextSearch("order created", 1)).map((hit) => hit.path)).toEqual([
+      "src/Orders/Orders.csproj",
+    ]);
+    expect(
+      (await repo.fullTextSearch("order created", 1, { demoteProjectFiles: true })).map(
+        (hit) => hit.path,
+      ),
+    ).toEqual(["src/Orders/OrderService.cs"]);
+  });
+
   it("matches inflected query words against their base form", async () => {
     const repo = createWorkspaceRepository(tempRoot);
     const documentId = await insertTestDocument(repo, "src/tokenizer.ts");

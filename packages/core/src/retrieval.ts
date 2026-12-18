@@ -337,11 +337,9 @@ const COMMON_FILE_NAME_FILES = 2;
 // build.gradle in an `orders` module) and repeat its module words in a few short lines, so a
 // question about the code ("how is an order created") matches them by file name and by BM25 as
 // well as the code they build. Unless the question is about the build, the file name stage skips
-// them and full-text search ranks them as non-code files at half weight.
+// them and full-text search ranks them as non-code files at half weight (`demoteProjectFiles`,
+// which names the same extensions in SQL).
 const PROJECT_FILE = /\.(?:csproj|gradle|xml)$/i;
-// SQL gives them the 1.35 code-file boost (they are indexed as code text); 0.37 undoes it and
-// halves the rest.
-const PROJECT_FILE_FTS_FACTOR = 0.37;
 // Compared with queryTerms output, which drops plural endings ("packages" -> "package").
 const BUILD_WORDS = new Set([
   "build",
@@ -360,16 +358,9 @@ const BUILD_WORDS = new Set([
   "xml",
 ]);
 
+// Lowercased first: queryTerms drops plural endings only from lowercase words.
 function asksAboutBuild(query: string): boolean {
-  return queryTerms(query).some((term) => BUILD_WORDS.has(term.toLowerCase()));
-}
-
-function demoteProjectFiles(hits: ChunkHit[]): ChunkHit[] {
-  return hits
-    .map((hit) =>
-      PROJECT_FILE.test(hit.path) ? { ...hit, score: hit.score * PROJECT_FILE_FTS_FACTOR } : hit,
-    )
-    .sort((left, right) => right.score - left.score);
+  return queryTerms(query.toLowerCase()).some((term) => BUILD_WORDS.has(term));
 }
 
 // Words of a path segment: camelCase, snake_case, kebab-case and dots split, lowercased.
@@ -738,9 +729,7 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
   const aboutBuild = asksAboutBuild(input.query);
   const [ftsResults, vectorResults, exactResults, fileNameResults, relationResults] =
     await Promise.all([
-      repo
-        .fullTextSearch(input.query, retrieval.textLimit)
-        .then((hits) => (aboutBuild ? hits : demoteProjectFiles(hits))),
+      repo.fullTextSearch(input.query, retrieval.textLimit, { demoteProjectFiles: !aboutBuild }),
       vectorSearch(workspace.rootPath, input.query, retrieval.vectorLimit),
       exactSymbolSearch(workspace.rootPath, input.query),
       fileNameSearch(

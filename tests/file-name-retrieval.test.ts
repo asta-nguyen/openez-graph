@@ -237,19 +237,25 @@ describe("project and build files", () => {
     writeOrderingModule();
 
     const paths = await ranked("how is an order created");
-    const lastCode = Math.max(
-      paths.indexOf("src/Ordering.API/Application/Commands/CreateOrderCommandHandler.cs"),
-      paths.indexOf("src/Ordering.API/Apis/OrdersApi.cs"),
-    );
+    const codeFiles = [
+      "src/Ordering.API/Application/Commands/CreateOrderCommandHandler.cs",
+      "src/Ordering.API/Apis/OrdersApi.cs",
+    ];
+    for (const file of codeFiles) expect(paths).toContain(file);
+    const lastCode = Math.max(...codeFiles.map((file) => paths.indexOf(file)));
     const projectFiles = paths.filter((file) => /\.(csproj|xml|gradle)$/.test(file));
+    expect(projectFiles).toContain("src/Ordering.API/Ordering.API.csproj");
     for (const file of projectFiles) expect(paths.indexOf(file)).toBeGreaterThan(lastCode);
   });
 
   it("still ranks a project file first for a question about the build", async () => {
     writeOrderingModule();
 
-    expect((await ranked("which packages does Ordering.API reference"))[0]).toBe(
-      "src/Ordering.API/Ordering.API.csproj",
-    );
+    for (const question of [
+      "which packages does Ordering.API reference",
+      "Which Packages does Ordering.API reference",
+    ]) {
+      expect((await ranked(question))[0]).toBe("src/Ordering.API/Ordering.API.csproj");
+    }
   });
 });
