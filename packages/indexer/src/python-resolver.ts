@@ -540,8 +540,8 @@ export function markPythonCallShadowing<
 // certain from the file: every binding of local `x` in the calling function
 // (or of attribute `x` in the enclosing class) is `x = T(...)`, `x: T`, a
 // parameter `x: T`, or `self.x = p` for such a parameter, and no other
-// statement in the function or class can rebind it (`cls.x = …` and writes from
-// outside the class are not checked). `T` is a dotted name whose last segment is
+// statement in the function or class can rebind it (`cls.x = …` counts as a
+// rebinding; writes from outside the class are not checked). `T` is a dotted name whose last segment is
 // capitalized (a class by convention); the resolver still requires it to be
 // a class. Anything less certain keeps the call as it was.
 
@@ -851,9 +851,17 @@ export function typePythonReceivers<T extends { callerName: string; calleeName: 
     if (!info.dynamic) {
       const selfTarget = `self.${attr}`;
       const selfPattern = namePattern(`self\\.${attr}`);
+      const clsTarget = `cls.${attr}`;
+      const clsPattern = namePattern(`cls\\.${attr}`);
       const bodyPattern = namePattern(attr);
       for (const { stmt, fn } of info.owners) {
         if (fn) {
+          // `cls.x = …` in a classmethod rebinds the class attribute: untyped.
+          if (stmt.includes(clsTarget)) {
+            for (const occurrence of targetOccurrences(stmt, clsPattern)) {
+              if (occurrence.rebinds) bindings.push(null);
+            }
+          }
           if (!stmt.includes(selfTarget)) continue;
           for (const occurrence of targetOccurrences(stmt, selfPattern)) {
             if (!occurrence.rebinds) continue;

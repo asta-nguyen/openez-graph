@@ -438,8 +438,14 @@ function calleeName(callee: OxcNode): string | null {
     return callee.name;
   }
   if (callee.type === "ThisExpression") return "this";
-  // `this.cache!.save()`: the non-null assertion does not change the receiver.
-  if (callee.type === "TSNonNullExpression") {
+  // `this.cache!.save()`, `(this.cache).save()` and `(x satisfies T).save()`
+  // keep the receiver and its type. `as` and `<T>` casts change the type, so
+  // they stay unresolved.
+  if (
+    callee.type === "TSNonNullExpression" ||
+    callee.type === "ParenthesizedExpression" ||
+    callee.type === "TSSatisfiesExpression"
+  ) {
     const inner = callee.expression as OxcNode | undefined;
     return inner ? calleeName(inner) : null;
   }

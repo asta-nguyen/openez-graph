@@ -99,13 +99,16 @@ describe("typescript field and local calls with a known receiver type", () => {
     const edges = await saveEdges({
       ...TS_CLASSES,
       "src/service.ts":
-        "import type { Store } from './store';\nimport { Cache } from './cache';\nexport class Service {\n  private store: Store;\n  cache?: Cache | null;\n  constructor(store: Store) {\n    this.store = store;\n  }\n  run(): void {\n    this.store.save();\n  }\n  optional(): void {\n    this.cache?.save();\n  }\n  asserted(): void {\n    this.cache!.save();\n  }\n  computed(s: Store): void {\n    const save = 'flush';\n    s[save]();\n  }\n}\n",
+        "import type { Store } from './store';\nimport { Cache } from './cache';\nexport class Service {\n  private store: Store;\n  cache?: Cache | null;\n  constructor(store: Store) {\n    this.store = store;\n  }\n  run(): void {\n    this.store.save();\n  }\n  optional(): void {\n    this.cache?.save();\n  }\n  asserted(): void {\n    this.cache!.save();\n  }\n  computed(s: Store): void {\n    const save = 'flush';\n    s[save]();\n  }\n  wrapped(): void {\n    (this.store).save();\n  }\n  satisfied(): void {\n    (this.store satisfies Store).save();\n  }\n  cast(): void {\n    (this.store as unknown as Other).save();\n  }\n}\ninterface Other {\n  save(): void;\n}\n",
     });
-    // `s[save]()` calls `flush`, so it is not an edge to `save`.
+    // `s[save]()` calls `flush`, so it is not an edge to `save`; an `as` cast
+    // changes the type, so it links nothing.
     expect(edges).toEqual([
       `src/service.ts#Service.asserted -> ${CACHE_SAVE}`,
       `src/service.ts#Service.optional -> ${CACHE_SAVE}`,
       `src/service.ts#Service.run -> ${STORE_SAVE}`,
+      `src/service.ts#Service.satisfied -> ${STORE_SAVE}`,
+      `src/service.ts#Service.wrapped -> ${STORE_SAVE}`,
     ]);
   });
 

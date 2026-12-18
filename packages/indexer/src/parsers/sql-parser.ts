@@ -86,8 +86,14 @@ export function maskSqlNonCode(source: string): string {
   // strings) skip escapes.
   if (mysql) return maskWith(source, true, false);
   const plain = maskWith(source, false, true);
-  return plain.includes("`") ? maskWith(source, true, true) : plain;
+  // A backtick inside a double-quoted name or string does not count.
+  return plain.replace(DOUBLE_QUOTED, "").includes("`") ? maskWith(source, true, true) : plain;
 }
+
+/** A double-quoted span on one line. */
+const DOUBLE_QUOTED = /"[^"\n]*"/g;
+/** Quoted names on one line (`"END"`, `[END]`, `` `END` ``), which hold no keywords. */
+const QUOTED_NAMES = /"[^"\n]*"|\[[^\]\n]*\]|`[^`\n]*`/g;
 
 function maskWith(source: string, backslashEscapes: boolean, dollarQuotes: boolean): string {
   const out = source.split("");
@@ -111,9 +117,11 @@ function maskWith(source: string, backslashEscapes: boolean, dollarQuotes: boole
     } else if (char === '"') {
       // A quoted name (or a MySQL string) on one line: skip it unblanked, so a
       // header keeps its name and an apostrophe inside (`"O'Reilly"`) opens no string.
-      const end = source.indexOf('"', i + 1);
-      const newline = source.indexOf("\n", i + 1);
-      i = end !== -1 && (newline === -1 || end < newline) ? end + 1 : i + 1;
+      let j = i + 1;
+      while (j < source.length && source[j] !== '"' && source[j] !== "\n") {
+        j += backslashEscapes && source[j] === "\\" ? 2 : 1;
+      }
+      i = source[j] === '"' ? j + 1 : i + 1;
     } else if (char === "'") {
       let j = i + 1;
       while (j < source.length) {
@@ -235,7 +243,8 @@ function statementEnd(
     }
     // Walk the routine's words and semicolons: it ends where its outer
     // BEGIN ... END closes, or at a `;` when it has no BEGIN at all.
-    const tokens = blocks(text).match(/\b(?:BEGIN|CASE|END)\b(?:\s+\w+)?|;/gi) ?? [];
+    const words = blocks(text).replace(QUOTED_NAMES, (m) => " ".repeat(m.length));
+    const tokens = words.match(/\b(?:BEGIN|CASE|END)\b(?:\s+\w+)?|;/gi) ?? [];
     for (const token of tokens) {
       if (token === ";") {
         if (depth === 0 && !batchEnds && (sawBegin || !hasBegin)) {

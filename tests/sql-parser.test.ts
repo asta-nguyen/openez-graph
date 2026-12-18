@@ -214,10 +214,31 @@ describe("SqlParser", () => {
   it("does not switch to MySQL escapes for a backtick in a comment or string", () => {
     const source = [
       "-- copied from `orders`",
+      "INSERT INTO notes VALUES ('`x`', \"a`b\");",
       "INSERT INTO paths VALUES ('C:\\');",
       "CREATE TABLE inventory (id int);",
     ].join("\n");
+    expect(symbols(source)).toEqual(["table inventory 4-4"]);
+  });
+
+  it("honours a backslash-escaped double quote in a MySQL file", () => {
+    const source = [
+      "DELIMITER ;", // 1
+      'INSERT INTO notes VALUES ("a\\"b\'c");', // 2
+      "CREATE TABLE inventory (id int);", // 3
+    ].join("\n");
     expect(symbols(source)).toEqual(["table inventory 3-3"]);
+  });
+
+  it("does not end a routine at a quoted name that reads END", () => {
+    const source = [
+      "CREATE PROCEDURE p()", // 1
+      "BEGIN", // 2
+      '  SELECT "END", [END] FROM t;', // 3
+      "  SELECT 2;", // 4
+      "END;", // 5
+    ].join("\n");
+    expect(symbols(source)).toEqual(["procedure p 1-5"]);
   });
 
   it("never throws on unbalanced input", () => {

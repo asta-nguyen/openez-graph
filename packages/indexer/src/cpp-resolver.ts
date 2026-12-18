@@ -387,14 +387,21 @@ export function createCppResolver(options: {
 
   /** Every definition of `callerName` in `file`, or only the innermost one
    *  whose lines hold `line` when overloads share the name. */
+  // Definitions named `callerName` in a file, filtered once per caller.
+  const definitionsByCaller = new Map<string, ReturnType<typeof options.symbolsFor>>();
   function callerDefinitions(
     file: string,
     callerName: string,
     line: number | undefined,
   ): ReturnType<typeof options.symbolsFor> {
-    let bodies = (symbolsByFile.get(file) ?? []).filter(
-      (s) => s.name === callerName && (s.symbolType === "method" || s.symbolType === "function"),
-    );
+    const nameKey = `${file}\0${callerName}`;
+    let bodies = definitionsByCaller.get(nameKey);
+    if (!bodies) {
+      bodies = (symbolsByFile.get(file) ?? []).filter(
+        (s) => s.name === callerName && (s.symbolType === "method" || s.symbolType === "function"),
+      );
+      definitionsByCaller.set(nameKey, bodies);
+    }
     if (line != null && bodies.length > 1) {
       const holding = bodies.filter(
         (b) => b.startLine != null && b.endLine != null && b.startLine <= line && line <= b.endLine,
