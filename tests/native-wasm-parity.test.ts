@@ -54,20 +54,32 @@ interface NativeSymbol {
   startLine: number;
   endLine: number;
   receiver?: string;
+  paramMin?: number | null;
+  paramMax?: number | null;
 }
 
 interface NativeParseResult {
   symbols: NativeSymbol[];
   importPaths: string[];
   calledIdentifiers: string[];
-  callExpressions: Array<{ callerName: string; calleeName: string }>;
+  callExpressions: Array<{
+    callerName: string;
+    calleeName: string;
+    argCount?: number | null;
+    line?: number | null;
+  }>;
 }
 
 interface WasmParseResult {
   definedSymbols?: NativeSymbol[];
   importPaths?: string[];
   calledIdentifiers?: string[];
-  callExpressions?: Array<{ callerName: string; calleeName: string }>;
+  callExpressions?: Array<{
+    callerName: string;
+    calleeName: string;
+    argCount?: number | null;
+    line?: number | null;
+  }>;
 }
 
 interface FieldDiff {
@@ -124,11 +136,23 @@ function canonSymbol(symbol: NativeSymbol): string {
     startLine: symbol.startLine,
     endLine: symbol.endLine,
     ...(symbol.receiver !== undefined ? { receiver: symbol.receiver } : {}),
+    ...(symbol.paramMin != null ? { paramMin: symbol.paramMin } : {}),
+    ...(symbol.paramMax != null ? { paramMax: symbol.paramMax } : {}),
   });
 }
 
-function canonCall(call: { callerName: string; calleeName: string }): string {
-  return JSON.stringify({ callerName: call.callerName, calleeName: call.calleeName });
+function canonCall(call: {
+  callerName: string;
+  calleeName: string;
+  argCount?: number | null;
+  line?: number | null;
+}): string {
+  return JSON.stringify({
+    callerName: call.callerName,
+    calleeName: call.calleeName,
+    ...(call.argCount != null ? { argCount: call.argCount } : {}),
+    ...(call.line != null ? { line: call.line } : {}),
+  });
 }
 
 function computeParityDiff(native: NativeParseResult, wasm: WasmParseResult): ParityDiff {

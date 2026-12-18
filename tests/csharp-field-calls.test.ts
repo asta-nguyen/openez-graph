@@ -201,14 +201,15 @@ public class Service
     expect(from(edges, "Service")).toEqual(["Service::Run -> Cache::Clear"]);
   });
 
-  test("overloaded targets keep today's no-edge policy", async () => {
+  test("overloaded targets resolve by argument count", async () => {
     const edges = await edgesOnBothPaths({
       "src/Store.cs":
-        "namespace App;\n\npublic class Store\n{\n    public void Save() { }\n    public void Save(int x) { }\n}\n",
+        "namespace App;\n\npublic class Store\n{\n    public void Save() { }\n    public void Save(int x) { }\n    public void Put(int a) { }\n    public void Put(string s) { }\n}\n",
       "src/Service.cs":
-        "namespace App;\n\npublic class Service\n{\n    private Store _store;\n\n    public void Run() { _store.Save(); }\n}\n",
+        "namespace App;\n\npublic class Service\n{\n    private Store _store;\n\n    public void Run() { _store.Save(); _store.Put(1, 2); }\n}\n",
     });
-    expect(from(edges, "Service")).toEqual([]);
+    // Save() fits only the no-argument overload; Put(1, 2) fits neither.
+    expect(from(edges, "Service")).toEqual(["Service::Run -> Store::Save"]);
   });
 
   test("unknown or ambiguous receivers give no edge", async () => {

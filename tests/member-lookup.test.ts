@@ -251,7 +251,10 @@ describe("member lookups by bare name", () => {
         "    {", // 9
         "        return invoice.Length > 0;", // 10
         "    }", // 11
-        "}", // 12
+        "", // 12
+        "    public bool Both() { return Check(1); }", // 13
+        "    public bool Neither() { return Check(1, 2); }", // 14
+        "}", // 15
         "",
       ].join("\n"),
     );
@@ -272,7 +275,19 @@ describe("member lookups by bare name", () => {
 
     const card = await query("Check");
     expect(card).toContain("(overload)");
-    expect(card).toContain("Calls to an overloaded name are not linked to one overload");
+    expect(card).toContain("Calls are linked to every overload whose parameter count fits");
+    // Check(1) fits both one-parameter overloads; Check(1, 2) fits neither.
+    expect(card).toContain("Validator::Both (fits 2 overloads)");
+    expect(card).not.toContain("Validator::Neither");
+    const result = await codeQuery({
+      workspaceId,
+      query: "Check",
+      recordMetrics: false,
+      ensureGraph: ensureGraphReady,
+    });
+    expect(result.symbol?.callers).toContainEqual(
+      expect.objectContaining({ label: "Validator::Both", overloads: 2 }),
+    );
   });
 
   it("numbers C# snippets in search results", async () => {

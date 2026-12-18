@@ -6,7 +6,7 @@ import {
   markRustCallShadowing,
   normalizeRustCallName,
 } from "../languages";
-import type { ContextFrame, LanguageConfig, ImportRule } from "./parse";
+import type { ContextFrame, LanguageConfig, ImportRule, SymbolArity } from "./parse";
 import { typedReceiverCall } from "./receiver-types";
 
 // ── Python ──
@@ -1191,6 +1191,55 @@ function normalizeCppCallName(value: string): string {
   return text;
 }
 
+/** Comment nodes are never parameters or arguments. */
+function isCommentNode(node: Node): boolean {
+  return node.type === "comment" || node.type === "line_comment" || node.type === "block_comment";
+}
+
+/** Named children of an `arguments` list, comments excluded (Java, C++). */
+function countNamedArguments(callNode: Node): number | null {
+  const args = callNode.childForFieldName("arguments");
+  if (!args) return null;
+  return args.namedChildren.filter((child) => !isCommentNode(child)).length;
+}
+
+/** `(void)`: one parameter_declaration of primitive type `void` with no declarator. */
+function isCppVoidParameter(node: Node): boolean {
+  if (node.type !== "parameter_declaration" || node.childForFieldName("declarator")) return false;
+  const type = node.childForFieldName("type");
+  return type?.type === "primitive_type" && type.text === "void";
+}
+
+/**
+ * C++ function arity from the symbol's own function_declarator: required
+ * `parameter_declaration`s, defaulted `optional_parameter_declaration`s, and
+ * `Ts... args` / bare `...` making the maximum unbounded. `(void)` takes none.
+ */
+function cppArity(node: Node): SymbolArity | null {
+  const params = cppFunctionDeclarator(node)?.childForFieldName("parameters");
+  if (!params) return null;
+  const named = params.namedChildren.filter((child) => !isCommentNode(child));
+  if (named.length === 1 && isCppVoidParameter(named[0])) return { paramMin: 0, paramMax: 0 };
+  let min = 0;
+  let max = 0;
+  let variadic = false;
+  for (const child of params.children) {
+    if (child.type === "parameter_declaration") {
+      min += 1;
+      max += 1;
+    } else if (child.type === "optional_parameter_declaration") {
+      max += 1;
+    } else if (
+      child.type === "variadic_parameter_declaration" ||
+      child.type === "variadic_parameter" ||
+      (!child.isNamed && child.type === "...")
+    ) {
+      variadic = true;
+    }
+  }
+  return { paramMin: min, paramMax: variadic ? -1 : max };
+}
+
 export const cppConfig: LanguageConfig = {
   language: "cpp",
   symbolRules: [
@@ -1256,6 +1305,7 @@ export const cppConfig: LanguageConfig = {
       nameField: "name",
       extractName: cppFunctionName,
       symbolTypeFor: cppFunctionType,
+      arity: cppArity,
       establishesContext: true,
       isExported: () => true,
     },
@@ -1264,6 +1314,7 @@ export const cppConfig: LanguageConfig = {
       symbolType: "declaration",
       nameField: "name",
       extractName: cppFunctionName,
+      arity: cppArity,
       isExported: () => true,
     },
     {
@@ -1271,11 +1322,16 @@ export const cppConfig: LanguageConfig = {
       symbolType: "declaration",
       nameField: "name",
       extractName: cppFunctionName,
+      arity: cppArity,
       isExported: () => true,
     },
   ],
   importRules: [{ nodeType: "preproc_include", extract: extractCppImports }],
-  callRule: { nodeType: "call_expression", functionField: "function" },
+  callRule: {
+    nodeType: "call_expression",
+    functionField: "function",
+    argCount: countNamedArguments,
+  },
   callIgnores: CPP_CALL_IGNORES,
   normalizeCallName: normalizeCppCallName,
   keepQualifiedCallee: true,
@@ -1522,6 +1578,55 @@ function csharpQualifyCall(callNode: Node, _calleeName: string, normalized: stri
   return normalized ? typedReceiverCall("csharp", callNode, normalized) : null;
 }
 
+/** A C# parameter's modifier keyword (`this`, `params`, `ref`, ...). */
+function csharpHasModifier(param: Node, keyword: string): boolean {
+  return param.children.some(
+    (child) => (child.type === "modifier" || child.type === keyword) && child.text === keyword,
+  );
+}
+
+/**
+ * C# arity over `parameter` children: defaulted ones are optional, a
+ * `params` array (a `parameter` with a `params` modifier, or the grammar's
+ * flattened `params T[] name` inside the list) makes the maximum unbounded,
+ * and an extension method's `this` parameter is optional so both
+ * `x.Ext(a)` and `Ext.Ext(x, a)` fit.
+ */
+function csharpArity(node: Node): SymbolArity | null {
+  const params = node.childForFieldName("parameters");
+  if (!params) return null;
+  let min = 0;
+  let max = 0;
+  let variadic = false;
+  let extension = false;
+  for (const child of params.children) {
+    if (!child.isNamed && child.type === "params") {
+      variadic = true;
+      continue;
+    }
+    if (child.type !== "parameter") continue;
+    if (csharpHasModifier(child, "params")) {
+      variadic = true;
+      continue;
+    }
+    if (csharpHasModifier(child, "this")) extension = true;
+    const defaulted = child.children.some(
+      (part) => part.type === "equals_value_clause" || (!part.isNamed && part.type === "="),
+    );
+    if (!defaulted) min += 1;
+    max += 1;
+  }
+  if (extension) min = Math.max(0, min - 1);
+  return { paramMin: min, paramMax: variadic ? -1 : max };
+}
+
+/** `argument` children of an invocation's argument_list. */
+function csharpArgCount(callNode: Node): number | null {
+  const args = callNode.childForFieldName("arguments");
+  if (!args) return null;
+  return args.namedChildren.filter((child) => child.type === "argument").length;
+}
+
 export const csharpConfig: LanguageConfig = {
   language: "csharp",
   symbolRules: [
@@ -1576,6 +1681,7 @@ export const csharpConfig: LanguageConfig = {
       nodeType: "delegate_declaration",
       symbolType: "delegate",
       nameField: "name",
+      arity: csharpArity,
       isExported: csharpExported,
     },
     {
@@ -1584,6 +1690,7 @@ export const csharpConfig: LanguageConfig = {
       symbolTypeFor: csharpMethodType,
       nameField: "name",
       establishesContext: true,
+      arity: csharpArity,
       isExported: csharpExported,
     },
     {
@@ -1591,6 +1698,7 @@ export const csharpConfig: LanguageConfig = {
       symbolType: "constructor",
       nameField: "name",
       establishesContext: true,
+      arity: csharpArity,
       isExported: csharpExported,
     },
     {
@@ -1598,6 +1706,7 @@ export const csharpConfig: LanguageConfig = {
       symbolType: "destructor",
       nameField: "name",
       establishesContext: true,
+      arity: csharpArity,
       isExported: csharpExported,
     },
     {
@@ -1621,7 +1730,11 @@ export const csharpConfig: LanguageConfig = {
   ],
   importRules: [{ nodeType: "using_directive", extract: extractCSharpImports }],
   enclosingScope: csharpEnclosingScope,
-  callRule: { nodeType: "invocation_expression", functionField: "function" },
+  callRule: {
+    nodeType: "invocation_expression",
+    functionField: "function",
+    argCount: csharpArgCount,
+  },
   callIgnores: CSHARP_CALL_IGNORES,
   normalizeCallName: normalizeCSharpCallName,
   qualifyCall: csharpQualifyCall,
@@ -1782,6 +1895,23 @@ function javaQualifyCall(
   return null;
 }
 
+/**
+ * Java arity over formal_parameters: each `formal_parameter` is required, a
+ * `T... xs` spread_parameter makes the maximum unbounded, and the receiver
+ * parameter (`Foo this`) and comments are not parameters.
+ */
+function javaArity(node: Node): SymbolArity | null {
+  const params = node.childForFieldName("parameters");
+  if (!params) return null;
+  let count = 0;
+  let variadic = false;
+  for (const child of params.namedChildren) {
+    if (child.type === "formal_parameter") count += 1;
+    else if (child.type === "spread_parameter") variadic = true;
+  }
+  return { paramMin: count, paramMax: variadic ? -1 : count };
+}
+
 export const javaConfig: LanguageConfig = {
   language: "java",
   symbolRules: [
@@ -1834,6 +1964,7 @@ export const javaConfig: LanguageConfig = {
       symbolTypeFor: javaMethodType,
       nameField: "name",
       establishesContext: true,
+      arity: javaArity,
       isExported: (_name, node) => javaExported(node),
     },
     {
@@ -1841,6 +1972,7 @@ export const javaConfig: LanguageConfig = {
       symbolType: "constructor",
       nameField: "name",
       establishesContext: true,
+      arity: javaArity,
       isExported: (_name, node) => javaExported(node),
     },
     {
@@ -1877,6 +2009,7 @@ export const javaConfig: LanguageConfig = {
     nodeType: "method_invocation",
     functionField: "name",
     extractCall: extractJavaCall,
+    argCount: countNamedArguments,
   },
   callIgnores: JAVA_CALL_IGNORES,
   normalizeCallName: normalizeJavaCallName,

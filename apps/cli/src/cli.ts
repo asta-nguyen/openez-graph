@@ -607,7 +607,13 @@ program
       (caller.callLines && caller.callLines.length > 0
         ? caller.callLines
         : [caller.callLine ?? caller.startLine]
-      ).map((line) => ({ label: caller.label, path: caller.path, line })),
+      ).map((line) => ({
+        label: caller.label,
+        path: caller.path,
+        line,
+        // The call's argument count fits this many overloads (Java, C#, C++).
+        ...(caller.overloads ? { overloads: caller.overloads } : {}),
+      })),
     );
     if (options.json) {
       console.log(
@@ -636,7 +642,9 @@ program
       `${card.symbol.label} (${where}): ${shown} caller${card.totalCallers === 1 ? "" : "s"}, ${callers.length} call site${callers.length === 1 ? "" : "s"}`,
     );
     for (const caller of callers)
-      console.log(`${caller.path ?? "?"}:${caller.line ?? "?"} ${caller.label}`);
+      console.log(
+        `${caller.path ?? "?"}:${caller.line ?? "?"} ${caller.label}${caller.overloads ? ` (fits ${caller.overloads} overloads)` : ""}`,
+      );
     if (card.otherDefinitions.length > 0) {
       // Several symbols share the name: never let the one listed pass for the only one.
       console.log(

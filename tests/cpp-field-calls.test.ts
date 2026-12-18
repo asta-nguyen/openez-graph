@@ -224,13 +224,17 @@ public:
     expect(edges).toEqual([]);
   });
 
-  test("overloaded targets stay unresolved", async () => {
+  test("overloaded targets resolve by argument count", async () => {
     const edges = await edgesOnBothPaths({
       "src/store.hpp":
-        "#pragma once\nclass Store {\npublic:\n  void save();\n  void save(int x);\n  void load() {}\n};\n",
+        "#pragma once\nclass Store {\npublic:\n  void save();\n  void save(int x);\n  void put(int a);\n  void put(double d);\n  void load() {}\n};\n",
       "src/service.cpp":
-        '#include "store.hpp"\nclass Service {\n  Store store;\npublic:\n  void run() {\n    store.save();\n    store.load();\n  }\n};\n',
+        '#include "store.hpp"\nclass Service {\n  Store store;\npublic:\n  void run() {\n    store.save();\n    store.put(1, 2);\n    store.load();\n  }\n};\n',
     });
-    expect(edges).toEqual(["Service::run -> src/store.hpp#Store::load"]);
+    // save() fits only the no-argument overload; put(1, 2) fits neither.
+    expect(edges).toEqual([
+      "Service::run -> src/store.hpp#Store::load",
+      "Service::run -> src/store.hpp#Store::save",
+    ]);
   });
 });

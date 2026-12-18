@@ -27,8 +27,16 @@ export interface CodeQueryResult {
     endLine?: number;
     totalCallers: number;
     totalCallees: number;
-    /** `lines` lists every call site when one caller (top-level code) calls more than once. */
-    callers: Array<{ label: string; path?: string; line?: number; lines?: number[] }>;
+    /** `lines` lists every call site when one caller (top-level code) calls more than once.
+     *  `overloads`: the call's argument count fits this many overloads of the
+     *  symbol (Java, C#, C++), so it may reach another one of them instead. */
+    callers: Array<{
+      label: string;
+      path?: string;
+      line?: number;
+      lines?: number[];
+      overloads?: number;
+    }>;
     callees: Array<{ label: string; path?: string; line?: number }>;
     supertypes?: Array<{
       label: string;
@@ -73,6 +81,9 @@ export interface CodeSymbolContext {
   /** "module" when the caller is a file's top-level code (statements outside
    *  any function, test callbacks); `label` is then "top-level code". */
   scope?: "module";
+  /** Callers only: the call's argument count fits this many overloads of the
+   *  symbol (Java, C#, C++), so it may reach another one of them instead. */
+  overloads?: number;
 }
 
 export type InheritanceRelation = "extends" | "implements";

@@ -172,6 +172,10 @@ export interface ExtractedSymbol {
   decorators?: string[];
   receiver?: string;
   heritage?: Array<{ kind: "extends" | "implements"; target: string }>;
+  /** Callables only (Java, C#, C++): arguments a caller must pass. */
+  paramMin?: number;
+  /** Callables only (Java, C#, C++): arguments a caller may pass; -1 = unbounded. */
+  paramMax?: number;
 }
 
 export interface IndexedCodeResult {
@@ -179,7 +183,13 @@ export interface IndexedCodeResult {
   importPaths: string[];
   definedSymbols: ExtractedSymbol[];
   calledIdentifiers: string[];
-  callExpressions: Array<{ callerName: string; calleeName: string }>;
+  /** `argCount`: arguments the call passes; `line`: 1-based call line (Java, C#, C++ only). */
+  callExpressions: Array<{
+    callerName: string;
+    calleeName: string;
+    argCount?: number;
+    line?: number;
+  }>;
 }
 
 function isEscaped(text: string, index: number): boolean {

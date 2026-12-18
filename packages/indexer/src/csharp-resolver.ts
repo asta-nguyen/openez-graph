@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { pickOverloads } from "./overload-arity";
 
 /**
  * C# namespace/using-aware call and import resolver.
@@ -14,8 +15,11 @@ import path from "node:path";
  * descends into the path's next segment, a type binding walks nested
  * member types, and the first level that binds decides — there is no
  * fall-through to an outer or global namesake. Only unique targets produce
- * edges: duplicates across partial parts, overloads, same identity in two
- * project roots, ambiguous paths, and reserved alias names all drop.
+ * edges: duplicates across partial parts, same identity in two project
+ * roots, ambiguous paths, and reserved alias names all drop. Overloads are
+ * the exception: when the call records how many arguments it passes, it
+ * links to every overload whose parameter range fits (see
+ * `resolveCallTargets`; argument types are not known here).
  *
  * The resolver consumes only parsed-document fields: symbols carry
  * `Owner::member` names plus 1-based line ranges; importPaths carry the full
@@ -45,6 +49,9 @@ export interface CSharpResolverFileInput {
     startLine?: number;
     endLine?: number;
     receiver?: string;
+    /** Methods: parameters a call must / may pass (-1 = `params`). */
+    paramMin?: number;
+    paramMax?: number;
   }>;
   importPaths: string[];
 }
@@ -72,6 +79,19 @@ export interface CSharpResolver {
     callerName: string,
     calleeName: string,
   ): CSharpResolvedOccurrence | null;
+  /**
+   * Every target the call may bind to. A unique target resolves as before;
+   * overloads are narrowed to those whose parameter range fits `argCount`.
+   * `callerIndex` (the caller's position in its file's symbol list) picks
+   * one of several same-named callers, which otherwise give no target.
+   */
+  resolveCallTargets(
+    filePath: string,
+    callerName: string,
+    calleeName: string,
+    argCount?: number,
+    callerIndex?: number,
+  ): CSharpResolvedOccurrence[];
   resolveImport(filePath: string, directive: string): string | null;
 }
 
@@ -100,6 +120,8 @@ interface FileSymbol {
    *  declaration — parser-derived true ancestry (for a namespace
    *  declaration itself, the *parent* declaration's key). */
   receiver?: string;
+  paramMin?: number;
+  paramMax?: number;
 }
 
 interface Usings {
@@ -255,6 +277,8 @@ export function createCSharpResolver(
       endLine: s.endLine ?? s.startLine ?? 1,
       index: i,
       receiver: s.receiver,
+      paramMin: s.paramMin,
+      paramMax: s.paramMax,
     }));
     symbolsByFile.set(file.filePath, syms);
 
@@ -460,6 +484,8 @@ export function createCSharpResolver(
     /** Emission index of the member symbol — preserves declaration
      *  occurrence identity even when file, name, and line are identical. */
     index: number;
+    paramMin?: number;
+    paramMax?: number;
   }
 
   /**
@@ -483,7 +509,13 @@ export function createCSharpResolver(
         // types sharing one line range keep distinct member sets.
         if (memberOwnerByFile.get(part.file)?.get(c.index) !== part.index) continue;
         if (!kinds.has(c.symbolType)) continue;
-        found.push({ filePath: part.file, name: full, index: c.index });
+        found.push({
+          filePath: part.file,
+          name: full,
+          index: c.index,
+          paramMin: c.paramMin,
+          paramMax: c.paramMax,
+        });
       }
     }
     return found;
@@ -779,8 +811,15 @@ export function createCSharpResolver(
   }
 
   /** Caller type identity: (root, ns, chain) of the symbol the call sits in. */
-  function callerContext(file: string, callerName: string): CallerContext | null {
-    const syms = nameIndexByFile.get(file)?.get(callerName) ?? [];
+  function callerContext(
+    file: string,
+    callerName: string,
+    callerIndex?: number,
+  ): CallerContext | null {
+    let syms = nameIndexByFile.get(file)?.get(callerName) ?? [];
+    // A known caller position picks its own occurrence among same-named
+    // callers, and the graph routes the edge from that occurrence's node.
+    if (callerIndex != null) syms = syms.filter((x) => x.index === callerIndex);
     const chain = callerName.includes("::")
       ? callerName.slice(0, callerName.lastIndexOf("::"))
       : "";
@@ -807,8 +846,21 @@ export function createCSharpResolver(
     callerName: string,
     calleeName: string,
   ): CSharpResolvedOccurrence | null {
-    const ctx = callerContext(filePath, callerName);
-    if (!ctx) return null;
+    const hits = resolveCallTargets(filePath, callerName, calleeName);
+    return hits.length === 1 ? hits[0]! : null;
+  }
+
+  function resolveCallTargets(
+    filePath: string,
+    callerName: string,
+    calleeName: string,
+    argCount?: number,
+    callerIndex?: number,
+  ): CSharpResolvedOccurrence[] {
+    const ctx = callerContext(filePath, callerName, callerIndex);
+    if (!ctx) return [];
+    // A unique target as before; overloads narrowed by argument count.
+    const pick = (list: MemberCandidate[]) => pickOverloads(list, argCount).map(unwrap);
 
     const isGlobal = calleeName.startsWith("global::");
     const dotted = isGlobal ? calleeName.slice("global::".length) : calleeName;
@@ -825,9 +877,9 @@ export function createCSharpResolver(
         for (const ident of own) {
           const targets = memberTargets([ident], member);
           // Parts declare the name: unique target wins; duplicates
-          // (overloads, #if/#else bodies, partial parts) are ambiguous and
-          // never fall through to using-static.
-          if (targets.length > 0) return targets.length === 1 ? unwrap(targets[0]) : null;
+          // (overloads, #if/#else bodies, partial parts) narrow by argument
+          // count and never fall through to using-static.
+          if (targets.length > 0) return pick(targets);
         }
       }
       const usings = scopeUsings(filePath, ctx.sym);
@@ -839,13 +891,13 @@ export function createCSharpResolver(
           staticTargets.set(`${t.filePath}\0${t.name}\0${t.index}`, t);
         }
       }
-      return staticTargets.size === 1 ? unwrap([...staticTargets.values()][0]) : null;
+      return pick([...staticTargets.values()]);
     }
 
     // Qualified call.
     if (segs[0] === "this") {
       // this.M — same-type member across all parts.
-      if (!ctx.chain || segs.length !== 2) return null;
+      if (!ctx.chain || segs.length !== 2) return [];
       const own = typeIdentitiesIn(ctx.ns, ctx.chain).filter(
         (t) => t.root === projectRootOf(filePath),
       );
@@ -855,12 +907,13 @@ export function createCSharpResolver(
           targets.set(`${t.filePath}\0${t.name}\0${t.index}`, t);
         }
       }
-      return targets.size === 1 ? unwrap([...targets.values()][0]) : null;
+      return pick([...targets.values()]);
     }
 
     if (isGlobal) {
       // global::Ns.Type.M — ns-rooted only.
       const targets = new Map<string, MemberCandidate>();
+      const owners = new Set<string>();
       const mids = segs.slice(0, -1);
       const member = segs[segs.length - 1];
       for (let i = mids.length - 1; i >= 1; i--) {
@@ -878,16 +931,20 @@ export function createCSharpResolver(
           alive = current.length > 0;
         }
         if (alive) {
-          for (const t of memberTargets(current, member)) {
-            targets.set(`${t.filePath}\0${t.name}\0${t.index}`, t);
+          for (const ident of current) {
+            const found = memberTargets([ident], member);
+            if (found.length > 0) owners.add(ident.key);
+            for (const t of found) targets.set(`${t.filePath}\0${t.name}\0${t.index}`, t);
           }
         }
       }
-      return targets.size === 1 ? unwrap([...targets.values()][0]) : null;
+      // Members of more than one type identity (the same type in two project
+      // roots, or two namespace splits) are ambiguous: overload narrowing only
+      // applies within one type.
+      return owners.size > 1 ? [] : pick([...targets.values()]);
     }
 
-    const targets = resolveQualifiedMember(ctx, dotted);
-    return targets.length === 1 ? unwrap(targets[0]) : null;
+    return pick(resolveQualifiedMember(ctx, dotted));
   }
 
   /**
@@ -921,5 +978,5 @@ export function createCSharpResolver(
     return nsFiles && nsFiles.size === 1 ? [...nsFiles][0] : null;
   }
 
-  return { resolveCall, resolveCallOccurrence, resolveImport };
+  return { resolveCall, resolveCallOccurrence, resolveCallTargets, resolveImport };
 }

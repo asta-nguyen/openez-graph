@@ -1,6 +1,23 @@
 {
-  "canary": { "from": "Program.cs#Program::Main", "to": "Helpers.cs#Helper::RunA" },
+  "canary": {
+    "from": "Program.cs#Program::Main",
+    "to": "Helpers.cs#Helper::RunA"
+  },
   "edges": [
-    { "from": "Program.cs#Program::Main", "to": "Helpers.cs#Helper::RunA", "tier": "member" }
+    {
+      "from": "Program.cs#Program::Main",
+      "to": "Helpers.cs#Helper::RunA",
+      "tier": "member"
+    },
+    {
+      "from": "Types.cs#T::M",
+      "to": "Helpers.cs#Helper::RunA",
+      "tier": "member"
+    },
+    {
+      "from": "Types.cs#T::M",
+      "to": "Helpers.cs#Helper::RunB",
+      "tier": "member"
+    }
   ]
 }

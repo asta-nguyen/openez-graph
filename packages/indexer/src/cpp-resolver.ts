@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { arityFits } from "./overload-arity";
 
 /**
  * C++ translation-unit include/call resolution for graph edges. A C++ file
@@ -28,7 +29,13 @@ import path from "node:path";
  *   visible class/struct/union; `T::f` then resolves by the unique-target
  *   rule. Anything less certain (templates, smart pointers, a name the
  *   body uses in ways that could hide a declaration) drops.
- * - Not resolved (by design): inheritance, overload choice, template
+ * - Overloads: when the unique-target rule fails and the call says how many
+ *   arguments it passes, members whose parameter range does not fit are
+ *   dropped and the rule runs again; if it still fails, the call links to
+ *   every fitting definition (or every fitting declaration when none is
+ *   defined). Argument types are not known, so same-count overloads all
+ *   stay candidates.
+ * - Not resolved (by design): inheritance, overload choice by type, template
  *   specialization, macro-generated declarations, using-directives,
  *   compiler flags, system include paths.
  */
@@ -36,6 +43,9 @@ import path from "node:path";
 export interface CppCallTarget {
   filePath: string;
   symbolName: string;
+  /** Position of the target in its file's symbol list — tells overloads,
+   *  which share a label, apart. */
+  index: number;
 }
 
 export interface CppResolver {
@@ -45,13 +55,27 @@ export interface CppResolver {
     filePath: string;
     callerName: string;
     calleeName: string;
-  }): CppCallTarget | null;
+  }): { filePath: string; symbolName: string } | null;
+  /** Every target the call may bind to: the unique target, or the
+   *  overloads that fit `argCount` (see the file comment). */
+  resolveCallTargets(call: {
+    filePath: string;
+    callerName: string;
+    calleeName: string;
+    argCount?: number;
+    /** 1-based line of the call: picks the caller among same-named
+     *  overloads, so only that body's locals type the receiver. */
+    line?: number;
+  }): CppCallTarget[];
 }
 
 interface GroupMember {
   file: string;
   name: string;
   isDefinition: boolean;
+  index: number;
+  paramMin?: number;
+  paramMax?: number;
 }
 
 const CALLABLE_TYPES = new Set(["function", "method", "declaration"]);
@@ -62,9 +86,14 @@ const SCOPE_SYMBOL_TYPES = new Set(["namespace", "class", "struct", "union", "en
 export function createCppResolver(options: {
   /** Workspace-relative paths of all parsed C++ files. */
   cppFiles: string[];
-  symbolsFor: (
-    file: string,
-  ) => Array<{ name: string; symbolType: string; startLine?: number; endLine?: number }>;
+  symbolsFor: (file: string) => Array<{
+    name: string;
+    symbolType: string;
+    startLine?: number;
+    endLine?: number;
+    paramMin?: number;
+    paramMax?: number;
+  }>;
   importPathsFor: (file: string) => string[];
   workspaceRelativeFor: (absPath: string) => string | null;
   workspaceRoot: string;
@@ -81,7 +110,7 @@ export function createCppResolver(options: {
   const typeFilesByName = new Map<string, Set<string>>();
 
   for (const file of options.cppFiles) {
-    for (const sym of options.symbolsFor(file)) {
+    for (const [index, sym] of options.symbolsFor(file).entries()) {
       symbolTypeByFileAndName.set(`${file}\0${sym.name}`, sym.symbolType);
       if (TYPE_SCOPE_TYPES.has(sym.symbolType)) {
         const files = typeFilesByName.get(sym.name) ?? new Set<string>();
@@ -94,6 +123,9 @@ export function createCppResolver(options: {
         file,
         name: sym.name,
         isDefinition: sym.symbolType !== "declaration",
+        index,
+        paramMin: sym.paramMin,
+        paramMax: sym.paramMax,
       });
       groupsByName.set(sym.name, list);
     }
@@ -150,12 +182,39 @@ export function createCppResolver(options: {
 
   /** Unique-target rule: one definition (+ at most one declaration), or a
    *  single declaration with no definition. Anything else is ambiguous. */
-  function resolveGroup(members: GroupMember[]): GroupMember | null {
+  function uniqueMember(members: GroupMember[]): GroupMember | null {
     const defs = members.filter((m) => m.isDefinition);
     const decls = members.filter((m) => !m.isDefinition);
     if (defs.length === 1 && decls.length <= 1) return defs[0];
     if (defs.length === 0 && decls.length === 1) return decls[0];
     return null;
+  }
+
+  /** One definition plus one declaration whose parameter maximums differ are
+   *  two overloads, not a declaration/definition pair (default arguments
+   *  live on the declaration, so only the minimum may differ in a pair). */
+  function splitPair(members: GroupMember[]): boolean {
+    if (members.length !== 2) return false;
+    const [a, b] = members;
+    if (a.isDefinition === b.isDefinition) return false;
+    if (a.paramMin == null || b.paramMin == null) return false;
+    return (a.paramMax ?? -1) !== (b.paramMax ?? -1);
+  }
+
+  /** The unique target, else (overloads) the members that fit `argCount`:
+   *  the unique one among them, or every fitting definition, or every
+   *  fitting declaration when none is defined. */
+  function resolveGroup(members: GroupMember[], argCount: number | undefined): CppCallTarget[] {
+    const toTargets = (list: GroupMember[]) =>
+      list.map((m) => ({ filePath: m.file, symbolName: m.name, index: m.index }));
+    const unique = uniqueMember(members);
+    if (unique && (argCount == null || !splitPair(members))) return toTargets([unique]);
+    if (argCount == null) return [];
+    const fitting = members.filter((m) => arityFits(m, argCount));
+    const narrowed = uniqueMember(fitting);
+    if (narrowed) return toTargets([narrowed]);
+    const defs = fitting.filter((m) => m.isDefinition);
+    return toTargets(defs.length > 0 ? defs : fitting);
   }
 
   /** Caller scopes innermost-to-global: the caller symbol itself when it is
@@ -231,19 +290,19 @@ export function createCppResolver(options: {
     member: string,
     scopes: string[],
     visible: Set<string>,
-  ): CppCallTarget | null {
+    argCount: number | undefined,
+  ): CppCallTarget[] {
     const global = typeName.startsWith("::");
     const name = global ? typeName.slice(2) : typeName;
     for (const scope of global ? [""] : scopes) {
       const candidate = scope ? `${scope}::${name}` : name;
       const files = typeFilesByName.get(candidate);
       if (files && [...files].some((f) => visible.has(f))) {
-        const target = resolveGroup(groupFor(`${candidate}::${member}`, visible));
-        return target ? { filePath: target.file, symbolName: target.name } : null;
+        return resolveGroup(groupFor(`${candidate}::${member}`, visible), argCount);
       }
-      if (visibleOther(candidate, visible)) return null;
+      if (visibleOther(candidate, visible)) return [];
     }
-    return null;
+    return [];
   }
 
   const fieldsCache = new Map<string, Map<string, string | null> | null>();
@@ -298,20 +357,26 @@ export function createCppResolver(options: {
     field: string,
     member: string,
     scopes: string[],
-  ): CppCallTarget | null {
+    argCount: number | undefined,
+  ): CppCallTarget[] {
     const visible = visibleFiles(file);
     const found = ownFieldType(file, scopes, field);
-    if (!found) return null;
-    return resolveTypeMember(found.type, member, scopesOf(found.classScope), visible);
+    if (!found) return [];
+    return resolveTypeMember(found.type, member, scopesOf(found.classScope), visible, argCount);
   }
 
   const receiverCache = new Map<string, ReceiverKind>();
   /** What `name` is inside the caller's body (every definition of it). */
-  function receiverKind(file: string, callerName: string, name: string): ReceiverKind {
-    const key = `${file}\u0000${callerName}\u0000${name}`;
+  function receiverKind(
+    file: string,
+    callerName: string,
+    name: string,
+    line: number | undefined,
+  ): ReceiverKind {
+    const key = `${file}\u0000${callerName}\u0000${name}\u0000${line ?? ""}`;
     const cached = receiverCache.get(key);
     if (cached) return cached;
-    const texts = callerBodies(file, callerName);
+    const texts = callerBodies(file, callerName, line);
     const kind: ReceiverKind = texts
       ? classifyReceiver(texts, name, sourceFor(file)!.templateParams)
       : { kind: "unknown" };
@@ -320,15 +385,27 @@ export function createCppResolver(options: {
   }
 
   const bodiesCache = new Map<string, CallerBody[] | null>();
-  /** Blanked text of every definition of `callerName` in `file`. */
-  function callerBodies(file: string, callerName: string): CallerBody[] | null {
-    const key = `${file}\u0000${callerName}`;
+  /** Blanked text of every definition of `callerName` in `file`, or only the
+   *  innermost one whose lines hold `line` when overloads share the name. */
+  function callerBodies(
+    file: string,
+    callerName: string,
+    line: number | undefined,
+  ): CallerBody[] | null {
+    const key = `${file}\u0000${callerName}\u0000${line ?? ""}`;
     let texts = bodiesCache.get(key);
     if (texts !== undefined) return texts;
     texts = null;
-    const bodies = (symbolsByFile.get(file) ?? []).filter(
+    let bodies = (symbolsByFile.get(file) ?? []).filter(
       (s) => s.name === callerName && (s.symbolType === "method" || s.symbolType === "function"),
     );
+    if (line != null && bodies.length > 1) {
+      const holding = bodies.filter(
+        (b) => b.startLine != null && b.endLine != null && b.startLine <= line && line <= b.endLine,
+      );
+      holding.sort((a, b) => a.endLine! - a.startLine! - (b.endLine! - b.startLine!));
+      if (holding.length > 0) bodies = [holding[0]!];
+    }
     const source = bodies.length > 0 ? sourceFor(file) : null;
     if (source && bodies.every((b) => b.startLine && b.endLine)) {
       texts = bodies.map((b) =>
@@ -345,73 +422,94 @@ export function createCppResolver(options: {
     receiver: string,
     member: string,
     scopes: string[],
-  ): CppCallTarget | null {
-    if (receiver === "this") return null;
-    const kind = receiverKind(file, callerName, receiver);
-    if (kind.kind === "member") return resolveFieldCall(file, receiver, member, scopes);
-    if (kind.kind !== "local") return null;
+    argCount: number | undefined,
+    line: number | undefined,
+  ): CppCallTarget[] {
+    if (receiver === "this") return [];
+    const kind = receiverKind(file, callerName, receiver, line);
+    if (kind.kind === "member") return resolveFieldCall(file, receiver, member, scopes, argCount);
+    if (kind.kind !== "local") return [];
     const visible = visibleFiles(file);
     // A member of the same name declared with another type: the local may
     // live in an inner block only, so the call is not certain.
     const field = ownFieldType(file, scopes, receiver);
-    if (field === null || (field && field.type !== kind.type)) return null;
-    return resolveTypeMember(kind.type, member, scopes, visible);
+    if (field === null || (field && field.type !== kind.type)) return [];
+    return resolveTypeMember(kind.type, member, scopes, visible, argCount);
+  }
+
+  function resolveCallTargets(call: {
+    filePath: string;
+    callerName: string;
+    calleeName: string;
+    argCount?: number;
+    line?: number;
+  }): CppCallTarget[] {
+    const callee = call.calleeName;
+    if (!callee) return [];
+    const argCount = call.argCount;
+    const visible = visibleFiles(call.filePath);
+    const scopes = callerScopes(call.filePath, call.callerName);
+
+    // this.f / this->f (the parser normalizes `->` to `.`): own class only.
+    if (callee.startsWith("this.")) {
+      const member = callee.slice(5);
+      // this->x->f: a member of the caller's own class.
+      const field = member.split(".");
+      if (field.length === 2 && IDENT.test(field[0]!) && IDENT.test(field[1]!)) {
+        return resolveFieldCall(call.filePath, field[0]!, field[1]!, scopes, argCount);
+      }
+      if (!member || member.includes(".")) return [];
+      const scope = ownTypeScope(scopes, visible);
+      if (!scope) return [];
+      return resolveGroup(groupFor(`${scope}::${member}`, visible), argCount);
+    }
+    if (callee === "this") return [];
+
+    // obj.f / p->f: a typed local, or else a member of the caller's class.
+    if (callee.includes(".")) {
+      const parts = callee.split(".");
+      if (parts.length !== 2 || !IDENT.test(parts[0]!) || !IDENT.test(parts[1]!)) return [];
+      return resolveReceiverCall(
+        call.filePath,
+        call.callerName,
+        parts[0]!,
+        parts[1]!,
+        scopes,
+        argCount,
+        call.line,
+      );
+    }
+
+    // Leading :: binds global scope only.
+    if (callee.startsWith("::")) {
+      const name = callee.slice(2);
+      if (!name) return [];
+      return resolveGroup(groupFor(name, visible), argCount);
+    }
+
+    // Unqualified or relatively-qualified name: the first scope holding a
+    // visible group with that candidate name decides; further scopes are
+    // hidden even when their group would have resolved.
+    for (const scope of scopes) {
+      const candidate = scope ? `${scope}::${callee}` : callee;
+      const members = groupFor(candidate, visible);
+      if (members.length === 0) continue;
+      return resolveGroup(members, argCount);
+    }
+    return [];
   }
 
   return {
     resolveImport: resolveInclude,
 
     resolveCall(call) {
-      const callee = call.calleeName;
-      if (!callee) return null;
-      const visible = visibleFiles(call.filePath);
-      const scopes = callerScopes(call.filePath, call.callerName);
-
-      const toTarget = (members: GroupMember[]): CppCallTarget | null => {
-        const target = resolveGroup(members);
-        return target ? { filePath: target.file, symbolName: target.name } : null;
-      };
-
-      // this.f / this->f (the parser normalizes `->` to `.`): own class only.
-      if (callee.startsWith("this.")) {
-        const member = callee.slice(5);
-        // this->x->f: a member of the caller's own class.
-        const field = member.split(".");
-        if (field.length === 2 && IDENT.test(field[0]!) && IDENT.test(field[1]!)) {
-          return resolveFieldCall(call.filePath, field[0]!, field[1]!, scopes);
-        }
-        if (!member || member.includes(".")) return null;
-        const scope = ownTypeScope(scopes, visible);
-        if (!scope) return null;
-        return toTarget(groupFor(`${scope}::${member}`, visible));
-      }
-      if (callee === "this") return null;
-
-      // obj.f / p->f: a typed local, or else a member of the caller's class.
-      if (callee.includes(".")) {
-        const parts = callee.split(".");
-        if (parts.length !== 2 || !IDENT.test(parts[0]!) || !IDENT.test(parts[1]!)) return null;
-        return resolveReceiverCall(call.filePath, call.callerName, parts[0]!, parts[1]!, scopes);
-      }
-
-      // Leading :: binds global scope only.
-      if (callee.startsWith("::")) {
-        const name = callee.slice(2);
-        if (!name) return null;
-        return toTarget(groupFor(name, visible));
-      }
-
-      // Unqualified or relatively-qualified name: the first scope holding a
-      // visible group with that candidate name decides; further scopes are
-      // hidden even when their group would have resolved.
-      for (const scope of scopes) {
-        const candidate = scope ? `${scope}::${callee}` : callee;
-        const members = groupFor(candidate, visible);
-        if (members.length === 0) continue;
-        return toTarget(members);
-      }
-      return null;
+      const targets = resolveCallTargets({ ...call, argCount: undefined });
+      return targets.length === 1
+        ? { filePath: targets[0]!.filePath, symbolName: targets[0]!.symbolName }
+        : null;
     },
+
+    resolveCallTargets,
   };
 }
 
