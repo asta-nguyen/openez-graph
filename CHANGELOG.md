@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `.sql` files are indexed. Each `CREATE` table, view, function, procedure, trigger, index, type, sequence, schema or package becomes a symbol with its own line range, and so does `ALTER VIEW`, `FUNCTION`, `PROCEDURE` or `TRIGGER` (as written in T-SQL migrations), so `code_query` finds `get_customer_total` or `dbo.ArchiveOrders` by name; T-SQL `GO` batches and MySQL `DELIMITER` blocks are handled. The rest of the file (inserts, grants, `ALTER TABLE`) is indexed as plain text. SQL symbols have no call edges. Existing projects pick up their `.sql` files on the next `openez index` or query.
+- HTML, Vue, Svelte, Razor (`.razor`, `.cshtml`), XAML, `.csproj`, XML, Gradle, Protocol Buffers and shell scripts (`.sh`, `.bash`) are indexed as searchable text, and so is `Dockerfile` (and `*.dockerfile`). Before, the scanner skipped them, so `code_query` found nothing in a Blazor page, a Vue template or a build file. Their content is split into line windows and comes back with line numbers; they get no symbols or call edges. Like source code, they are skipped above 2 MB (`index.max_code_file_bytes`, never past `index.max_file_bytes`). XML files with secret-looking names stay excluded. Existing projects pick these files up on the next `openez index` or query.
 
 ### Changed
 
