@@ -579,7 +579,7 @@ program
 program
   .command("callers")
   .description("List the callers of a symbol with the line of each call (name or path#name)")
-  .argument("<symbol>", "symbol name, qualified name (Class.method) or path#name")
+  .argument("<symbol>", "symbol name, qualified name (Class.method), path#name or path:line")
   .option("-p, --path <path>", "project directory (default: current directory)")
   .option("-l, --limit <number>", "most callers to list (max 200)", "200")
   .option("-j, --json", "print JSON")
@@ -607,7 +607,13 @@ program
       (caller.callLines && caller.callLines.length > 0
         ? caller.callLines
         : [caller.callLine ?? caller.startLine]
-      ).map((line) => ({ label: caller.label, path: caller.path, line })),
+      ).map((line) => ({
+        label: caller.label,
+        path: caller.path,
+        line,
+        // The call's argument count fits this many overloads (Java, C#, C++).
+        ...(caller.overloads ? { overloads: caller.overloads } : {}),
+      })),
     );
     if (options.json) {
       console.log(
@@ -617,6 +623,9 @@ program
             definition: card.definition,
             total: card.totalCallers,
             callers,
+            ...(card.otherDefinitions.length > 0
+              ? { definitionCount: card.definitionCount, otherDefinitions: card.otherDefinitions }
+              : {}),
           },
           null,
           2,
@@ -633,7 +642,24 @@ program
       `${card.symbol.label} (${where}): ${shown} caller${card.totalCallers === 1 ? "" : "s"}, ${callers.length} call site${callers.length === 1 ? "" : "s"}`,
     );
     for (const caller of callers)
-      console.log(`${caller.path ?? "?"}:${caller.line ?? "?"} ${caller.label}`);
+      console.log(
+        `${caller.path ?? "?"}:${caller.line ?? "?"} ${caller.label}${caller.overloads ? ` (fits ${caller.overloads} overloads)` : ""}`,
+      );
+    if (card.otherDefinitions.length > 0) {
+      // Several symbols share the name: never let the one listed pass for the only one.
+      console.log(
+        `\n${card.definitionCount} symbols match '${symbol}'; the others (pass path:line to pick one):`,
+      );
+      for (const other of card.otherDefinitions) {
+        const span =
+          other.startLine && other.endLine && other.endLine !== other.startLine
+            ? `${other.startLine}-${other.endLine}`
+            : String(other.startLine ?? "?");
+        console.log(`${other.path ?? "?"}:${span} ${other.label ?? ""}`);
+      }
+      if (card.definitionCount > card.otherDefinitions.length + 1)
+        console.log(`… ${card.definitionCount - card.otherDefinitions.length - 1} more`);
+    }
   });
 
 // ── openez memory list / rm ──

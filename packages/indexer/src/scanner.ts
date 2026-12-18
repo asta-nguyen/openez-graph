@@ -22,6 +22,8 @@ import {
   scriptExtensions,
   styleExtensions,
   templateExtensions,
+  textExtensions,
+  textFileNames,
 } from "./languages";
 
 const DEFAULT_INCLUDE_PATTERNS = [
@@ -31,6 +33,8 @@ const DEFAULT_INCLUDE_PATTERNS = [
   ...Array.from(styleExtensions.keys()).map((ext) => `**/*${ext}`),
   ...Array.from(templateExtensions.keys()).map((ext) => `**/*${ext}`),
   ...Array.from(scriptExtensions.keys()).map((ext) => `**/*${ext}`),
+  ...Array.from(textExtensions.keys()).map((ext) => `**/*${ext}`),
+  ...Array.from(textFileNames.keys()).map((name) => `**/${name}`),
 ];
 
 const ALLOWED_EXTENSIONS = new Set([
@@ -40,7 +44,12 @@ const ALLOWED_EXTENSIONS = new Set([
   ...styleExtensions.keys(),
   ...templateExtensions.keys(),
   ...scriptExtensions.keys(),
+  ...textExtensions.keys(),
 ]);
+
+// Exact file names with no extension, passed to the native scanner beside the
+// extensions (an entry without a leading dot is a file name there).
+const ALLOWED_FILE_NAMES = [...textFileNames.keys()];
 
 const EXCLUDED_DIRS = new Set([
   "node_modules",
@@ -156,10 +165,11 @@ service_account*.json
 serviceaccount*.json
 `;
 
-// Extensions of files that are code or prose, never a key or a settings file.
+// Extensions of files that are code or prose, never a key or a settings file. `.sql` is left
+// out: a key backup such as `id_ed25519.backup.sql` is more likely than SQL named like a key.
 const SOURCE_EXTENSIONS = new Set(
   [
-    ...codeExtensions.keys(),
+    ...[...codeExtensions.keys()].filter((ext) => ext !== ".sql"),
     ...markdownExtensions,
     ...styleExtensions.keys(),
     ...templateExtensions.keys(),
@@ -395,7 +405,10 @@ export async function scanWorkspaceFiles(input: {
           relativePath: string;
           sizeBytes: number;
           mtimeMs: number;
-        }> = nativeBinding.scanWorkspaceFast(rootPath, [...ALLOWED_EXTENSIONS]);
+        }> = nativeBinding.scanWorkspaceFast(rootPath, [
+          ...ALLOWED_EXTENSIONS,
+          ...ALLOWED_FILE_NAMES,
+        ]);
         if (rawFiles && rawFiles.length > 0) {
           const results: FileToIndex[] = [];
           for (const f of rawFiles) {

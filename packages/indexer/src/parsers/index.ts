@@ -5,3 +5,4 @@ export { TreeSitterParser } from "./tree-sitter-parser";
 export { MarkdownParser } from "./markdown-parser";
 export { ConfigParser } from "./config-parser";
 export { FallbackParser } from "./fallback-parser";
+export { SqlParser } from "./sql-parser";

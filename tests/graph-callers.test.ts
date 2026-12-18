@@ -106,8 +106,21 @@ describe("graph callers", () => {
   });
 
   it("splits path-qualified references", () => {
-    expect(splitGraphReference("src/a.ts#render")).toEqual({ path: "src/a.ts", label: "render" });
-    expect(splitGraphReference("src/a.ts:render")).toEqual({ path: "src/a.ts", label: "render" });
+    expect(splitGraphReference("src/a.ts#render")).toEqual({
+      path: "src/a.ts",
+      label: "render",
+      separator: "#",
+    });
+    expect(splitGraphReference("src/a.ts:render")).toEqual({
+      path: "src/a.ts",
+      label: "render",
+      separator: ":",
+    });
+    expect(splitGraphReference("src/a.c++:12")).toEqual({
+      path: "src/a.c++",
+      label: "12",
+      separator: ":",
+    });
     expect(splitGraphReference("Scene::render")).toEqual({ label: "Scene::render" });
     expect(splitGraphReference("render")).toEqual({ label: "render" });
   });

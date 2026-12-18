@@ -109,12 +109,16 @@ export function isSyntacticSelfCall(
   return SELF_RECEIVERS.has(receiver) && member === callerMember && caller.includes(".");
 }
 
-const PARSER_VERSION_OXC = "oxc-v8";
-const PARSER_VERSION_NATIVE = "native-v12";
-const PARSER_VERSION_FALLBACK = "fallback-v13";
+const PARSER_VERSION_OXC = "oxc-v9";
+const PARSER_VERSION_NATIVE = "native-v14";
+const PARSER_VERSION_FALLBACK = "fallback-v15";
 /** Dart `export 'src/client.dart' show Client;` → the exported library. */
 const DART_EXPORT_DIRECTIVE = /^\s*export\s+['"]([^'"]+)['"]/gm;
-const GRAPH_PARSER_VERSIONS = `${PARSER_VERSION_OXC}|${PARSER_VERSION_NATIVE}|${PARSER_VERSION_FALLBACK}`;
+/** Bumped when building the graph from parsed files changes (graph-v2: each
+ *  overload's node points at its own chunk), so existing indexes rebuild the
+ *  graph once without re-parsing anything. */
+const GRAPH_BUILD_VERSION = "graph-v2";
+const GRAPH_PARSER_VERSIONS = `${PARSER_VERSION_OXC}|${PARSER_VERSION_NATIVE}|${PARSER_VERSION_FALLBACK}|${GRAPH_BUILD_VERSION}`;
 
 /** C++ headers reject the full native parse on any syntax error. */
 function nativeBatchLanguage(language: string, relativePath: string): string {
@@ -126,6 +130,10 @@ function nativeBatchLanguage(language: string, relativePath: string): string {
  *  policy; TS/TSX callers may reach any OXC-family module. */
 const OXC_GRAPH_LANGUAGES = new Set(["javascript", "jsx", "typescript", "tsx"]);
 const JS_GRAPH_LANGUAGES = new Set(["javascript", "jsx"]);
+/** Languages whose parsers record parameter ranges, argument counts and call
+ *  lines: calls pick overloads by argument count and their own caller
+ *  occurrence by line (see overload-arity.ts). */
+const OVERLOAD_LANGUAGES = new Set(["java", "csharp", "cpp"]);
 
 /**
  * Method names of JavaScript built-ins (Array, Map, Set, String, Promise,
@@ -167,7 +175,8 @@ function indexLeaseExpiry(): string {
 /**
  * Native tree-sitter parser surface used by the indexer. The native extension
  * is optional (platform-specific .node binary); when unavailable the indexer
- * falls back to the WASM/regex parsers and tags cache rows `fallback-v9`.
+ * falls back to the WASM/regex parsers and tags cache rows
+ * `PARSER_VERSION_FALLBACK`.
  */
 export interface NativeParser {
   readonly id: "native-v9";
@@ -179,10 +188,18 @@ export interface NativeParser {
       startLine: number;
       endLine: number;
       receiver?: string;
+      /** Java, C# and C++ callables: parameters a call must / may pass (-1 = any). */
+      paramMin?: number;
+      paramMax?: number;
     }>;
     importPaths: string[];
     calledIdentifiers: string[];
-    callExpressions: Array<{ callerName: string; calleeName: string }>;
+    callExpressions: Array<{
+      callerName: string;
+      calleeName: string;
+      argCount?: number;
+      line?: number;
+    }>;
   } | null>;
 }
 
@@ -191,10 +208,10 @@ let _nativeParser: NativeParser | null | undefined;
 /**
  * Resolve the native tree-sitter parser once and cache the result. Returns
  * `null` when the platform-specific native extension is unavailable — callers
- * then fall back to the registry parsers and tag cached rows `fallback-v9`.
+ * then fall back to the registry parsers and tag cached rows `PARSER_VERSION_FALLBACK`.
  * The resolved capability also drives parsed_documents cache validation: a
  * cache row is only reused when its `parser_version` matches the parser that
- * the current capability would use (`native-v9` vs `fallback-v9`).
+ * the current capability would use (`PARSER_VERSION_NATIVE` vs `PARSER_VERSION_FALLBACK`).
  */
 export function resolveNativeParser(): NativeParser | null {
   if (isNativeDisabled()) return null;
@@ -215,11 +232,11 @@ export function resetNativeParserCache(): void {
 /**
  * Map a parser name (returned by `parseDocument`/`parseTaskBatch`) to the
  * version tag stored in `parsed_documents.parser_version`. Native
- * tree-sitter results use `native-v9`, the fallback parser uses
- * `fallback-v9`, and every other parser (oxc, markdown, config, regex)
- * is grouped under `oxc-v8` since they share the same chunking/call-
+ * tree-sitter results use `native-v14`, the fallback parser uses
+ * `fallback-v15`, and every other parser (oxc, markdown, config, regex)
+ * is grouped under `oxc-v9` since they share the same chunking/call-
  * extraction contract. Non-native tree-sitter/regex fallbacks for
- * Python/Go/Rust/Ruby/C++/C#/Java use `fallback-v9` so cache validation matches
+ * Python/Go/Rust/Ruby/C++/C#/Java use `fallback-v15` so cache validation matches
  * the expected version when the native extension is unavailable.
  */
 function parserVersionFor(parserName: string): string {
@@ -816,6 +833,7 @@ export async function parseTaskBatch(
           startLine: s.startLine,
           endLine: s.endLine,
           ...(s.receiver ? { receiver: s.receiver } : {}),
+          ...(s.paramMin != null ? { paramMin: s.paramMin, paramMax: s.paramMax ?? -1 } : {}),
         }));
         let chunks: any[];
         if (symbols.length > 0) {
@@ -1706,6 +1724,9 @@ export async function buildGraphGeneration(
       endLine?: number;
       receiver?: string;
       heritage?: Array<{ kind: "extends" | "implements"; target: string }>;
+      /** Java, C# and C++ callables: parameters a call must / may pass (-1 = any). */
+      paramMin?: number;
+      paramMax?: number;
     }>;
     importPaths: string[];
     calledIdentifiers: string[];
@@ -1714,6 +1735,11 @@ export async function buildGraphGeneration(
       calleeName: string;
       start?: number;
       shadowedLocal?: boolean;
+      receiverType?: string;
+      /** Java, C# and C++: arguments the call passes. */
+      argCount?: number;
+      /** Java, C# and C++: 1-based line of the call. */
+      line?: number;
     }>;
     importBindings?: ImportBinding[];
     exportBindings?: ExportBinding[];
@@ -1793,8 +1819,8 @@ export async function buildGraphGeneration(
   // ── Parse native docs (Python/Go/Rust/Ruby/Java) with native batch, fallback to parseDocument ──
   if (nativeDocs.length > 0) {
     // Resolve the native parser capability once. The expected cache version
-    // for native-language docs depends on this: `native-v9` when the native
-    // extension is available, `fallback-v9` when it is not (the fallback
+    // for native-language docs depends on this: `PARSER_VERSION_NATIVE` when the native
+    // extension is available, `PARSER_VERSION_FALLBACK` when it is not (the fallback
     // parser would re-parse them). A cache row is only reused when both the
     // content hash AND this expected version match.
     const nativeCapability = resolveNativeParser();
@@ -1861,6 +1887,7 @@ export async function buildGraphGeneration(
             startLine: s.startLine,
             endLine: s.endLine,
             ...(s.receiver ? { receiver: s.receiver } : {}),
+            ...(s.paramMin != null ? { paramMin: s.paramMin, paramMax: s.paramMax ?? -1 } : {}),
           }));
           // Python keeps qualified call names + every call; bindings and
           // shadow marks are derived in TypeScript so the native result
@@ -2129,9 +2156,10 @@ export async function buildGraphGeneration(
 
   // C# call resolution is namespace/using-aware with project-root scoping —
   // see csharp-resolver.ts. Same-type partial calls, explicitly qualified
-  // calls, and uniquely bound using-static calls resolve; everything else
-  // (variable receivers, inherited members, overloads, ambiguous or
-  // cross-root-duplicate identities, external names) produces no edge.
+  // calls, and uniquely bound using-static calls resolve, overloads by
+  // argument count; everything else (variable receivers, inherited members,
+  // ambiguous or cross-root-duplicate identities, external names) produces
+  // no edge.
   const csharpFiles = [...parsedFiles.keys()].filter(
     (p) => parsedFiles.get(p)?.language === "csharp",
   );
@@ -2168,6 +2196,8 @@ export async function buildGraphGeneration(
               symbols: (parsed?.definedSymbols ?? []).map((sym) => ({
                 name: sym.name,
                 symbolType: sym.symbolType,
+                paramMin: sym.paramMin,
+                paramMax: sym.paramMax,
               })),
               importPaths: parsed?.importPaths ?? [],
             };
@@ -2191,6 +2221,9 @@ export async function buildGraphGeneration(
     filePath: string;
     start?: number;
     shadowedLocal?: boolean;
+    receiverType?: string;
+    argCount?: number;
+    line?: number;
   }> = [];
 
   // Map: filePath -> { fileNodeIdx, symNodeStart, symCount }
@@ -2209,14 +2242,22 @@ export async function buildGraphGeneration(
     const language = parsed.language ?? doc.language ?? "text";
     if (language === "go" && isGoVendorPath(filePath)) continue;
 
-    // Load chunks for this document to map symbolName -> chunkId
+    // Load chunks for this document to map symbolName -> chunkId. Same-named
+    // symbols in one file (overloads, #if/#else bodies) each keep their own
+    // chunk, matched by the symbol's start line.
     const chunks = await repo.getChunksByDocument(doc.id);
     const chunkIdBySymbolName = new Map<string, string>();
+    const chunkIdBySymbolStart = new Map<string, string>();
     for (const chunk of chunks) {
       try {
         const meta = JSON.parse(chunk.metadata);
         if (meta.symbolName) {
           chunkIdBySymbolName.set(meta.symbolName, chunk.id);
+          const start = meta.symbolStartLine ?? meta.startLine;
+          if (typeof start === "number") {
+            // The last part of a split symbol wins, as for chunkIdBySymbolName.
+            chunkIdBySymbolStart.set(`${meta.symbolName}\0${start}`, chunk.id);
+          }
         }
       } catch {
         /* ignore malformed metadata */
@@ -2232,8 +2273,8 @@ export async function buildGraphGeneration(
       metadata: JSON.stringify({ path: filePath, language }),
     });
 
-    // Symbol nodes (cap 30 for non-OXC languages; Go, Python, Ruby, Rust,
-    // and C# are uncapped).
+    // Symbol nodes (cap 30 for non-OXC languages; Go, Python, Ruby, Rust, C#,
+    // C++, Java and SQL are uncapped, so a schema's 31st table can be looked up).
     const isOxcFile = OXC_GRAPH_LANGUAGES.has(language);
     const uncapped =
       isOxcFile ||
@@ -2244,11 +2285,17 @@ export async function buildGraphGeneration(
       language === "csharp" ||
       language === "cpp" ||
       language === "java" ||
+      language === "sql" ||
       UNIQUE_RESOLVER_LANGUAGES.has(language);
     const symbols = uncapped ? parsed.definedSymbols : parsed.definedSymbols.slice(0, 30);
     const symNodeStart = allNodeInputs.length;
     for (const sym of symbols) {
-      const refId = chunkIdBySymbolName.get(sym.name) ?? null;
+      const refId =
+        (typeof sym.startLine === "number"
+          ? chunkIdBySymbolStart.get(`${sym.name}\0${sym.startLine}`)
+          : undefined) ??
+        chunkIdBySymbolName.get(sym.name) ??
+        null;
       allNodeInputs.push({
         type: "symbol",
         label: sym.name,
@@ -2274,6 +2321,9 @@ export async function buildGraphGeneration(
         filePath,
         start: call.start,
         shadowedLocal: call.shadowedLocal,
+        receiverType: call.receiverType,
+        argCount: call.argCount,
+        line: call.line,
       });
     }
 
@@ -2287,9 +2337,34 @@ export async function buildGraphGeneration(
   // ── Build edges ──
   // Maps for node lookup
   const fileNodeIdsByPath = new Map<string, string>();
+  // Java, C# and C++: `${file}\0${label}` -> every symbol with that label
+  // (overloads), so a call's line picks the caller occurrence it sits in.
+  const overloadedCallers = new Map<
+    string,
+    Array<{ index: number; startLine: number; endLine: number }>
+  >();
   for (const meta of _symMeta) {
     const fileNodeId = nodeIds[meta.fileNodeIdx];
     if (fileNodeId) fileNodeIdsByPath.set(meta.filePath, fileNodeId);
+    const fileSymbols = OVERLOAD_LANGUAGES.has(parsedFiles.get(meta.filePath)?.language ?? "")
+      ? parsedFiles.get(meta.filePath)?.definedSymbols
+      : undefined;
+    if (fileSymbols) {
+      const byLabel = new Map<
+        string,
+        Array<{ index: number; startLine: number; endLine: number }>
+      >();
+      for (let si = 0; si < meta.symCount; si++) {
+        const sym = fileSymbols[si];
+        if (!sym || typeof sym.startLine !== "number") continue;
+        const list = byLabel.get(sym.name) ?? [];
+        list.push({ index: si, startLine: sym.startLine, endLine: sym.endLine ?? sym.startLine });
+        byLabel.set(sym.name, list);
+      }
+      for (const [label, list] of byLabel) {
+        if (list.length > 1) overloadedCallers.set(`${meta.filePath}\0${label}`, list);
+      }
+    }
 
     for (let si = 0; si < meta.symCount; si++) {
       const symNodeId = nodeIds[meta.symNodeStart + si];
@@ -2780,14 +2855,67 @@ export async function buildGraphGeneration(
     }
     return target.nodeId;
   };
+  /**
+   * `recv.m()` whose receiver's class the caller's source declares (a typed
+   * field, parameter or local, or one built with `new T()`): `T.m` when T is
+   * a workspace class (same file or imported) that declares `m`. Otherwise
+   * undefined, and the usual rules apply.
+   */
+  const resolveTypedReceiverCall = (call: {
+    calleeName: string;
+    filePath: string;
+    start?: number;
+    receiverType?: string;
+  }): string | undefined => {
+    const type = call.receiverType;
+    if (!type) return undefined;
+    const member = call.calleeName.slice(call.calleeName.lastIndexOf(".") + 1);
+    let target: { filePath: string; symbolName: string } | null = null;
+    if (oxcClassNamesFor(call.filePath).has(type)) {
+      target = { filePath: call.filePath, symbolName: type };
+    } else {
+      // `import type { Store }` counts: the name is only used as a type here.
+      const binding = findImportBinding(call.filePath, type, call.start);
+      if (!binding || binding.imported === "*") return undefined;
+      const moduleFile = resolveModuleSpecifier(call.filePath, binding.module);
+      target = moduleFile ? resolveUniqueModuleExport(moduleFile, binding.imported) : null;
+    }
+    if (!target || !oxcClassNamesFor(target.filePath).has(target.symbolName)) return undefined;
+    const callerLanguage = parsedFiles.get(call.filePath)?.language ?? "";
+    const targetLanguage = parsedFiles.get(target.filePath)?.language ?? "";
+    if (JS_GRAPH_LANGUAGES.has(callerLanguage) && !JS_GRAPH_LANGUAGES.has(targetLanguage)) {
+      return undefined;
+    }
+    return symbolNodeIdsByFileAndName.get(`${target.filePath}\0${target.symbolName}.${member}`);
+  };
   const _callMeta = `{"heuristic":true,"confidence":"low"}`;
+  /** Of several same-named callers (overloads), the one whose line range
+   *  holds the call — the smallest such range. */
+  const callerOccurrence = (call: {
+    filePath: string;
+    callerName: string;
+    line?: number;
+  }): number | undefined => {
+    if (call.line == null) return undefined;
+    const list = overloadedCallers.get(`${call.filePath}\0${call.callerName}`);
+    if (!list) return undefined;
+    let best: { index: number; startLine: number; endLine: number } | undefined;
+    for (const occ of list) {
+      if (call.line < occ.startLine || call.line > occ.endLine) continue;
+      if (!best || occ.endLine - occ.startLine < best.endLine - best.startLine) best = occ;
+    }
+    return best?.index;
+  };
   for (const call of pendingCallEdges) {
     // An empty caller name is module-scope code (top-level statements, test
     // callbacks): the file node is the caller.
+    const callerIndex = call.callerName === "" ? undefined : callerOccurrence(call);
     const callerNodeId =
       call.callerName === ""
         ? fileNodeIdsByPath.get(call.filePath)
-        : symbolNodeIdsByFileAndName.get(`${call.filePath}\0${call.callerName}`);
+        : callerIndex != null
+          ? symbolNodeIdsByFileAndIndex.get(`${call.filePath}\0${callerIndex}`)
+          : symbolNodeIdsByFileAndName.get(`${call.filePath}\0${call.callerName}`);
     if (!callerNodeId) continue;
     // Resolve call targets with lexical scope awareness:
     // 1. Try qualified name (callerName.calleeName) — handles nested functions
@@ -2823,6 +2951,12 @@ export async function buildGraphGeneration(
     const isCSharpCaller = (parsedFiles.get(call.filePath)?.language ?? "") === "csharp";
     const isJavaCaller = (parsedFiles.get(call.filePath)?.language ?? "") === "java";
     let calleeNodeId: string | undefined;
+    // Java, C# and C++: a call may reach several overloads of one name.
+    let overloadNodeIds: string[] | undefined;
+    const overloadNodes = (targets: Array<{ filePath: string; index: number }>) =>
+      targets
+        .map((t) => symbolNodeIdsByFileAndIndex.get(`${t.filePath}\0${t.index}`))
+        .filter((id): id is string => Boolean(id));
     if (isGoCaller) {
       calleeNodeId = resolveGoCall(call) ?? undefined;
     } else if (isPythonCaller) {
@@ -2842,14 +2976,15 @@ export async function buildGraphGeneration(
         : undefined;
     } else if (isCppCaller) {
       // C++ uses translation-unit visibility and unique target resolution.
-      const target = cppResolver?.resolveCall({
-        filePath: call.filePath,
-        callerName: call.callerName,
-        calleeName: call.calleeName,
-      });
-      calleeNodeId = target
-        ? symbolNodeIdsByFileAndName.get(`${target.filePath}\0${target.symbolName}`)
-        : undefined;
+      overloadNodeIds = overloadNodes(
+        cppResolver?.resolveCallTargets({
+          filePath: call.filePath,
+          callerName: call.callerName,
+          calleeName: call.calleeName,
+          argCount: call.argCount,
+          line: call.line,
+        }) ?? [],
+      );
     } else if (isRustCaller) {
       // Rust never uses lexical-name guessing, OXC bindings, or the global
       // symbol map — resolution is crate/module-aware via rust-resolver.ts
@@ -2867,27 +3002,27 @@ export async function buildGraphGeneration(
       // C# never uses lexical-name guessing, OXC bindings, or the global
       // symbol map — resolution is namespace/using-aware via
       // csharp-resolver.ts and emits only unique targets.
-      const target = csharpResolver?.resolveCallOccurrence(
-        call.filePath,
-        call.callerName,
-        call.calleeName,
+      overloadNodeIds = overloadNodes(
+        csharpResolver?.resolveCallTargets(
+          call.filePath,
+          call.callerName,
+          call.calleeName,
+          call.argCount,
+          callerIndex,
+        ) ?? [],
       );
-      calleeNodeId = target
-        ? (symbolNodeIdsByFileAndIndex.get(`${target.filePath}\0${target.index}`) ??
-          symbolNodeIdsByFileAndName.get(`${target.filePath}\0${target.name}`))
-        : undefined;
     } else if (isJavaCaller) {
       // Java never uses lexical-name guessing or the global symbol map —
       // resolution is package/type/member-aware via java-resolver.ts and
       // emits only unique workspace targets.
-      const target = javaResolver?.resolveCall({
-        filePath: call.filePath,
-        callerName: call.callerName,
-        calleeName: call.calleeName,
-      });
-      calleeNodeId = target
-        ? symbolNodeIdsByFileAndName.get(`${target.filePath}\0${target.symbolName}`)
-        : undefined;
+      overloadNodeIds = overloadNodes(
+        javaResolver?.resolveCallTargets({
+          filePath: call.filePath,
+          callerName: call.callerName,
+          calleeName: call.calleeName,
+          argCount: call.argCount,
+        }) ?? [],
+      );
     } else if (UNIQUE_RESOLVER_LANGUAGES.has(parsedFiles.get(call.filePath)?.language ?? "")) {
       const target = uniqueResolver?.resolveCall({
         filePath: call.filePath,
@@ -2904,30 +3039,35 @@ export async function buildGraphGeneration(
         .find((id): id is string => Boolean(id));
       if (!calleeNodeId) {
         calleeNodeId = isOxcCaller
-          ? (resolveOxcCallTarget(call) ?? resolveUniqueMethod(call))
+          ? (resolveTypedReceiverCall(call) ??
+            resolveOxcCallTarget(call) ??
+            resolveUniqueMethod(call))
           : globalSymbolNodes.get(call.calleeName);
       }
     }
-    if (!calleeNodeId) continue;
-    // A call that resolves to its own caller is kept only when the call text
-    // names the caller itself (recursion), never when a different call
-    // happened to resolve there.
-    if (
-      callerNodeId === calleeNodeId &&
-      !isSyntacticSelfCall(
-        call.callerName,
-        call.calleeName,
-        parsedFiles.get(call.filePath)?.language ?? "",
-      )
-    ) {
-      continue;
+    const calleeNodeIds = overloadNodeIds ?? (calleeNodeId ? [calleeNodeId] : []);
+    // Several targets: overloads the argument count could not tell apart.
+    // The call links to each, and the edge says how many there were.
+    const metadata =
+      calleeNodeIds.length > 1
+        ? `{"heuristic":true,"confidence":"low","overloads":${calleeNodeIds.length}}`
+        : _callMeta;
+    for (const targetNodeId of calleeNodeIds) {
+      // A call that resolves to its own caller is kept only when the call
+      // text names the caller itself (recursion), never when a different
+      // call happened to resolve there.
+      if (
+        callerNodeId === targetNodeId &&
+        !isSyntacticSelfCall(
+          call.callerName,
+          call.calleeName,
+          parsedFiles.get(call.filePath)?.language ?? "",
+        )
+      ) {
+        continue;
+      }
+      allEdges.push({ fromNodeId: callerNodeId, toNodeId: targetNodeId, type: "calls", metadata });
     }
-    allEdges.push({
-      fromNodeId: callerNodeId,
-      toNodeId: calleeNodeId,
-      type: "calls",
-      metadata: _callMeta,
-    });
   }
 
   // Inheritance edges (JS/TS, Python): class -> base class (`extends`), class ->
@@ -2982,11 +3122,22 @@ export async function buildGraphGeneration(
     }
   }
 
-  const uniqueEdges = [
-    ...new Map(
-      allEdges.map((edge) => [`${edge.fromNodeId}\0${edge.toNodeId}\0${edge.type}`, edge]),
-    ).values(),
-  ];
+  // One edge per (from, to, type), the last one winning — except that a call
+  // edge which several overloads could also explain never replaces one with
+  // fewer candidates: a caller that calls the target for certain once is not
+  // marked as "fits N overloads" because another of its calls was ambiguous.
+  const overloadCount = (edge: (typeof allEdges)[number]): number => {
+    const match = edge.type === "calls" ? /"overloads":(\d+)/.exec(edge.metadata ?? "") : null;
+    return match ? Number(match[1]) : 1;
+  };
+  const edgesByKey = new Map<string, (typeof allEdges)[number]>();
+  for (const edge of allEdges) {
+    const key = `${edge.fromNodeId}\0${edge.toNodeId}\0${edge.type}`;
+    const previous = edgesByKey.get(key);
+    if (previous && overloadCount(previous) < overloadCount(edge)) continue;
+    edgesByKey.set(key, edge);
+  }
+  const uniqueEdges = [...edgesByKey.values()];
   const published = repo.replaceGraphArtifacts({
     buildEpoch,
     nodes: allNodeInputs.map((node, index) => ({ ...node, id: nodeIds[index] })),

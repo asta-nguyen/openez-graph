@@ -4,6 +4,8 @@ import { ConfigParser } from "./config-parser";
 import { FallbackParser } from "./fallback-parser";
 import { MarkdownParser } from "./markdown-parser";
 import { OxcParser } from "./oxc-parser";
+import { SqlParser } from "./sql-parser";
+import { TextParser } from "./text-parser";
 import { TreeSitterParser } from "./tree-sitter-parser";
 
 /**
@@ -15,7 +17,9 @@ const parsers: CodeParser[] = [
   new MarkdownParser(),
   new ConfigParser(),
   new OxcParser(),
+  new SqlParser(),
   new TreeSitterParser(),
+  new TextParser(),
   new FallbackParser(),
 ];
 

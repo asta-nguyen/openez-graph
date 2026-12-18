@@ -57,6 +57,8 @@ export const codeExtensions = new Map<string, string>([
   [".swift", "swift"],
   [".c", "c"],
   [".dart", "dart"],
+  // SQL has no grammar: SqlParser finds CREATE statements by pattern.
+  [".sql", "sql"],
 ]);
 
 export const configExtensions = new Map<string, string>([
@@ -84,6 +86,32 @@ export const scriptExtensions = new Map<string, string>([
 ]);
 
 export const markdownExtensions = new Set([".md", ".mdx"]);
+
+// Markup, templates, project files and scripts that no grammar here parses.
+// They are kept searchable as plain text, cut into line windows, with no
+// symbols or calls.
+export const textExtensions = new Map<string, string>([
+  [".html", "html"],
+  [".htm", "html"],
+  [".vue", "vue"],
+  [".svelte", "svelte"],
+  [".razor", "razor"],
+  [".cshtml", "razor"],
+  [".xaml", "xaml"],
+  [".csproj", "msbuild"],
+  [".xml", "xml"],
+  [".gradle", "gradle"],
+  [".proto", "protobuf"],
+  [".sh", "shell"],
+  [".bash", "shell"],
+  [".dockerfile", "dockerfile"],
+]);
+
+// Files with no extension that are kept as text, matched by exact name.
+export const textFileNames = new Map<string, string>([["Dockerfile", "dockerfile"]]);
+
+/** Languages read as plain text (see `textExtensions` and `textFileNames`). */
+export const TEXT_LANGUAGES = new Set([...textExtensions.values(), ...textFileNames.values()]);
 
 export interface LanguageInfo {
   kind: "markdown" | "code" | "config" | "text";
@@ -121,6 +149,13 @@ export function inferDocumentKind(filePath: string): LanguageInfo {
     return { kind: "config", language: configExtensions.get(extension) ?? null, extension };
   }
 
+  if (textExtensions.has(extension)) {
+    return { kind: "code", language: textExtensions.get(extension) ?? null, extension };
+  }
+
+  const textName = textFileNames.get(path.basename(filePath));
+  if (textName) return { kind: "code", language: textName, extension };
+
   return { kind: "text", language: extension.slice(1) || null, extension };
 }
 
@@ -137,6 +172,10 @@ export interface ExtractedSymbol {
   decorators?: string[];
   receiver?: string;
   heritage?: Array<{ kind: "extends" | "implements"; target: string }>;
+  /** Callables only (Java, C#, C++): arguments a caller must pass. */
+  paramMin?: number;
+  /** Callables only (Java, C#, C++): arguments a caller may pass; -1 = unbounded. */
+  paramMax?: number;
 }
 
 export interface IndexedCodeResult {
@@ -144,7 +183,13 @@ export interface IndexedCodeResult {
   importPaths: string[];
   definedSymbols: ExtractedSymbol[];
   calledIdentifiers: string[];
-  callExpressions: Array<{ callerName: string; calleeName: string }>;
+  /** `argCount`: arguments the call passes; `line`: 1-based call line (Java, C#, C++ only). */
+  callExpressions: Array<{
+    callerName: string;
+    calleeName: string;
+    argCount?: number;
+    line?: number;
+  }>;
 }
 
 function isEscaped(text: string, index: number): boolean {
@@ -1910,11 +1955,15 @@ export function makeFallbackChunks(
 ): IndexedCodeResult {
   const chunks: IndexedChunk[] = [];
   for (let index = 0; index < lines.length; index += 80) {
-    const slice = lines
-      .slice(index, index + 80)
-      .join("\n")
-      .trim();
+    const window = lines.slice(index, index + 80);
+    const slice = window.join("\n").trim();
     if (!slice) continue;
+    // Trimming drops blank lines at both ends, so the line range follows the
+    // first and last lines that have text.
+    let first = 0;
+    while (!window[first]!.trim()) first++;
+    let last = window.length - 1;
+    while (!window[last]!.trim()) last--;
 
     chunks.push({
       content: slice,
@@ -1924,8 +1973,8 @@ export function makeFallbackChunks(
         kind: "code",
         searchText: codeSearchText(slice),
         fallback: true,
-        startLine: index + 1,
-        endLine: Math.min(index + 80, lines.length),
+        startLine: index + first + 1,
+        endLine: index + last + 1,
       },
     });
   }

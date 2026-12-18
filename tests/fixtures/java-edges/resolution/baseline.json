@@ -1,7 +1,7 @@
 {
   "truePositives": {
     "package": 2,
-    "type": 0
+    "type": 1
   },
   "falseNegatives": {
     "package": 0,

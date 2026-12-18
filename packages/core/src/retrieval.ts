@@ -55,7 +55,9 @@ function formatContextBlock(
   return `[source: ${chunk.path}:${startLine}-${endLine} | score: ${chunk.score.toFixed(3)}]\n${numbered ?? chunk.content}`;
 }
 
-const SYMBOL_REFERENCE = String.raw`((?:[\w./@-]+\.[A-Za-z0-9]+#)?[A-Za-z_$][\w$]*(?:(?:::|\.)[A-Za-z_$][\w$]*)*)`;
+// `name`, `Type.member`, `Type::member`, `path#name`, or `path:line` (the symbol at that line).
+// Paths may use `\` (Windows); the graph lookup turns it into `/`.
+const SYMBOL_REFERENCE = String.raw`([\w./\\@-]+\.[A-Za-z0-9+]+:\d+|(?:[\w./\\@-]+\.[A-Za-z0-9+]+#)?[A-Za-z_$][\w$]*(?:(?:::|\.)[A-Za-z_$][\w$]*)*)`;
 const SYMBOL_QUERIES = [
   new RegExp(String.raw`^\`?${SYMBOL_REFERENCE}(?:\(\))?\`?\??$`),
   new RegExp(
@@ -148,8 +150,12 @@ export function parseEmbedding(value: unknown): number[] {
 const MIN_COSINE_SIMILARITY = 0.3;
 const CODE_FILE_BOOST = 0.05;
 
+// Source files of every parsed language (see codeExtensions in the indexer).
+const CODE_FILE =
+  /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|py|go|rs|rb|rake|gemspec|cpp|cc|cxx|c\+\+|hpp|hh|hxx|h\+\+|h|C|c|cs|csx|java|zig|php|kt|kts|swift|dart|sql)$/;
+
 function isCodeFile(path: string): boolean {
-  return /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|py|go|rs)$/.test(path);
+  return CODE_FILE.test(path);
 }
 
 export async function rankStoredEmbeddings(
@@ -257,6 +263,9 @@ async function vectorSearch(rootPath: string, query: string, limit: number): Pro
 }
 
 const DOCUMENT_PATH = /\.(?:md|mdx|markdown)$/i;
+// A bare word that only names members (`Validate` -> `A::Validate`, `B::Validate`)
+// gets a symbol card when at most this many members carry it.
+const MAX_CARD_MEMBER_MATCHES = 10;
 const MAX_EXACT_SYMBOL_NODES = 5;
 const IDENTIFIER_TOKEN = /[A-Za-z_$][\w$]*(?:(?:::|\.)[A-Za-z_$][\w$]*)*/g;
 
@@ -325,6 +334,36 @@ async function exactSymbolSearch(rootPath: string, query: string): Promise<Chunk
 const FILE_NAME_LIMIT = 10;
 const COMMON_FILE_NAME_FILES = 2;
 
+// Project and build files are named after the project they build (Ordering.API.csproj,
+// build.gradle in an `orders` module) and repeat its module words in a few short lines, so a
+// question about the code ("how is an order created") matches them by file name and by BM25 as
+// well as the code they build. Unless the question is about the build, the file name stage skips
+// them and full-text search ranks them as non-code files at half weight (`demoteProjectFiles`,
+// which names the same extensions in SQL).
+const PROJECT_FILE = /\.(?:csproj|gradle|xml)$/i;
+// Compared with queryTerms output, which drops plural endings ("packages" -> "package").
+const BUILD_WORDS = new Set([
+  "build",
+  "csproj",
+  "dependencie",
+  "dependency",
+  "gradle",
+  "maven",
+  "msbuild",
+  "nuget",
+  "package",
+  "plugin",
+  "pom",
+  "reference",
+  "sdk",
+  "xml",
+]);
+
+// Lowercased first: queryTerms drops plural endings only from lowercase words.
+function asksAboutBuild(query: string): boolean {
+  return queryTerms(query.toLowerCase()).some((term) => BUILD_WORDS.has(term));
+}
+
 // Words of a path segment: camelCase, snake_case, kebab-case and dots split, lowercased.
 const pathWords = (segment: string) =>
   segment
@@ -379,6 +418,7 @@ async function fileNameSearch(
   rootPath: string,
   generation: number | undefined,
   query: string,
+  aboutBuild: boolean,
 ): Promise<ChunkHit[]> {
   const terms = queryTerms(query).map((term) => term.toLowerCase());
   if (terms.length === 0) return [];
@@ -388,6 +428,7 @@ async function fileNameSearch(
   const named = (words: string[]) =>
     words.filter((word) => terms.some((term) => namesWord(term, word))).length;
   const matches = files.flatMap((file) => {
+    if (!aboutBuild && PROJECT_FILE.test(file.path)) return [];
     const nameHits = named(file.nameWords);
     const dirHits = named(file.dirWords);
     const coverage = file.nameWords.length === 0 ? 0 : nameHits / file.nameWords.length;
@@ -502,20 +543,55 @@ async function relationSearch(rootPath: string, query: string): Promise<ChunkHit
   });
 }
 
+/** A graph neighbor. `usesSeedIds` holds the seed chunks it reached through edges on which it is
+ * the caller, importer or subclass: code that uses a seed rather than code a seed uses. */
+export interface GraphHit extends ChunkHit {
+  usesSeedIds: string[];
+}
+
+/** Reorders `entries` so each path in `anchors` comes after its anchor path, moving it no further
+ * than that; everything else keeps its order. */
+export function keepBelowAnchors<T extends { item: { path: string } }>(
+  entries: T[],
+  anchors: Map<string, string>,
+): T[] {
+  const out: T[] = [];
+  const placed = new Set<string>();
+  const waiting = new Map<string, T[]>();
+  const place = (entry: T) => {
+    out.push(entry);
+    placed.add(entry.item.path);
+    const next = waiting.get(entry.item.path);
+    if (!next) return;
+    waiting.delete(entry.item.path);
+    for (const held of next) place(held);
+  };
+  for (const entry of entries) {
+    const anchor = anchors.get(entry.item.path);
+    if (anchor && !placed.has(anchor)) {
+      waiting.set(anchor, [...(waiting.get(anchor) ?? []), entry]);
+    } else {
+      place(entry);
+    }
+  }
+  for (const held of waiting.values()) for (const entry of held) place(entry);
+  return out;
+}
+
 export async function graphExpand(
   rootPath: string,
   seedIds: string[],
   depth: number,
   limit: number,
-): Promise<ChunkHit[]> {
+): Promise<GraphHit[]> {
   if (seedIds.length === 0) return [];
 
   const repo = createWorkspaceRepository(rootPath);
   const placeholders = seedIds.map(() => "?").join(",");
 
   const results = await repo.queryRaw(
-    `WITH RECURSIVE walk(node_id, depth) AS (
-      SELECT id, 0
+    `WITH RECURSIVE walk(node_id, depth, seed, uses_seed) AS (
+      SELECT id, 0, ref_id, 1
       FROM graph_nodes
       WHERE type = 'symbol'
         AND ref_id IN (${placeholders})
@@ -525,7 +601,9 @@ export async function graphExpand(
           WHEN graph_edges.from_node_id = walk.node_id THEN graph_edges.to_node_id
           ELSE graph_edges.from_node_id
         END,
-        walk.depth + 1
+        walk.depth + 1,
+        walk.seed,
+        CASE WHEN graph_edges.from_node_id = walk.node_id THEN 0 ELSE walk.uses_seed END
       FROM walk
       INNER JOIN graph_edges
         ON graph_edges.from_node_id = walk.node_id
@@ -536,6 +614,7 @@ export async function graphExpand(
       SELECT
         chunks.id,
         MIN(walk.depth) AS distance,
+        GROUP_CONCAT(DISTINCT CASE WHEN walk.uses_seed = 1 THEN walk.seed END) AS uses_seeds,
         MIN((
           SELECT COUNT(*) FROM graph_edges
           WHERE graph_edges.from_node_id = graph_nodes.id
@@ -555,7 +634,7 @@ export async function graphExpand(
     )
     SELECT
       chunks.id, chunks.content, chunks.heading, chunks.metadata,
-      documents.path,
+      documents.path, candidate_chunks.uses_seeds,
       1.0 / (candidate_chunks.distance + 1) AS score
     FROM candidate_chunks
     INNER JOIN chunks ON chunks.id = candidate_chunks.id
@@ -573,6 +652,9 @@ export async function graphExpand(
       score: Number(row.score ?? 0),
       heading: row.heading ? String(row.heading) : null,
       metadata: safeParseJson(String(row.metadata ?? "{}"), {}),
+      usesSeedIds: String(row.uses_seeds ?? "")
+        .split(",")
+        .filter(Boolean),
     }))
     .filter((row) => {
       if (seenPaths.has(row.path)) return false;
@@ -645,15 +727,17 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
   console.error(
     `[retrieval] query: "${input.query}" | fts_limit=${retrieval.textLimit} vector_limit=${retrieval.vectorLimit}`,
   );
+  const aboutBuild = asksAboutBuild(input.query);
   const [ftsResults, vectorResults, exactResults, fileNameResults, relationResults] =
     await Promise.all([
-      repo.fullTextSearch(input.query, retrieval.textLimit),
+      repo.fullTextSearch(input.query, retrieval.textLimit, { demoteProjectFiles: !aboutBuild }),
       vectorSearch(workspace.rootPath, input.query, retrieval.vectorLimit),
       exactSymbolSearch(workspace.rootPath, input.query),
       fileNameSearch(
         workspace.rootPath,
         workspace.indexingStatus === "running" ? undefined : workspace.indexGeneration,
         input.query,
+        aboutBuild,
       ),
       relationSearch(workspace.rootPath, input.query),
     ]);
@@ -699,6 +783,26 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
       (item) => item.path,
     );
 
+    // Code that uses a seed (its callers: tests, examples, tutorials) is relevant because the seed
+    // is, so the graph may lift it to just below the highest such seed, never above it; otherwise
+    // a well-used match is pushed out of the top results by its own usages. Code a seed uses may
+    // still rise above it (a test's match lifts the implementation it calls). A neighbor that
+    // already ranked above that seed on its own text match keeps its place.
+    const beforeIndex = new Map(beforeGraph.map((entry, index) => [entry.item.path, index]));
+    const seedPathById = new Map(beforeGraph.map((entry) => [entry.item.id, entry.item.path]));
+    const anchors = new Map<string, string>();
+    for (const hit of graphResults) {
+      const seedPaths = hit.usesSeedIds.flatMap((id) => seedPathById.get(id) ?? []);
+      const anchor = seedPaths
+        .filter((seedPath) => seedPath !== hit.path)
+        .sort((left, right) => beforeIndex.get(left)! - beforeIndex.get(right)!)[0];
+      const own = beforeIndex.get(hit.path);
+      if (anchor && (own === undefined || own > beforeIndex.get(anchor)!)) {
+        anchors.set(hit.path, anchor);
+      }
+    }
+    fused = keepBelowAnchors(fused, anchors);
+
     // RRF ranks by position only, so the graph's small boost lifts any neighbor over the entry
     // above it, however strong that entry's own match. These keep their pre-graph rank: the best
     // text match, files defining a queried symbol, and documents (the graph only links code, so
@@ -740,6 +844,7 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
         reference,
         maxTokens: Math.floor(maxTokens / 2),
         readLines,
+        maxMemberMatches: MAX_CARD_MEMBER_MATCHES,
       })
     : null;
 
@@ -845,6 +950,7 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
               ...(caller.callLines && caller.callLines.length > 1
                 ? { lines: caller.callLines }
                 : {}),
+              ...(caller.overloads ? { overloads: caller.overloads } : {}),
             })),
             callees: card.callees.map((callee) => ({
               label: callee.label,

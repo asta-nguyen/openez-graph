@@ -438,7 +438,19 @@ function calleeName(callee: OxcNode): string | null {
     return callee.name;
   }
   if (callee.type === "ThisExpression") return "this";
-  if (callee.type === "MemberExpression") {
+  // `this.cache!.save()`, `(this.cache).save()` and `(x satisfies T).save()`
+  // keep the receiver and its type. `as` and `<T>` casts change the type, so
+  // they stay unresolved.
+  if (
+    callee.type === "TSNonNullExpression" ||
+    callee.type === "ParenthesizedExpression" ||
+    callee.type === "TSSatisfiesExpression"
+  ) {
+    const inner = callee.expression as OxcNode | undefined;
+    return inner ? calleeName(inner) : null;
+  }
+  // `s[save]()` calls the method named by `save`'s value, not `save`.
+  if (callee.type === "MemberExpression" && callee.computed !== true) {
     const object = callee.object as OxcNode | undefined;
     const property = callee.property as OxcNode | undefined;
     const objectName = object ? calleeName(object) : null;
@@ -499,14 +511,133 @@ function requireCallModule(init: OxcNode | undefined): string | null {
     : null;
 }
 
+/** `Store` from a type annotation naming one class (`Store`, `Store<T>`,
+ *  `Store | null`); null for anything else. */
+function annotationTypeName(annotation: OxcNode | undefined | null): string | null {
+  let type =
+    annotation?.type === "TSTypeAnnotation" ? (annotation.typeAnnotation as OxcNode) : null;
+  if (type?.type === "TSUnionType") {
+    const named = ((type.types ?? []) as OxcNode[]).filter(
+      (member) => member.type !== "TSNullKeyword" && member.type !== "TSUndefinedKeyword",
+    );
+    type = named.length === 1 ? named[0] : null;
+  }
+  const typeName = type?.type === "TSTypeReference" ? (type.typeName as OxcNode) : null;
+  return typeName?.type === "Identifier" && typeof typeName.name === "string"
+    ? typeName.name
+    : null;
+}
+
+/** `Store` from `new Store(...)`; null for anything else. */
+function constructedTypeName(init: OxcNode | undefined | null): string | null {
+  const callee = init?.type === "NewExpression" ? (init.callee as OxcNode) : null;
+  return callee?.type === "Identifier" && typeof callee.name === "string" ? callee.name : null;
+}
+
+/** Record a binding's static type; a second binding of the name makes it unknown. */
+function noteType(types: Map<string, string | null>, name: string, type: string | null): void {
+  types.set(name, types.has(name) && types.get(name) !== type ? null : type);
+}
+
+/** The binding a parameter declares (`p: T`, `p: T = x`, `private p: T`). */
+function parameterBinding(parameter: OxcNode): { name: string; type: string | null } | null {
+  let node =
+    parameter.type === "TSParameterProperty" ? (parameter.parameter as OxcNode) : parameter;
+  if (node?.type === "AssignmentPattern") node = node.left as OxcNode;
+  return node?.type === "Identifier" && typeof node.name === "string"
+    ? { name: node.name, type: annotationTypeName(node.typeAnnotation as OxcNode | undefined) }
+    : null;
+}
+
+/** `this.x` member expressions a store writes to: the left side or, for a
+ *  destructuring store, every `this.x` inside the pattern. */
+function storedThisFields(
+  left: OxcNode | undefined,
+  found: (name: string, direct: boolean) => void,
+) {
+  const property = left?.property as OxcNode | undefined;
+  if (
+    left?.type === "MemberExpression" &&
+    !left.computed &&
+    (left.object as OxcNode | undefined)?.type === "ThisExpression" &&
+    property?.type === "Identifier"
+  ) {
+    found(property.name, true);
+  } else if (left?.type === "ArrayPattern" || left?.type === "ObjectPattern") {
+    walkNodes(
+      left,
+      (inner) => {
+        const innerProperty = inner.property as OxcNode | undefined;
+        if (
+          inner.type === "MemberExpression" &&
+          (inner.object as OxcNode | undefined)?.type === "ThisExpression" &&
+          innerProperty?.type === "Identifier"
+        ) {
+          found(innerProperty.name, false);
+        }
+      },
+      new WeakSet<object>(),
+    );
+  }
+}
+
+interface ClassFields {
+  /** Types from declarations: an annotation or a constructor parameter property (null: unknown). */
+  declared: Map<string, string | null>;
+  /** Types of the values stored by initializers and `this.x = …` (null: not `new T()`). */
+  stored: Map<string, string | null>;
+}
+
+/** A class's declared field types and its field initializers, from its members only. */
+function classFields(classNode: OxcNode): ClassFields {
+  const declared = new Map<string, string | null>();
+  const stored = new Map<string, string | null>();
+  for (const member of ((classNode.body as OxcNode | undefined)?.body ?? []) as OxcNode[]) {
+    const key = member.key as OxcNode | undefined;
+    if (member.static === true || member.computed || key?.type !== "Identifier") continue;
+    if (member.type === "PropertyDefinition") {
+      const value = member.value as OxcNode | undefined;
+      if (member.typeAnnotation) {
+        noteType(declared, key.name, annotationTypeName(member.typeAnnotation as OxcNode));
+      } else if (value) {
+        noteType(stored, key.name, constructedTypeName(value));
+      }
+    } else if (member.type === "MethodDefinition") {
+      if (member.kind === "constructor") {
+        for (const parameter of ((member.value as OxcNode | undefined)?.params ??
+          []) as OxcNode[]) {
+          if (parameter.type !== "TSParameterProperty") continue;
+          const binding = parameterBinding(parameter);
+          if (binding) noteType(declared, binding.name, binding.type);
+        }
+      } else {
+        // An accessor or method of that name: not a plain field.
+        noteType(declared, key.name, null);
+      }
+    }
+  }
+  return { declared, stored };
+}
+
 /** Names hoisted to a function's whole body: params, a named
  *  FunctionExpression's self-name, and every `var` declarator in the subtree
  *  (stopping at nested function boundaries — their `var`s are theirs). */
-function collectFunctionScopeNames(fnNode: OxcNode, visited: WeakSet<object>): Set<string> {
+function collectFunctionScopeNames(
+  fnNode: OxcNode,
+  visited: WeakSet<object>,
+  types?: Map<string, string | null>,
+): Set<string> {
   const names = new Set<string>();
   collectPatternBindings(fnNode.id as OxcNode | undefined, names);
   for (const parameter of fnNode.params ?? []) {
     collectPatternBindings(parameter as OxcNode, names);
+    if (types) {
+      const binding = parameterBinding(parameter as OxcNode);
+      if (binding) {
+        names.add(binding.name);
+        noteType(types, binding.name, binding.type);
+      }
+    }
   }
   const collectVars = (value: unknown): void => {
     if (value === null || typeof value !== "object") return;
@@ -525,6 +656,10 @@ function collectFunctionScopeNames(fnNode: OxcNode, visited: WeakSet<object>): S
           continue;
         }
         collectPatternBindings(decl.id as OxcNode | undefined, names);
+        // A `var` can be redeclared anywhere in the function: never typed.
+        if (types && (decl.id as OxcNode | undefined)?.type === "Identifier") {
+          noteType(types, (decl.id as OxcNode).name, null);
+        }
       }
     }
     for (const key in node) {
@@ -539,6 +674,8 @@ function collectFunctionScopeNames(fnNode: OxcNode, visited: WeakSet<object>): S
 interface ScopeFrame {
   /** Names visible inside this frame's subtree. */
   names: Set<string>;
+  /** Static types of bindings in `names` when the declaration shows one (null: unknown). */
+  types?: Map<string, string | null>;
   /** The node that opened the frame — its [start,end] range is the scope's
    *  visibility region for function-local require bindings. */
   node: OxcNode;
@@ -569,6 +706,8 @@ interface ScopedWalkState {
   rootNode: OxcNode;
   requireBindings: ScopedRequireBinding[];
   requirePaths: string[];
+  /** TypeScript source: an unannotated `let x = new T()` keeps type T. */
+  typed: boolean;
 }
 
 /** Collect declaration names owned by a VariableDeclaration into the right
@@ -623,6 +762,20 @@ function collectDeclaratorNames(
       continue;
     }
     collectPatternBindings(decl.id as OxcNode | undefined, target.names);
+    const id = decl.id as OxcNode | undefined;
+    if (id?.type === "Identifier" && typeof id.name === "string") {
+      target.types ??= new Map();
+      const annotation = id.typeAnnotation as OxcNode | undefined;
+      noteType(
+        target.types,
+        id.name,
+        annotation
+          ? annotationTypeName(annotation)
+          : node.kind === "const" || (node.kind === "let" && state.typed)
+            ? constructedTypeName(decl.init as OxcNode | undefined)
+            : null,
+      );
+    }
   }
 }
 
@@ -667,12 +820,14 @@ export const MODULE_CALLER = "";
 function extractCalls(
   symbolAsts: SymbolAst[],
   program?: OxcNode,
+  typed = false,
 ): {
   callExpressions: Array<{
     callerName: string;
     calleeName: string;
     start: number;
     shadowedLocal?: boolean;
+    receiverType?: string;
   }>;
   calledIdentifiers: Set<string>;
   scopedRequireBindings: ScopedRequireBinding[];
@@ -683,6 +838,7 @@ function extractCalls(
     calleeName: string;
     start: number;
     shadowedLocal?: boolean;
+    receiverType?: string;
   }> = [];
   const calledIdentifiers = new Set<string>();
   const scopedRequireBindings: ScopedRequireBinding[] = [];
@@ -695,6 +851,30 @@ function extractCalls(
       .filter(({ symbol }) => symbol.symbolType === "class")
       .map(({ symbol }) => symbol.name),
   );
+  // Field types per class, computed on the first `this.x.m()` call.
+  const classNodes = new Map(
+    symbolAsts
+      .filter(({ symbol }) => symbol.symbolType === "class")
+      .map(({ symbol, node }) => [symbol.name, node]),
+  );
+  const fieldsByClass = new Map<string, ClassFields>();
+  const fieldsOf = (className: string): ClassFields | undefined => {
+    let fields = fieldsByClass.get(className);
+    const classNode = classNodes.get(className);
+    if (!fields && classNode) {
+      fields = classFields(classNode);
+      fieldsByClass.set(className, fields);
+    }
+    return fields;
+  };
+  // `this.x.m()` calls whose field has no declared type: typed once every
+  // `this.x = …` of the class has been seen.
+  const pendingFieldCalls: Array<{
+    call: { receiverType?: string };
+    className: string;
+    field: string;
+    reject: (type: string) => boolean;
+  }> = [];
 
   // Calls outside every symbol body belong to the module, and calls in a class
   // body outside its methods (field initializers, static blocks) to the class.
@@ -736,16 +916,53 @@ function extractCalls(
       // Top-level requires are module bindings already (extractModuleBindings).
       requireBindings: symbol.symbolType === "module" ? [] : scopedRequireBindings,
       requirePaths: symbol.symbolType === "module" ? [] : scopedRequirePaths,
+      typed,
     };
     // The symbol's own function scope: params, self-name, hoisted `var`s.
+    const rootTypes = new Map<string, string | null>();
     const rootFrame: ScopeFrame = {
-      names: collectFunctionScopeNames(node, new WeakSet<object>([node])),
+      names: collectFunctionScopeNames(node, new WeakSet<object>([node]), rootTypes),
+      types: rootTypes,
       node,
     };
     state.scopes.push(rootFrame);
     state.fnScopeStack.push(0);
 
     const inScope = (name: string): boolean => state.scopes.some((s) => s.names.has(name));
+    /** The static type of the innermost binding of `name`, when its declaration shows one. */
+    const localType = (name: string): string | null => {
+      for (let index = state.scopes.length - 1; index >= 0; index--) {
+        const frame = state.scopes[index];
+        if (frame.names.has(name)) return frame.types?.get(name) ?? null;
+      }
+      return null;
+    };
+    /** A type parameter of the symbol or its class: never a class name. */
+    const isTypeParam = (name: string): boolean => {
+      const ownerClass = classNodes.get(
+        symbol.symbolType === "class" ? symbol.name : symbol.name.split(".")[0],
+      );
+      return [
+        ...((node.typeParameters?.params ?? []) as OxcNode[]),
+        ...((ownerClass?.typeParameters?.params ?? []) as OxcNode[]),
+      ].some((param) => (param.name as OxcNode | undefined)?.name === name);
+    };
+
+    const instanceThis =
+      (symbol.symbolType === "method" ||
+        symbol.symbolType === "class" ||
+        capturesClassThis === true) &&
+      !symbol.name.includes(".static.");
+    const ownerClassName =
+      symbol.symbolType === "class"
+        ? symbol.name
+        : symbol.name.includes(".")
+          ? symbol.name.split(".")[0]
+          : null;
+    // Plain functions and nested classes bind another `this`; class methods
+    // walked inline (computed or private keys) keep the class's.
+    let otherThisDepth = 0;
+    const classMethodBodies = new WeakSet<object>();
 
     const visit = (value: unknown): void => {
       if (value === null || typeof value !== "object") return;
@@ -758,10 +975,52 @@ function extractCalls(
       if (value !== node && skippedScopes.has(value as object)) return; // nested symbol
       const current = value as OxcNode;
 
+      if (current.type === "MethodDefinition" && current.static !== true && current.value) {
+        classMethodBodies.add(current.value as object);
+      }
+      if (
+        current.type === "AssignmentExpression" &&
+        instanceThis &&
+        ownerClassName &&
+        otherThisDepth === 0
+      ) {
+        const stored = fieldsOf(ownerClassName)?.stored;
+        if (stored) {
+          storedThisFields(current.left as OxcNode | undefined, (field, direct) =>
+            noteType(
+              stored,
+              field,
+              direct && current.operator === "="
+                ? constructedTypeName(current.right as OxcNode)
+                : null,
+            ),
+          );
+        }
+      }
+
+      // A nested class binds another `this`.
+      if (
+        current !== node &&
+        (current.type === "ClassExpression" || current.type === "ClassDeclaration")
+      ) {
+        otherThisDepth++;
+        for (const key in current) {
+          if (key === "parent") continue;
+          visit(current[key]);
+        }
+        otherThisDepth--;
+        return;
+      }
+
       // Nested (non-symbol) functions open their own scope.
       if (current !== node && FUNCTION_NODE_TYPES.has(current.type)) {
+        const otherThis =
+          current.type !== "ArrowFunctionExpression" && !classMethodBodies.has(current);
+        if (otherThis) otherThisDepth++;
+        const types = new Map<string, string | null>();
         const frame: ScopeFrame = {
-          names: collectFunctionScopeNames(current, new WeakSet<object>()),
+          names: collectFunctionScopeNames(current, new WeakSet<object>(), types),
+          types,
           node: current,
         };
         state.scopes.push(frame);
@@ -772,6 +1031,7 @@ function extractCalls(
         }
         state.fnScopeStack.pop();
         state.scopes.pop();
+        if (otherThis) otherThisDepth--;
         return;
       }
 
@@ -857,6 +1117,26 @@ function extractCalls(
               ? symbol.name.split(".")[0]
               : null;
         let name = rawName;
+        // `this.field.m()` / `local.m()`: the receiver's class when its declaration shows it.
+        let receiverType: string | null = null;
+        let pendingField: string | null = null;
+        const parts = rawName?.includes(".") ? rawName.split(".") : [];
+        if (
+          parts.length === 3 &&
+          parts[0] === "this" &&
+          instanceThis &&
+          otherThisDepth === 0 &&
+          ownerClassName
+        ) {
+          const declared = fieldsOf(ownerClassName)?.declared;
+          if (declared?.has(parts[1])) receiverType = declared.get(parts[1]) ?? null;
+          else if (declared) pendingField = parts[1];
+        } else if (parts.length === 2 && parts[0] !== "this") {
+          receiverType = localType(parts[0]);
+        }
+        if (receiverType && (inScope(receiverType) || isTypeParam(receiverType))) {
+          receiverType = null;
+        }
         if (
           rawName?.startsWith("this.") &&
           (symbol.symbolType === "method" ||
@@ -877,13 +1157,25 @@ function extractCalls(
         }
         if (name) {
           const rootName = name.split(".")[0];
-          callExpressions.push({
+          const call = {
             callerName: symbol.name,
             calleeName: name,
             start: current.start,
             ...(inScope(rootName) ? { shadowedLocal: true } : {}),
-          });
+            ...(receiverType ? { receiverType } : {}),
+          };
+          callExpressions.push(call);
           calledIdentifiers.add(name);
+          if (pendingField) {
+            // Names in scope now: a local class name shadows the field's type.
+            const scopes = state.scopes.map((frame) => frame.names);
+            pendingFieldCalls.push({
+              call,
+              className: ownerClassName!,
+              field: pendingField,
+              reject: (type) => scopes.some((names) => names.has(type)) || isTypeParam(type),
+            });
+          }
         }
       }
 
@@ -916,6 +1208,11 @@ function extractCalls(
     };
 
     visit(node);
+  }
+
+  for (const pending of pendingFieldCalls) {
+    const type = fieldsByClass.get(pending.className)?.stored.get(pending.field);
+    if (type && !pending.reject(type)) pending.call.receiverType = type;
   }
 
   return { callExpressions, calledIdentifiers, scopedRequireBindings, scopedRequirePaths };
@@ -1539,7 +1836,11 @@ export class OxcParser implements CodeParser {
     const allSymbolAsts = [...symbolAsts, ...bindings.extraSymbolAsts, ...nestedCallables];
     const allSymbols = allSymbolAsts.map((s) => s.symbol);
     const { callExpressions, calledIdentifiers, scopedRequireBindings, scopedRequirePaths } =
-      extractCalls(allSymbolAsts, result.program as unknown as OxcNode);
+      extractCalls(
+        allSymbolAsts,
+        result.program as unknown as OxcNode,
+        TS_ONLY_LANGUAGES.has(language ?? ""),
+      );
     // Function-local `const x = require("...")` bindings carry the byte range
     // of their owning scope — call sites match by position, innermost wins.
     for (const binding of scopedRequireBindings) bindings.importBindings.push(binding);

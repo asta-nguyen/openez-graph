@@ -46,12 +46,10 @@ export async function graphNeighbors(input: {
   if (!searchLabel) throw new Error("Either nodeId or label is required");
 
   const limit = input.limit ?? 50;
-  const result = await createWorkspaceRepository(workspace.rootPath).graphNeighbors(
-    searchLabel,
-    input.depth ?? 1,
-    limit,
-    { edgeTypes: input.edgeTypes },
-  );
+  const repo = createWorkspaceRepository(workspace.rootPath);
+  const result = await repo.graphNeighbors(searchLabel, input.depth ?? 1, limit, {
+    edgeTypes: input.edgeTypes,
+  });
   const allNodes = result.nodes.map(compactNode);
   const labels = new Map(allNodes.map((node) => [node.id, node.label]));
   const edgeTypes = input.edgeTypes?.length ? new Set(input.edgeTypes) : undefined;
@@ -69,11 +67,9 @@ export async function graphNeighbors(input: {
 
   // Keep the seeds plus the nodes the kept edges touch, so truncating edges
   // does not leave unconnected nodes behind.
-  const seedIds = new Set(
-    result.nodes
-      .filter((node) => node.id === searchLabel || node.label === searchLabel)
-      .map((node) => String(node.id)),
-  );
+  // Seeds are every node the label names, including members found by a bare
+  // name (`Validate` -> `OrderService::Validate`).
+  const seedIds = new Set(repo.findGraphNodes(searchLabel, limit).map((node) => String(node.id)));
   const keptLabels = new Set(edges.flatMap((edge) => [edge.from, edge.to]));
   const nodes = allNodes.filter(
     (node, index) => index === 0 || seedIds.has(node.id) || keptLabels.has(node.label),
@@ -94,6 +90,20 @@ function parseJson(value: unknown): Record<string, unknown> {
   } catch {
     return {};
   }
+}
+
+/** Most other definitions of an ambiguous name that code_context lists. */
+const MAX_OTHER_DEFINITIONS = 20;
+/** Java, C# and C++ files: the indexer links calls to the overloads whose
+ *  parameter count fits the call (see overload-arity.ts in the indexer). */
+const ARITY_OVERLOAD_EXTENSIONS = /^\.(java|cs|csx|cpp|cc|cxx|c\+\+|hpp|hh|hxx|h\+\+|h)$/;
+/** Extensions match case-insensitively, as the indexer's language detection
+ *  does, except `.C` (C++) versus `.c` (C). */
+function isArityOverloadPath(filePath: string): boolean {
+  const dot = filePath.lastIndexOf(".");
+  if (dot < 0) return false;
+  const extension = filePath.slice(dot);
+  return extension === ".C" || ARITY_OVERLOAD_EXTENSIONS.test(extension.toLowerCase());
 }
 
 export async function codeContext(input: {
@@ -168,6 +178,8 @@ export async function codeContext(input: {
         ...supertypeEdges.map((entry) => entry.node),
         ...subtypeEdges.map((entry) => entry.node),
         ...(symbol ? [symbol] : []),
+        // Other definitions, so they can be listed with their lines.
+        ...rankedSymbols.slice(1, MAX_OTHER_DEFINITIONS + 1).map((entry) => entry.node),
       ]
         .filter((node) => node.type === "symbol")
         .map((node) => node.ref_id)
@@ -223,9 +235,15 @@ export async function codeContext(input: {
     symbol: symbol ? describeSymbol(symbol) : undefined,
     callers: callerEdges.edges
       .filter((entry) => entry.node.type === "symbol" || entry.node.type === "file")
-      .map((entry) =>
-        entry.node.type === "file" ? describeModule(entry.node) : describeSymbol(entry.node, false),
-      ),
+      .map((entry) => {
+        const caller =
+          entry.node.type === "file"
+            ? describeModule(entry.node)
+            : describeSymbol(entry.node, false);
+        const overloads = (entry.edge.metadata as { overloads?: unknown } | undefined)?.overloads;
+        if (typeof overloads === "number" && overloads > 1) caller.overloads = overloads;
+        return caller;
+      }),
     callees: calleeEdges.edges
       .filter((entry) => entry.node.type === "symbol")
       .map((entry) => describeSymbol(entry.node, false)),
@@ -251,7 +269,12 @@ export async function codeContext(input: {
   };
   const otherDefinitions = rankedSymbols.slice(1).map(({ node }) => {
     const described = describeSymbol(node, false);
-    return { path: described.path, startLine: described.startLine };
+    return {
+      label: described.label,
+      path: described.path,
+      startLine: described.startLine,
+      endLine: described.endLine,
+    };
   });
 
   const maxTokens = input.maxTokens ?? 4000;
@@ -260,7 +283,15 @@ export async function codeContext(input: {
     selected.totalCallers = callerEdges.total;
     selected.totalCallees = calleeEdges.total;
   }
-  if (otherDefinitions.length > 0) selected.otherDefinitions = otherDefinitions.slice(0, 20);
+  if (otherDefinitions.length > 0) {
+    selected.otherDefinitions = otherDefinitions.slice(0, MAX_OTHER_DEFINITIONS);
+    // The lookup above stops at 200; count past it so the total is not capped.
+    selected.definitionCount =
+      matches.length < 200
+        ? rankedSymbols.length
+        : repo.findGraphNodes(input.symbolOrPath, 100_000).filter((node) => node.type === "symbol")
+            .length;
+  }
   const describeRelated = (entry: {
     relation: InheritanceRelation;
     node: Record<string, unknown>;
@@ -334,6 +365,11 @@ export interface SymbolCard {
   subtypes: Array<CodeSymbolContext & { relation: InheritanceRelation }>;
   /** Path and line range of the definition shown, for de-duplication. */
   definition: { path: string; startLine?: number; endLine?: number };
+  /** Other symbols the reference matches (overloads, same name in other
+   *  files or types), at most 20; `definitionCount` counts all of them,
+   *  the one shown included. */
+  otherDefinitions: NonNullable<CodeContextResult["otherDefinitions"]>;
+  definitionCount: number;
 }
 
 const SYMBOL_LIST_LIMIT = 60;
@@ -421,6 +457,10 @@ export async function symbolCard(input: {
   readLines: (relativePath: string) => string[] | null;
   /** Most callers and callees to list (default 60). */
   listLimit?: number;
+  /** A bare name that matches no symbol label but several members
+   *  (`Validate` -> `A::Validate`, `B::Validate`, ...) gets no card when more
+   *  than this many match: such a common word says too little to pick one. */
+  maxMemberMatches?: number;
 }): Promise<SymbolCard | null> {
   const listLimit = Math.max(1, Math.min(200, input.listLimit ?? SYMBOL_LIST_LIMIT));
   const context = await codeContext({
@@ -432,6 +472,16 @@ export async function symbolCard(input: {
   });
   const symbol = context.symbol;
   if (!symbol?.path) return null;
+  const definitionCount = context.definitionCount ?? 1;
+  const memberMatch =
+    /^[A-Za-z_$][\w$]*$/.test(input.reference) && symbol.label !== input.reference;
+  if (
+    memberMatch &&
+    input.maxMemberMatches !== undefined &&
+    definitionCount > input.maxMemberMatches
+  ) {
+    return null;
+  }
 
   const name = shortName(symbol.label);
   type CardCaller = SymbolCard["callers"][number];
@@ -463,15 +513,46 @@ export async function symbolCard(input: {
       : String(symbol.startLine ?? "?");
 
   const head: string[] = [`[symbol: ${symbol.label} | ${symbol.path}:${range}]`];
+  // Several symbols share the name: say so before anything else, and list
+  // each with its location, so the reader never mistakes the one shown for
+  // the only one.
+  const others = context.otherDefinitions ?? [];
+  const overloads = others.filter(
+    (entry) => entry.label === symbol.label && entry.path === symbol.path,
+  );
+  if (others.length > 0) {
+    head.push(
+      `Ambiguous: ${definitionCount} symbols match "${input.reference}". Shown: the first by non-test file, most callers, then path. Others (ask for path:line):`,
+    );
+    for (const entry of others) {
+      const span =
+        entry.startLine && entry.endLine && entry.endLine !== entry.startLine
+          ? `${entry.startLine}-${entry.endLine}`
+          : String(entry.startLine ?? "?");
+      const overload = overloads.includes(entry) ? " (overload)" : "";
+      head.push(`- ${entry.path ?? "?"}:${span} ${entry.label ?? name}${overload}`);
+    }
+    if (definitionCount > others.length + 1) {
+      head.push(`- … ${definitionCount - others.length - 1} more`);
+    }
+    if (overloads.length > 0) {
+      head.push(
+        isArityOverloadPath(symbol.path ?? "")
+          ? "Calls are linked to every overload whose parameter count fits; a caller marked (fits N overloads) may call another of them."
+          : "Calls to an overloaded name are not linked to one overload, so callers can be missing.",
+      );
+    }
+  }
   const listLine = (title: string, shown: number, total: number) =>
     shown < total ? `${title} (${shown} of ${total}):` : `${title} (${total}):`;
   if (totalCallers > 0) {
     head.push(listLine("Callers", callers.length, totalCallers));
     for (const caller of callers)
       head.push(
-        caller.callLines && caller.callLines.length > 1
+        (caller.callLines && caller.callLines.length > 1
           ? `- ${caller.path}:${caller.callLines.join(",")} ${caller.label}`
-          : `- ${location(caller, caller.callLine)} ${caller.label}`,
+          : `- ${location(caller, caller.callLine)} ${caller.label}`) +
+          (caller.overloads ? ` (fits ${caller.overloads} overloads)` : ""),
       );
   } else {
     head.push("Callers: none found in the index.");
@@ -495,13 +576,6 @@ export async function symbolCard(input: {
     head.push(`Extended or implemented by (${subtypes.length}):`);
     for (const entry of subtypes)
       head.push(`- ${location(entry)} ${entry.label} (${entry.relation})`);
-  }
-  if (context.otherDefinitions?.length) {
-    head.push(
-      `Other definitions (ask for path#${name}): ${context.otherDefinitions
-        .map((entry) => location(entry))
-        .join(", ")}`,
-    );
   }
 
   let text = head.join("\n");
@@ -542,5 +616,7 @@ export async function symbolCard(input: {
     supertypes,
     subtypes,
     definition: { path: symbol.path, startLine: symbol.startLine, endLine: symbol.endLine },
+    otherDefinitions: others,
+    definitionCount,
   };
 }

@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-18
+
+### Added
+
+- `.sql` files are indexed. Each `CREATE` table, view, function, procedure, trigger, index, type, sequence, schema or package becomes a symbol with its own line range, and so does `ALTER VIEW`, `FUNCTION`, `PROCEDURE` or `TRIGGER` (as written in T-SQL migrations), so `code_query` finds `get_customer_total` or `dbo.ArchiveOrders` by name; T-SQL `GO` batches and MySQL `DELIMITER` blocks are handled. The rest of the file (inserts, grants, `ALTER TABLE`) is indexed as plain text. SQL symbols have no call edges. Existing projects pick up their `.sql` files on the next `openez index` or query. A `.sql` file that a custom `include` pattern already indexed as plain text keeps its old chunks until it changes or you run `openez reindex <path>`.
+- HTML, Vue, Svelte, Razor (`.razor`, `.cshtml`), XAML, `.csproj`, XML, Gradle, Protocol Buffers and shell scripts (`.sh`, `.bash`) are indexed as searchable text, and so is `Dockerfile` (and `*.dockerfile`). Before, the scanner skipped them, so `code_query` found nothing in a Blazor page, a Vue template or a build file. Their content is split into line windows and comes back with line numbers; they get no symbols or call edges. Like source code, they are skipped above 2 MB (`index.max_code_file_bytes`, never past `index.max_file_bytes`). XML files with secret-looking names stay excluded. Existing projects pick these files up on the next `openez index` or query.
+
+### Changed
+
+- Calls to overloaded methods and functions in Java, C# and C++ are linked by argument count. A call links to every overload whose parameter count fits the arguments it passes, counting varargs, `params`, default values and C++ `...`, so `gson.toJson(obj)` now lists its callers (531 in the gson repository, 0 before). When several overloads take the same number of arguments, the call links to each of them, and the symbol card and `openez callers` mark that caller `(fits N overloads)`; `--json` adds `overloads`. A call made inside one of several same-named overloads now leaves from that overload, not from the last one with the name (C# dropped those calls before). Existing indexes re-parse their code files once on the next index or query.
+- When a name matches several symbols (the same method in two classes, overloads, the same function in two files), the symbol card now opens with `Ambiguous: N symbols match "X"`, says how the one shown was picked, and lists up to 20 other matches with their file and line range, marking overloads, followed by a count of any more. `openez callers` lists the other matches too, and its `--json` output adds `definitionCount` and `otherDefinitions`. Ask for one with `path:line` (`src/Orders.cs:42`), which `code_query`, `code_context` and `openez callers` now accept, or with `path#name`.
+
+### Fixed
+
+- Methods can be looked up by their bare name. `code_query "Validate"`, `what calls Validate`, `openez callers Validate` and `code_context` found nothing for a method, because methods are stored as `Class::Method`; only top-level functions and types matched. C#, Java, C++, Kotlin, Swift, Dart and other languages where nearly everything is a method were hit hardest. `Class.Method` now matches `Class::Method` too. A bare name that matches more than 10 methods (such as `Handle` in a large project) still gives search results without a symbol card.
+- C# overloads each point at their own code. Before, every overload of a method showed the source and lines of the last one. Existing indexes rebuild their graph once on the next index or query; no files are parsed again.
+- Search results from C#, Java, C, C++, Zig, PHP, Kotlin, Swift and Dart files now show line numbers and get the same ranking boost as other code files.
+- Other definitions listed on a symbol card show their line numbers instead of `path:?`.
+- Calls made through a field, a property, a parameter or a local variable are linked to the right method when the receiver's type is certain from the same file, in every language with classes: `this.store.save()`, `self.store.save()`, `@store.save`, `_store.Save()`, `$this->store->save()`, `store->save()`, `s.flush()` after `s = new Store()`. Before, these calls got no edge in Python, Ruby, Rust, C++, C# and Java, and in the other languages only when the method name was unique in the project, so `what calls Store.save` missed callers whenever another class also had a `save`. A receiver whose type is not certain (inherited fields, generics, factory results, untyped parameters) is left unlinked rather than guessed. Ruby calls without parentheses (`check`) and on instance variables are now recorded at all. Existing indexes re-parse their code files once on the next index or query.
+- The graph step no longer lifts code that uses a match above the match itself; code whose own text match already ranks higher keeps its place. That step lifts files linked to the top results, and since calls through parameters are now linked, a question like "where are tasks run after the response is sent" in FastAPI put three tutorials that call `BackgroundTasks.add_task` above `fastapi/background.py`, pushing it out of the top five. A caller, importer or subclass of a top result is now lifted at most to just below it; code that a top result calls can still rise above it, so a matching test still lifts the implementation it tests. Nothing to do; no reindex.
+- Project and build files (`.csproj`, `.gradle`, `.xml`) no longer crowd out code. They are named after the module they build and repeat its words in a few short lines, so in eShop a question like "how is an order created" put `Ordering.API.csproj` and `Ordering.Domain.csproj` in the top six beside the code; across ten C# questions they took 9 of the 60 top-six places. Now they are skipped by the file name match and rank at half weight in text search, unless the question is about the build (it names `build`, `package`, `dependency`, `reference`, `plugin`, `sdk`, `nuget`, `maven`, `gradle`, `pom`, `msbuild`, `csproj` or `xml`), so "which packages does Ordering.API reference" still finds the `.csproj` first. Nothing to do; no reindex.
+
 ## [1.9.1] - 2026-12-17
 
 ### Changed
@@ -560,7 +582,8 @@ Remediation release — index/graph correctness, data protection, and web flow f
 
 [1.5.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.4.0...v1.5.0
 [1.6.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.5.0...v1.6.0
-[Unreleased]: https://github.com/asta-nguyen/openez-graph/compare/v1.9.1...HEAD
+[Unreleased]: https://github.com/asta-nguyen/openez-graph/compare/v1.10.0...HEAD
+[1.10.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.9.1...v1.10.0
 [1.9.1]: https://github.com/asta-nguyen/openez-graph/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.7.1...v1.8.0

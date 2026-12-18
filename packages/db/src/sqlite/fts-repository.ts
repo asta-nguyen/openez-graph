@@ -1,4 +1,5 @@
 import type { NativeDatabase } from "./shared-types";
+import type { FullTextSearchOptions } from "./types";
 import { safeParseJson, sanitizeFtsQuery } from "./utils";
 
 export const FTS_SCHEMA_VERSION = "2";
@@ -121,7 +122,7 @@ export function createFtsOps(native: NativeDatabase, stmts: FtsStmts, deps: FtsO
 
     // ── Full-Text Search ──
 
-    async fullTextSearch(query: string, limit: number) {
+    async fullTextSearch(query: string, limit: number, options: FullTextSearchOptions = {}) {
       const ftsQuery = sanitizeFtsQuery(query);
       if (!ftsQuery) return [];
 
@@ -135,6 +136,10 @@ export function createFtsOps(native: NativeDatabase, stmts: FtsStmts, deps: FtsO
             bm25(chunks_fts, 0, 4, 3, 1.5, 2)
               * CASE
                   WHEN documents.path GLOB '*.gen.*' THEN 0.5
+                  -- Project and build files repeat their module's words in a few short lines;
+                  -- for a question that is not about the build they rank as non-code at half weight.
+                  WHEN ? AND (documents.path LIKE '%.csproj' OR documents.path LIKE '%.gradle'
+                    OR documents.path LIKE '%.xml') THEN 0.5
                   WHEN documents.path LIKE 'tests/%' OR documents.path LIKE '%/__tests__/%' OR documents.path GLOB '*.test.*' THEN 0.8
                   WHEN documents.kind = 'code' THEN 1.35
                   ELSE 1
@@ -146,7 +151,9 @@ export function createFtsOps(native: NativeDatabase, stmts: FtsStmts, deps: FtsO
            ORDER BY bm25_score ASC
            LIMIT ?`,
         )
-        .all(ftsQuery, limit * 5) as Array<Record<string, unknown>>;
+        .all(options.demoteProjectFiles ? 1 : 0, ftsQuery, limit * 5) as Array<
+        Record<string, unknown>
+      >;
 
       const seenPaths = new Set<string>();
       return rows

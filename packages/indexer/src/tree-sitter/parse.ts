@@ -47,6 +47,18 @@ export interface SymbolRule {
    * signature before it sets the start line.
    */
   spanStart?: (node: Node) => Node | null;
+  /**
+   * Parameter arity of a callable symbol (Java, C#, C++ only): how many
+   * arguments a caller must pass (`paramMin`) and may pass (`paramMax`,
+   * -1 = unbounded). Returns null when the parameter list cannot be found,
+   * and the symbol then carries neither field.
+   */
+  arity?: (node: Node) => SymbolArity | null;
+}
+
+export interface SymbolArity {
+  paramMin: number;
+  paramMax: number;
 }
 
 /**
@@ -93,6 +105,12 @@ export interface CallRule {
    * `$a->m()`, `A::m()` and `new A()` besides `f()`.
    */
   extraNodeTypes?: readonly string[];
+  /**
+   * Number of arguments the call passes (Java, C#, C++ only), recorded as
+   * `argCount` on the call expression. Returns null when the call node has
+   * no argument list, and the call then carries no `argCount`.
+   */
+  argCount?: (callNode: Node) => number | null;
 }
 
 export interface LanguageConfig {
@@ -170,6 +188,8 @@ export interface LanguageConfig {
 
 // ── Extraction core ──
 
+type CallExpression = IndexedCodeResult["callExpressions"][number];
+
 /** Extract receiver variable name from Go receiver text: `(f Foo)` → `f` */
 function goReceiverName(text: string): string | null {
   const inner = text.replace(/^\(+|\)+$/g, "").trim();
@@ -232,12 +252,12 @@ function walkTree(
   symbols: ExtractedSymbol[];
   importPaths: string[];
   calledIdentifiers: Set<string>;
-  callExpressions: Array<{ callerName: string; calleeName: string }>;
+  callExpressions: CallExpression[];
 } {
   const symbols: ExtractedSymbol[] = [];
   const importPaths: string[] = [];
   const calledIdentifiers = new Set<string>();
-  const callExpressions: Array<{ callerName: string; calleeName: string }> = [];
+  const callExpressions: CallExpression[] = [];
 
   // Stack of parent contexts for nested symbol naming (e.g. Class::method).
   // Carries optional receiver (varName, typeName) for Go methods so calls
@@ -408,6 +428,7 @@ function walkTree(
 
           const symType = symbolRule.symbolTypeFor?.(node, contextStack) ?? symbolRule.symbolType;
           const effectiveReceiver = receiver ?? config.enclosingScope?.(node);
+          const arity = symbolRule.arity?.(node);
           symbols.push({
             name: fullName,
             symbolType: symType,
@@ -418,6 +439,7 @@ function walkTree(
               : startRow,
             endLine: endRow,
             ...(effectiveReceiver ? { receiver: effectiveReceiver } : {}),
+            ...(arity ? { paramMin: arity.paramMin, paramMax: arity.paramMax } : {}),
           });
 
           // Extract calls within this symbol's body, skipping calls that are
@@ -509,7 +531,7 @@ function extractCallsInNode(
   callerName: string,
   receiverInfo: { varName: string; typeName: string } | undefined,
   calledIdentifiers: Set<string>,
-  callExpressions: Array<{ callerName: string; calleeName: string }>,
+  callExpressions: CallExpression[],
   contextStack: ReadonlyArray<ContextFrame>,
 ): void {
   // Find nested symbol nodes so we can skip calls that belong to them.
@@ -602,7 +624,13 @@ function extractCallsInNode(
       continue;
     }
     calledIdentifiers.add(callIdentifier);
-    callExpressions.push({ callerName, calleeName: finalCallee });
+    const argCount = config.callRule.argCount?.(callNode);
+    callExpressions.push({
+      callerName,
+      calleeName: finalCallee,
+      ...(argCount != null ? { argCount } : {}),
+      ...(config.callRule.argCount ? { line: callNode.startPosition.row + 1 } : {}),
+    });
   }
 }
 

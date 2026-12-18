@@ -27,8 +27,16 @@ export interface CodeQueryResult {
     endLine?: number;
     totalCallers: number;
     totalCallees: number;
-    /** `lines` lists every call site when one caller (top-level code) calls more than once. */
-    callers: Array<{ label: string; path?: string; line?: number; lines?: number[] }>;
+    /** `lines` lists every call site when one caller (top-level code) calls more than once.
+     *  `overloads`: the call's argument count fits this many overloads of the
+     *  symbol (Java, C#, C++), so it may reach another one of them instead. */
+    callers: Array<{
+      label: string;
+      path?: string;
+      line?: number;
+      lines?: number[];
+      overloads?: number;
+    }>;
     callees: Array<{ label: string; path?: string; line?: number }>;
     supertypes?: Array<{
       label: string;
@@ -73,6 +81,9 @@ export interface CodeSymbolContext {
   /** "module" when the caller is a file's top-level code (statements outside
    *  any function, test callbacks); `label` is then "top-level code". */
   scope?: "module";
+  /** Callers only: the call's argument count fits this many overloads of the
+   *  symbol (Java, C#, C++), so it may reach another one of them instead. */
+  overloads?: number;
 }
 
 export type InheritanceRelation = "extends" | "implements";
@@ -85,8 +96,12 @@ export interface CodeContextResult {
   /** Uncapped number of callers / callees of `symbol` in the graph. */
   totalCallers?: number;
   totalCallees?: number;
-  /** Other symbols with the same name; ask again with `path#symbol`. */
-  otherDefinitions?: Array<{ path?: string; startLine?: number }>;
+  /** Other symbols with the same name (for a bare name with no exact match, other
+   *  members with that name), in the order `symbol` was picked: non-test files first, then
+   *  most callers, then path. At most 20. Ask again with `path#symbol` or `path:line`. */
+  otherDefinitions?: Array<{ label?: string; path?: string; startLine?: number; endLine?: number }>;
+  /** How many symbols the reference matched, `symbol` included. Absent when only one matches. */
+  definitionCount?: number;
   /** What `symbol` extends or implements (classes and interfaces). */
   supertypes?: Array<CodeSymbolContext & { relation: InheritanceRelation }>;
   /** Classes and interfaces that extend or implement `symbol`. */

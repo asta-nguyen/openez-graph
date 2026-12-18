@@ -13,6 +13,11 @@
       "from": "src/res/Recv.java#Recv::go",
       "to": "src/res/Recv.java#Recv::getRecv",
       "tier": "package"
+    },
+    {
+      "from": "src/res/Over.java#Over::go",
+      "to": "src/res/Over.java#Over::target",
+      "tier": "type"
     }
   ]
 }

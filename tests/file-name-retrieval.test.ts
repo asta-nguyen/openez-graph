@@ -170,3 +170,92 @@ describe("file name stage", () => {
     expect((await query("where is the cache store"))[0]).toBe("lib/query/cacheStore.ts");
   });
 });
+
+describe("project and build files", () => {
+  // Ordering.API.csproj, build.gradle and pom.xml are named after the module they build and are
+  // short, so both the file name stage and BM25 would put them above the module's code.
+  function writeOrderingModule() {
+    write(
+      "src/Ordering.API/Ordering.API.csproj",
+      [
+        '<Project Sdk="Microsoft.NET.Sdk.Web">',
+        "  <PropertyGroup><RootNamespace>Ordering.API</RootNamespace></PropertyGroup>",
+        "  <ItemGroup>",
+        '    <PackageReference Include="MediatR" />',
+        '    <ProjectReference Include="..\\Ordering.Domain\\Ordering.Domain.csproj" />',
+        "  </ItemGroup>",
+        "</Project>",
+        "",
+      ].join("\n"),
+    );
+    write(
+      "src/Ordering.Domain/pom.xml",
+      "<project><artifactId>ordering-domain</artifactId></project>\n",
+    );
+    write("src/orders/build.gradle", "plugins { id 'java' }\ndescription = 'orders'\n");
+    write(
+      "src/Ordering.API/Application/Commands/CreateOrderCommandHandler.cs",
+      [
+        "namespace Ordering.API.Application.Commands;",
+        "",
+        "public class CreateOrderCommandHandler",
+        "{",
+        "    private readonly IOrderRepository _orderRepository;",
+        "",
+        "    public async Task<bool> Handle(CreateOrderCommand message)",
+        "    {",
+        "        var order = new Order(message.UserId, message.City, message.Street);",
+        "        foreach (var item in message.OrderItems)",
+        "        {",
+        "            order.AddOrderItem(item.ProductId, item.UnitPrice, item.Units);",
+        "        }",
+        "        _orderRepository.Add(order);",
+        "        return await _orderRepository.UnitOfWork.SaveEntitiesAsync();",
+        "    }",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    write(
+      "src/Ordering.API/Apis/OrdersApi.cs",
+      [
+        "public static class OrdersApi",
+        "{",
+        "    public static async Task<Results<Ok, BadRequest<string>>> CreateOrderAsync(",
+        "        CreateOrderRequest request, OrderServices services)",
+        "    {",
+        "        var command = new CreateOrderCommand(request.Items, request.UserId, request.City);",
+        '        return await services.Mediator.Send(command) ? TypedResults.Ok() : TypedResults.BadRequest("failed");',
+        "    }",
+        "}",
+        "",
+      ].join("\n"),
+    );
+  }
+
+  it("ranks the code above project files named after its module", async () => {
+    writeOrderingModule();
+
+    const paths = await ranked("how is an order created");
+    const codeFiles = [
+      "src/Ordering.API/Application/Commands/CreateOrderCommandHandler.cs",
+      "src/Ordering.API/Apis/OrdersApi.cs",
+    ];
+    for (const file of codeFiles) expect(paths).toContain(file);
+    const lastCode = Math.max(...codeFiles.map((file) => paths.indexOf(file)));
+    const projectFiles = paths.filter((file) => /\.(csproj|xml|gradle)$/.test(file));
+    expect(projectFiles).toContain("src/Ordering.API/Ordering.API.csproj");
+    for (const file of projectFiles) expect(paths.indexOf(file)).toBeGreaterThan(lastCode);
+  });
+
+  it("still ranks a project file first for a question about the build", async () => {
+    writeOrderingModule();
+
+    for (const question of [
+      "which packages does Ordering.API reference",
+      "Which Packages does Ordering.API reference",
+    ]) {
+      expect((await ranked(question))[0]).toBe("src/Ordering.API/Ordering.API.csproj");
+    }
+  });
+});

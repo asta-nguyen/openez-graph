@@ -1,6 +1,18 @@
 {
-  "canary": { "from": "F.cs#C::Run", "to": "F.cs#C::Other" },
+  "canary": {
+    "from": "F.cs#C::Run",
+    "to": "F.cs#C::Other"
+  },
   "edges": [
-    { "from": "F.cs#C::Run", "to": "F.cs#C::Other", "tier": "member" }
+    {
+      "from": "F.cs#C::Run",
+      "to": "F.cs#C::Other",
+      "tier": "member"
+    },
+    {
+      "from": "F.cs#C::Run",
+      "to": "F.cs#C::Target",
+      "tier": "member"
+    }
   ]
 }

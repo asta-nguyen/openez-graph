@@ -154,6 +154,14 @@ export interface RegistryRepository {
   getAllSettings(): Promise<Record<string, string>>;
 }
 
+export interface FullTextSearchOptions {
+  /**
+   * Rank project and build files (`.csproj`, `.gradle`, `.xml`) as non-code files at half
+   * weight, before the limit, so they cannot push code out of the results.
+   */
+  demoteProjectFiles?: boolean;
+}
+
 export interface WorkspaceRepository {
   rootPath: string;
 
@@ -396,6 +404,7 @@ export interface WorkspaceRepository {
   fullTextSearch(
     query: string,
     limit: number,
+    options?: FullTextSearchOptions,
   ): Promise<
     Array<{
       id: string;

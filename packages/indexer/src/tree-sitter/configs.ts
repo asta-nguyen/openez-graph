@@ -6,7 +6,8 @@ import {
   markRustCallShadowing,
   normalizeRustCallName,
 } from "../languages";
-import type { ContextFrame, LanguageConfig, ImportRule } from "./parse";
+import type { ContextFrame, LanguageConfig, ImportRule, SymbolArity } from "./parse";
+import { typedReceiverCall } from "./receiver-types";
 
 // ── Python ──
 
@@ -502,6 +503,396 @@ function extractRubyImports(node: Node): string[] {
   return paths;
 }
 
+// Receiver types and bare calls — mirrors parser.rs. `@x.m` / `x.m` /
+// `T.new.m` name `T::m` only when every binding of `@x` in its class (or of
+// local `x` in its method) is `T.new` and every other use is a plain read.
+// A bare identifier is a call only when its name is never bound in the method.
+// Each tree is walked top-down once (no per-node `parent` lookups) and the
+// results are cached per tree.
+
+type RubyRole = "read" | "neutral" | "other" | { bind: string | null };
+
+interface RubyLocals {
+  /** Start offsets of identifiers that are bare method calls. */
+  bareCalls: Set<number>;
+  /** name -> type and [visible start, visible end, assignment end] ranges */
+  typed: Map<string, { type: string; ranges: Array<[number, number, number]> }>;
+}
+
+interface RubyScope {
+  method: Node;
+  /** Enclosing class of an instance method (not module or singleton). */
+  klass: Node | null;
+}
+
+interface RubyTreeInfo {
+  /** Start offsets of identifiers that are bare calls. */
+  bareCalls: Set<number>;
+  /** Method scope of each call inside a method, by `rangeKey`. */
+  callScopes: Map<number, RubyScope>;
+  /** Locals per method, by method start. */
+  locals: Map<number, RubyLocals>;
+  /** Typed instance variables per class, by class start. */
+  ivars: Map<number, Map<string, string>>;
+}
+
+const RUBY_SCOPE_KINDS = new Set([
+  "method",
+  "singleton_method",
+  "class",
+  "module",
+  "singleton_class",
+  "program",
+]);
+const RUBY_READ_PARENTS = new Set([
+  "body_statement",
+  "block_body",
+  "then",
+  "else",
+  "do",
+  "begin",
+  "ensure",
+  "parenthesized_statements",
+  "argument_list",
+  "right_assignment_list",
+  "binary",
+  "interpolation",
+  "array",
+  "element_reference",
+  "if",
+  "unless",
+  "while",
+  "until",
+  "elsif",
+  "if_modifier",
+  "unless_modifier",
+  "while_modifier",
+  "until_modifier",
+  "conditional",
+  "case",
+]);
+const RUBY_DYNAMIC_IVAR_CALLS = new Set([
+  "instance_variable_set",
+  "instance_variable_get",
+  "instance_eval",
+  "instance_exec",
+]);
+
+const rangeKey = (start: number, end: number) => start * 16_777_216 + end;
+
+/** `T.new(...)` / `A::T.new` → `T` as written. */
+function rubyNewType(node: Node | null): string | null {
+  if (node?.type !== "call" || node.childForFieldName("method")?.text !== "new") return null;
+  const receiver = node.childForFieldName("receiver");
+  return receiver && (receiver.type === "constant" || receiver.type === "scope_resolution")
+    ? receiver.text
+    : null;
+}
+
+/** How an identifier or instance variable is used, from its parent type and
+ *  field. `parentNode` is only read for the few parents that need it. */
+function rubyRole(parentType: string, field: string | null, parentNode: () => Node): RubyRole {
+  switch (parentType) {
+    case "call":
+      if (field === "receiver") return "read";
+      return field === "method" ? "neutral" : "other";
+    case "method":
+    case "singleton_method":
+      return field === "name" ? "neutral" : "other";
+    case "assignment":
+      if (field === "left") return { bind: rubyNewType(parentNode().childForFieldName("right")) };
+      return field === "right" ? "read" : "other";
+    case "operator_assignment":
+      if (field === "left") {
+        const node = parentNode();
+        const orAssign = node.children.some((child) => child?.type === "||=");
+        return { bind: orAssign ? rubyNewType(node.childForFieldName("right")) : null };
+      }
+      return field === "right" ? "read" : "other";
+    case "unary":
+      return parentNode().child(0)?.type === "defined?" ? "neutral" : "read";
+    case "pair":
+      return field === "value" ? "read" : "other";
+    default:
+      return RUBY_READ_PARENTS.has(parentType) ? "read" : "other";
+  }
+}
+
+const isImplicitRubyName = (name: string) =>
+  name === "it" || /^_\d*$/.test(name) || /^__[A-Z]+__$/.test(name);
+
+interface RubyNameUses {
+  disqualified: boolean;
+  binds: Array<{ type: string | null; range: [number, number, number] }>;
+  reads: number[];
+}
+
+/** Identifier uses in one method (nested methods included). */
+interface RubyMethodRecord {
+  node: Node;
+  names: Map<string, RubyNameUses>;
+}
+
+/** Instance variable uses in one class (nested and singleton scopes excluded). */
+interface RubyClassRecord {
+  node: Node;
+  names: Map<string, { disqualified: boolean; type: string | null }>;
+  writers: Set<string>;
+  dynamic: boolean;
+}
+
+interface RubyFrame {
+  type: string;
+  end: number;
+  /** Innermost block/lambda range for this frame's children. */
+  range: [number, number];
+  /** Nearest enclosing scope kind. */
+  kind: string;
+  scope: RubyScope | null;
+  /** The nearest scope, when it is a class. */
+  klass: Node | null;
+  /** Enclosing methods, outermost first. */
+  methods: RubyMethodRecord[];
+  /** Class that owns instance variables here, if any. */
+  ivarClass: RubyClassRecord | null;
+}
+
+function rubyLocals(names: Map<string, RubyNameUses>): RubyLocals {
+  const locals: RubyLocals = { bareCalls: new Set(), typed: new Map() };
+  for (const [name, { disqualified, binds, reads }] of names) {
+    if (disqualified) continue;
+    if (binds.length === 0) {
+      if (!isImplicitRubyName(name)) for (const read of reads) locals.bareCalls.add(read);
+      continue;
+    }
+    const type = binds[0]!.type;
+    if (type && binds.every((bind) => bind.type === type)) {
+      locals.typed.set(name, { type, ranges: binds.map((bind) => bind.range) });
+    }
+  }
+  return locals;
+}
+
+/** `@x` → `T` when every binding of `@x` in the class is `T.new` and no
+ *  writer is exposed. */
+function rubyIvars(record: RubyClassRecord): Map<string, string> {
+  const ivars = new Map<string, string>();
+  if (record.dynamic) return ivars;
+  for (const [name, { disqualified, type }] of record.names) {
+    if (!disqualified && type && !record.writers.has(name)) ivars.set(name, type);
+  }
+  return ivars;
+}
+
+const rubyTreeInfos = new WeakMap<object, RubyTreeInfo>();
+
+/**
+ * Scopes, locals, instance variables and bare calls of a tree, from one
+ * top-down cursor walk (no node objects except for scopes and the rare
+ * parents a role needs). Cached per tree.
+ */
+function rubyTreeInfo(node: Node): RubyTreeInfo {
+  const cached = rubyTreeInfos.get(node.tree);
+  if (cached) return cached;
+  const info: RubyTreeInfo = {
+    bareCalls: new Set(),
+    callScopes: new Map(),
+    locals: new Map(),
+    ivars: new Map(),
+  };
+  const root = node.tree.rootNode;
+  const methods: RubyMethodRecord[] = [];
+  const classes: RubyClassRecord[] = [];
+  // Identifier offsets with their innermost method.
+  const identifiers: Array<[number, RubyMethodRecord]> = [];
+  const frames: RubyFrame[] = [
+    {
+      type: root.type,
+      end: root.endIndex,
+      range: [root.startIndex, root.endIndex],
+      kind: "program",
+      scope: null,
+      klass: null,
+      methods: [],
+      ivarClass: null,
+    },
+  ];
+  const cursor = root.walk();
+  const parentNode = () => cursor.currentNode.parent!;
+  try {
+    let more = cursor.gotoFirstChild();
+    while (more) {
+      const parent = frames[frames.length - 1]!;
+      let descended = false;
+      if (cursor.nodeIsNamed) {
+        const type = cursor.nodeType;
+        const start = cursor.startIndex;
+        const end = cursor.endIndex;
+        const field = cursor.currentFieldName;
+        if (type === "identifier" || type === "instance_variable") {
+          const name = cursor.nodeText;
+          const owner = type === "identifier" ? parent.methods : null;
+          const ivarClass = type === "instance_variable" ? parent.ivarClass : null;
+          if ((owner && owner.length > 0) || ivarClass) {
+            const role = rubyRole(parent.type, field, parentNode);
+            for (const record of owner ?? []) {
+              let uses = record.names.get(name);
+              if (!uses) {
+                uses = { disqualified: false, binds: [], reads: [] };
+                record.names.set(name, uses);
+              }
+              if (role === "read") uses.reads.push(start);
+              else if (role === "other") uses.disqualified = true;
+              else if (typeof role === "object") {
+                uses.binds.push({
+                  type: role.bind,
+                  range: [parent.range[0], parent.range[1], parent.end],
+                });
+              }
+            }
+            // Bare calls only where the nearest scope is a method.
+            if (owner && parent.scope) identifiers.push([start, owner[owner.length - 1]!]);
+            if (ivarClass) {
+              let uses = ivarClass.names.get(name);
+              if (!uses) {
+                uses = { disqualified: false, type: null };
+                ivarClass.names.set(name, uses);
+              }
+              if (role === "other") uses.disqualified = true;
+              else if (typeof role === "object") {
+                if (role.bind === null || (uses.type !== null && uses.type !== role.bind)) {
+                  uses.disqualified = true;
+                } else uses.type = role.bind;
+              }
+            }
+          }
+          // Calls that expose or touch instance variables dynamically.
+          if (
+            type === "identifier" &&
+            field === "method" &&
+            parent.type === "call" &&
+            parent.ivarClass
+          ) {
+            if (name === "attr_writer" || name === "attr_accessor") {
+              const args = parentNode().childForFieldName("arguments")?.namedChildren ?? [];
+              for (const arg of args) {
+                if (arg) {
+                  parent.ivarClass.writers.add(
+                    `@${arg.text.replace(/^:/, "").replace(/^"|"$/g, "")}`,
+                  );
+                }
+              }
+            } else if (RUBY_DYNAMIC_IVAR_CALLS.has(name)) {
+              parent.ivarClass.dynamic = true;
+            }
+          }
+        } else {
+          const frame: RubyFrame = {
+            type,
+            end,
+            range:
+              type === "block" || type === "do_block" || type === "lambda"
+                ? [start, end]
+                : parent.range,
+            kind: parent.kind,
+            scope: parent.scope,
+            klass: parent.klass,
+            methods: parent.methods,
+            ivarClass: parent.ivarClass,
+          };
+          if (RUBY_SCOPE_KINDS.has(type)) {
+            const scopeNode = cursor.currentNode;
+            frame.kind = type;
+            frame.klass = type === "class" ? scopeNode : null;
+            frame.scope = null;
+            if (type === "method" || type === "singleton_method") {
+              frame.scope = {
+                method: scopeNode,
+                klass: type === "method" && parent.kind === "class" ? parent.klass : null,
+              };
+              const record: RubyMethodRecord = { node: scopeNode, names: new Map() };
+              methods.push(record);
+              frame.methods = [...parent.methods, record];
+            }
+            if (type === "class") {
+              const record: RubyClassRecord = {
+                node: scopeNode,
+                names: new Map(),
+                writers: new Set(),
+                dynamic: false,
+              };
+              classes.push(record);
+              frame.ivarClass = record;
+            } else if (type !== "method") {
+              frame.ivarClass = null;
+            }
+          } else if (type === "call" && frame.scope) {
+            info.callScopes.set(rangeKey(start, end), frame.scope);
+          }
+          if (cursor.gotoFirstChild()) {
+            frames.push(frame);
+            descended = true;
+          }
+        }
+      }
+      if (descended) continue;
+      for (;;) {
+        if (cursor.gotoNextSibling()) break;
+        if (frames.length === 1 || !cursor.gotoParent()) {
+          more = false;
+          break;
+        }
+        frames.pop();
+      }
+    }
+  } finally {
+    cursor.delete();
+  }
+  for (const record of methods) {
+    info.locals.set(record.node.startIndex, rubyLocals(record.names));
+  }
+  for (const record of classes) info.ivars.set(record.node.startIndex, rubyIvars(record));
+  for (const [start, record] of identifiers) {
+    if (info.locals.get(record.node.startIndex)!.bareCalls.has(start)) info.bareCalls.add(start);
+  }
+  rubyTreeInfos.set(node.tree, info);
+  return info;
+}
+
+/** `T::m` for a call whose receiver type is certain, else null. */
+function rubyTypedCall(callNode: Node): string | null {
+  const method = callNode.childForFieldName("method");
+  const receiver = callNode.childForFieldName("receiver");
+  if (method?.type !== "identifier" || !receiver) return null;
+  let type: string | null = null;
+  if (receiver.type === "call") {
+    type = rubyNewType(receiver);
+  } else if (receiver.type === "instance_variable" || receiver.type === "identifier") {
+    const info = rubyTreeInfo(callNode);
+    const scope = info.callScopes.get(rangeKey(callNode.startIndex, callNode.endIndex));
+    if (!scope) return null;
+    if (receiver.type === "instance_variable") {
+      if (scope.klass) type = info.ivars.get(scope.klass.startIndex)?.get(receiver.text) ?? null;
+    } else {
+      const local = info.locals.get(scope.method.startIndex)?.typed.get(receiver.text);
+      const at = receiver.startIndex;
+      if (
+        local?.ranges.some(([start, end, assigned]) => at >= assigned && at >= start && at < end)
+      ) {
+        type = local.type;
+      }
+    }
+  }
+  return type ? `${type}::${method.text}` : null;
+}
+
+/** Callee text of a Ruby call node, or the name of a bare identifier call
+ *  (`check`) that is not a local, a parameter, or a non-read position. */
+function extractRubyCall(node: Node): string | null {
+  if (node.type !== "identifier") return node.childForFieldName("method")?.text ?? null;
+  return rubyTreeInfo(node).bareCalls.has(node.startIndex) ? node.text : null;
+}
+
 function rubyQualifyCall(
   callNode: Node,
   _calleeName: string,
@@ -510,6 +901,8 @@ function rubyQualifyCall(
 ): string | null {
   const receiverNode = callNode.childForFieldName("receiver");
   if (!receiverNode) return null;
+  const typed = rubyTypedCall(callNode);
+  if (typed) return typed;
   const receiverText = receiverNode.text;
   if (receiverText === "self") {
     for (let i = contextStack.length - 1; i >= 0; i--) {
@@ -610,7 +1003,12 @@ export const rubyConfig: LanguageConfig = {
     },
   ],
   importRules: [{ nodeType: "call", extract: extractRubyImports }],
-  callRule: { nodeType: "call", functionField: "method" },
+  callRule: {
+    nodeType: "call",
+    functionField: "method",
+    extractCall: extractRubyCall,
+    extraNodeTypes: ["identifier"],
+  },
   callIgnores: RUBY_CALL_IGNORES,
   normalizeCallName: normalizeRubyCallName,
   contextNodeTypes: new Set(["class", "module", "method", "singleton_method"]),
@@ -793,6 +1191,55 @@ function normalizeCppCallName(value: string): string {
   return text;
 }
 
+/** Comment nodes are never parameters or arguments. */
+function isCommentNode(node: Node): boolean {
+  return node.type === "comment" || node.type === "line_comment" || node.type === "block_comment";
+}
+
+/** Named children of an `arguments` list, comments excluded (Java, C++). */
+function countNamedArguments(callNode: Node): number | null {
+  const args = callNode.childForFieldName("arguments");
+  if (!args) return null;
+  return args.namedChildren.filter((child) => !isCommentNode(child)).length;
+}
+
+/** `(void)`: one parameter_declaration of primitive type `void` with no declarator. */
+function isCppVoidParameter(node: Node): boolean {
+  if (node.type !== "parameter_declaration" || node.childForFieldName("declarator")) return false;
+  const type = node.childForFieldName("type");
+  return type?.type === "primitive_type" && type.text === "void";
+}
+
+/**
+ * C++ function arity from the symbol's own function_declarator: required
+ * `parameter_declaration`s, defaulted `optional_parameter_declaration`s, and
+ * `Ts... args` / bare `...` making the maximum unbounded. `(void)` takes none.
+ */
+function cppArity(node: Node): SymbolArity | null {
+  const params = cppFunctionDeclarator(node)?.childForFieldName("parameters");
+  if (!params) return null;
+  const named = params.namedChildren.filter((child) => !isCommentNode(child));
+  if (named.length === 1 && isCppVoidParameter(named[0])) return { paramMin: 0, paramMax: 0 };
+  let min = 0;
+  let max = 0;
+  let variadic = false;
+  for (const child of params.children) {
+    if (child.type === "parameter_declaration") {
+      min += 1;
+      max += 1;
+    } else if (child.type === "optional_parameter_declaration") {
+      max += 1;
+    } else if (
+      child.type === "variadic_parameter_declaration" ||
+      child.type === "variadic_parameter" ||
+      (!child.isNamed && child.type === "...")
+    ) {
+      variadic = true;
+    }
+  }
+  return { paramMin: min, paramMax: variadic ? -1 : max };
+}
+
 export const cppConfig: LanguageConfig = {
   language: "cpp",
   symbolRules: [
@@ -858,6 +1305,7 @@ export const cppConfig: LanguageConfig = {
       nameField: "name",
       extractName: cppFunctionName,
       symbolTypeFor: cppFunctionType,
+      arity: cppArity,
       establishesContext: true,
       isExported: () => true,
     },
@@ -866,6 +1314,7 @@ export const cppConfig: LanguageConfig = {
       symbolType: "declaration",
       nameField: "name",
       extractName: cppFunctionName,
+      arity: cppArity,
       isExported: () => true,
     },
     {
@@ -873,11 +1322,16 @@ export const cppConfig: LanguageConfig = {
       symbolType: "declaration",
       nameField: "name",
       extractName: cppFunctionName,
+      arity: cppArity,
       isExported: () => true,
     },
   ],
   importRules: [{ nodeType: "preproc_include", extract: extractCppImports }],
-  callRule: { nodeType: "call_expression", functionField: "function" },
+  callRule: {
+    nodeType: "call_expression",
+    functionField: "function",
+    argCount: countNamedArguments,
+  },
   callIgnores: CPP_CALL_IGNORES,
   normalizeCallName: normalizeCppCallName,
   keepQualifiedCallee: true,
@@ -1118,6 +1572,61 @@ function normalizeCSharpCallName(value: string): string {
   return valid ? `${globalPrefix}${dotted}` : "";
 }
 
+/** `_store.Save()` / `this._store.Save()` → `Store.Save` when the receiver's
+ *  declared type is certain (receiver-types.ts). */
+function csharpQualifyCall(callNode: Node, _calleeName: string, normalized: string): string | null {
+  return normalized ? typedReceiverCall("csharp", callNode, normalized) : null;
+}
+
+/** A C# parameter's modifier keyword (`this`, `params`, `ref`, ...). */
+function csharpHasModifier(param: Node, keyword: string): boolean {
+  return param.children.some(
+    (child) => (child.type === "modifier" || child.type === keyword) && child.text === keyword,
+  );
+}
+
+/**
+ * C# arity over `parameter` children: defaulted ones are optional, a
+ * `params` array (a `parameter` with a `params` modifier, or the grammar's
+ * flattened `params T[] name` inside the list) makes the maximum unbounded,
+ * and an extension method's `this` parameter is optional so both
+ * `x.Ext(a)` and `Ext.Ext(x, a)` fit.
+ */
+function csharpArity(node: Node): SymbolArity | null {
+  const params = node.childForFieldName("parameters");
+  if (!params) return null;
+  let min = 0;
+  let max = 0;
+  let variadic = false;
+  let extension = false;
+  for (const child of params.children) {
+    if (!child.isNamed && child.type === "params") {
+      variadic = true;
+      continue;
+    }
+    if (child.type !== "parameter") continue;
+    if (csharpHasModifier(child, "params")) {
+      variadic = true;
+      continue;
+    }
+    if (csharpHasModifier(child, "this")) extension = true;
+    const defaulted = child.children.some(
+      (part) => part.type === "equals_value_clause" || (!part.isNamed && part.type === "="),
+    );
+    if (!defaulted) min += 1;
+    max += 1;
+  }
+  if (extension) min = Math.max(0, min - 1);
+  return { paramMin: min, paramMax: variadic ? -1 : max };
+}
+
+/** `argument` children of an invocation's argument_list. */
+function csharpArgCount(callNode: Node): number | null {
+  const args = callNode.childForFieldName("arguments");
+  if (!args) return null;
+  return args.namedChildren.filter((child) => child.type === "argument").length;
+}
+
 export const csharpConfig: LanguageConfig = {
   language: "csharp",
   symbolRules: [
@@ -1172,6 +1681,7 @@ export const csharpConfig: LanguageConfig = {
       nodeType: "delegate_declaration",
       symbolType: "delegate",
       nameField: "name",
+      arity: csharpArity,
       isExported: csharpExported,
     },
     {
@@ -1180,6 +1690,7 @@ export const csharpConfig: LanguageConfig = {
       symbolTypeFor: csharpMethodType,
       nameField: "name",
       establishesContext: true,
+      arity: csharpArity,
       isExported: csharpExported,
     },
     {
@@ -1187,6 +1698,7 @@ export const csharpConfig: LanguageConfig = {
       symbolType: "constructor",
       nameField: "name",
       establishesContext: true,
+      arity: csharpArity,
       isExported: csharpExported,
     },
     {
@@ -1194,6 +1706,7 @@ export const csharpConfig: LanguageConfig = {
       symbolType: "destructor",
       nameField: "name",
       establishesContext: true,
+      arity: csharpArity,
       isExported: csharpExported,
     },
     {
@@ -1217,9 +1730,14 @@ export const csharpConfig: LanguageConfig = {
   ],
   importRules: [{ nodeType: "using_directive", extract: extractCSharpImports }],
   enclosingScope: csharpEnclosingScope,
-  callRule: { nodeType: "invocation_expression", functionField: "function" },
+  callRule: {
+    nodeType: "invocation_expression",
+    functionField: "function",
+    argCount: csharpArgCount,
+  },
   callIgnores: CSHARP_CALL_IGNORES,
   normalizeCallName: normalizeCSharpCallName,
+  qualifyCall: csharpQualifyCall,
   keepQualifiedCallee: true,
   contextNodeTypes: new Set([
     "class_declaration",
@@ -1356,6 +1874,8 @@ function javaQualifyCall(
   _contextStack: ReadonlyArray<ContextFrame>,
 ): string | null {
   if (!normalized) return null;
+  const typed = typedReceiverCall("java", callNode, normalized);
+  if (typed) return typed;
   if (!normalized.startsWith("this.") && normalized.includes(".")) return null;
   let parent = callNode.parent;
   while (parent) {
@@ -1373,6 +1893,23 @@ function javaQualifyCall(
     parent = parent.parent;
   }
   return null;
+}
+
+/**
+ * Java arity over formal_parameters: each `formal_parameter` is required, a
+ * `T... xs` spread_parameter makes the maximum unbounded, and the receiver
+ * parameter (`Foo this`) and comments are not parameters.
+ */
+function javaArity(node: Node): SymbolArity | null {
+  const params = node.childForFieldName("parameters");
+  if (!params) return null;
+  let count = 0;
+  let variadic = false;
+  for (const child of params.namedChildren) {
+    if (child.type === "formal_parameter") count += 1;
+    else if (child.type === "spread_parameter") variadic = true;
+  }
+  return { paramMin: count, paramMax: variadic ? -1 : count };
 }
 
 export const javaConfig: LanguageConfig = {
@@ -1427,6 +1964,7 @@ export const javaConfig: LanguageConfig = {
       symbolTypeFor: javaMethodType,
       nameField: "name",
       establishesContext: true,
+      arity: javaArity,
       isExported: (_name, node) => javaExported(node),
     },
     {
@@ -1434,6 +1972,7 @@ export const javaConfig: LanguageConfig = {
       symbolType: "constructor",
       nameField: "name",
       establishesContext: true,
+      arity: javaArity,
       isExported: (_name, node) => javaExported(node),
     },
     {
@@ -1470,6 +2009,7 @@ export const javaConfig: LanguageConfig = {
     nodeType: "method_invocation",
     functionField: "name",
     extractCall: extractJavaCall,
+    argCount: countNamedArguments,
   },
   callIgnores: JAVA_CALL_IGNORES,
   normalizeCallName: normalizeJavaCallName,
