@@ -61,7 +61,7 @@ Use clear, scoped commit messages such as `fix(mcp): resolve workspace from proj
 
 ## Verification
 
-Run these checks before opening a pull request:
+Run these checks before opening a pull request. CI does not run them, so a green pull request on GitHub does not mean they pass. [RELEASING.md](RELEASING.md#1-before-merging-a-pull-request-into-beta) lists the full checks before a merge into `beta`, including the upgrade, MCP session and benchmark checks for storage and indexing changes.
 
 ```bash
 pnpm typecheck
@@ -91,14 +91,7 @@ Breaking CLI commands, MCP tool schemas, and database schemas require explicit d
 
 ## Releases
 
-Releases are cut by the maintainer:
-
-1. Bump `apps/cli/package.json` and add the `CHANGELOG.md` section on `beta`, through a pull request like any other change.
-2. Open a pull request from `beta` into `main` titled `Release vX.Y.Z` and merge it with a merge commit (not squash or rebase), so `main` keeps the history of `beta`. Its description repeats the `Closes #N` lines of every pull request it releases, which closes those issues when it merges.
-3. Tag the merge commit on `main` as `vX.Y.Z` and push the tag. The tag builds the executables, creates the GitHub release and, when the `NPM_TOKEN` secret is set, publishes the npm packages. Only the maintainer creates `v*` tags.
-4. Fast-forward `beta` to `main` so both branches point at the released commit. If a pull request merged into `beta` after the release pull request, merge `main` into `beta` through a pull request instead.
-
-**Hotfix:** for an urgent fix to a released version, branch from `main` and put the fix, the version bump and its `CHANGELOG.md` section in one pull request into `main`. Then tag it as in step 3 and merge `main` back into `beta` through a pull request.
+Releases are cut by the maintainer, following [RELEASING.md](RELEASING.md): the version bump and `CHANGELOG.md` section go into `beta` through a pull request, a `Release vX.Y.Z` pull request from `beta` is merged into `main` with a merge commit, and the `vX.Y.Z` tag on that commit builds and publishes the release. Only the maintainer merges into `main` and creates `v*` tags.
 
 ## Reporting issues
 

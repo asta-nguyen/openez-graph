@@ -180,77 +180,11 @@ Branch flow (details in `CONTRIBUTING.md`):
 - Pull requests say `Closes #N`. GitHub only acts on that when a pull request merges into `main`, so the release pull request repeats every `Closes #N` it ships, and the issues close when it merges.
 - Only the maintainer merges into `main` and creates `v*` tags. An agent prepares the release and stops before both.
 
-When the user asks to "release", "publish", "deploy cli", or "bump version", follow this loop. Every step has a checkable gate before moving on.
+When the user asks to "release", "publish", "deploy cli", or "bump version", or before you merge or recommend merging a pull request into `beta`, follow [RELEASING.md](RELEASING.md). It is the single source for the checks before a merge into `beta`, the release steps, the tag, the checks after publishing, and hotfixes. In short:
 
-### 1. Determine the version bump
-
-Read `apps/cli/package.json` for the current version. Classify changes since last release:
-
-- **Patch**: UI fixes, doc updates, minor bug fixes, no new features.
-- **Minor**: New features, significant fixes (security, data integrity), new routes/pages.
-- **Major**: Breaking changes to CLI commands, MCP tool signatures, or DB schema.
-
-Default to **minor** when multiple fixes ship together. Ask the user if unsure.
-
-### 2. Bump the version and CHANGELOG on `beta`
-
-On a branch from `beta`, edit `apps/cli/package.json` (the `"version"` field only) and turn the `## [Unreleased]` entries of `CHANGELOG.md` into a `## [X.Y.Z] - YYYY-MM-DD` section below an empty `## [Unreleased]` heading, and update the compare links at the end of the file (`[Unreleased]` from `vX.Y.Z`, plus a new `[X.Y.Z]` link), using [Keep a Changelog](https://keepachangelog.com/) groups:
-
-- `### Added` — new features, routes, UI pages
-- `### Changed` — changes to existing functionality
-- `### Removed` — deleted features, removed endpoints
-- `### Fixed` — bug fixes, security patches
-- `### Security` — security-relevant fixes
-
-Each entry is one bullet. Add a compare link at the bottom. Commit both files together as `chore(cli): release vX.Y.Z` and merge the pull request into `beta`.
-
-### 3. Verify `beta`
-
-Run from the monorepo root, in order:
-
-```bash
-pnpm typecheck
-pnpm test
-pnpm build:web    # rebuild frontend (CLI bundles it)
-pnpm build:cli    # build CLI with tsup
-bun apps/cli/dist/cli.cjs --version   # must print the new version
-bun apps/cli/dist/cli.cjs --help      # must list all commands
-```
-
-Then smoke test in a temp dir: `init` + `status` must succeed. The `binary` workflow run for the `beta` push must be green on every platform.
-
-### 4. Open the release pull request
-
-Open a pull request from `beta` into `main` titled `Release vX.Y.Z`, with the CHANGELOG section as its description, followed by one `Closes #N` line for every issue closed by the pull requests it releases (take the `Closes #N` lines from the descriptions of every pull request merged into `beta` since the last release, whatever merge method it used, for example `gh pr list --base beta --state merged --search "merged:>YYYY-MM-DD"`). The maintainer merges it with a **merge commit** (not squash or rebase), so `main` keeps the history of `beta` and the listed issues close.
-
-### 5. Tag `main`
-
-The maintainer tags the merge commit and pushes the tag:
-
-```bash
-git fetch origin main
-git tag vX.Y.Z origin/main
-git push origin vX.Y.Z
-```
-
-The tag runs `.github/workflows/release.yml`: it checks that the tag matches `apps/cli/package.json`, builds the five standalone executables, attests the build provenance of the release archives, creates the GitHub release with checksums and the Scoop manifest, and publishes the npm packages (`@openez-graph/cli` and the platform packages) with npm provenance using the `NPM_TOKEN` secret; without that secret the npm job is skipped. To republish npm for an existing tag, run the workflow by hand with that tag.
-
-### 6. Check the release and sync `beta`
-
-- The GitHub release has all assets and `install.sh` installs the new version.
-- `npm view @openez-graph/cli version` prints the new version (skip this when the `NPM_TOKEN` secret is not set, since npm publishing was skipped).
-- The maintainer fast-forwards `beta` to `main` so both branches point at the released commit. If a pull request merged into `beta` after the release pull request, merge `main` into `beta` through a pull request instead.
-
-### Hotfix
-
-For an urgent fix to a released version: branch from `main` and put the fix, the version bump and its CHANGELOG section (as described in step 2) in one pull request into `main`. Then tag and check as in steps 5 and 6. Afterwards merge `main` back into `beta` through a pull request.
-
-### Pitfalls
-
-- Always run `pnpm build:web` before `pnpm build:cli` — CLI bundles stale frontend otherwise.
-- The tag must equal the `apps/cli/package.json` version on `main`, or the release workflow stops. npm rejects re-publishing the same version.
-- Always commit `package.json` and `CHANGELOG.md` together to avoid changelog drift.
-- Do not publish from a local machine with `npm publish`; the release workflow is the only publish path.
+- CI runs neither `pnpm typecheck` nor the full `pnpm test`, and pull requests do not build for macOS Intel or Linux arm64. Run the checks yourself.
+- Changes to storage or indexing need an upgrade test from an index built by the current release, and a full reindex followed by searches inside one MCP process.
+- The tag must equal the `apps/cli/package.json` version on `main`, and goes on the merge commit of the `Release vX.Y.Z` pull request. Never push to `main`, create `v*` tags, or run `npm publish` yourself.
 
 ## Agent Workflow
 
