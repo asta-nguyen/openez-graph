@@ -13,14 +13,33 @@
  * - Fully dotted receivers must equal a package-qualified type name.
  * - A bare call resolves through a single static import only when nothing in
  *   the enclosing types declares the member.
- * - Overloads (more than one method with the simple name) never resolve.
- * - No variable-receiver, inherited, overload, or type-inference resolution.
+ * - Overloads (more than one method with the simple name) are chosen by
+ *   argument count: a call links to every overload whose parameter range
+ *   fits the number of arguments it passes (see `resolveCallTargets`). A
+ *   call with no argument count, or one no overload fits, does not resolve.
+ * - No variable-receiver, inherited, or type-inference resolution.
  */
+
+import { pickOverloads } from "./overload-arity";
 
 export interface JavaResolverFile {
   filePath: string;
-  symbols: Array<{ name: string; symbolType: string }>;
+  symbols: Array<{
+    name: string;
+    symbolType: string;
+    /** Callables: parameters a call must / may pass (-1 = varargs). */
+    paramMin?: number;
+    paramMax?: number;
+  }>;
   importPaths: string[];
+}
+
+export interface JavaCallTarget {
+  filePath: string;
+  symbolName: string;
+  /** Position of the target in its file's symbol list — tells overloads,
+   *  which share a label, apart. */
+  index: number;
 }
 
 export interface JavaResolver {
@@ -29,6 +48,18 @@ export interface JavaResolver {
     callerName: string;
     calleeName: string;
   }): { filePath: string; symbolName: string } | null;
+  /**
+   * Every method a call may bind to. One method of that name resolves as
+   * before; overloads are narrowed to those whose parameter range fits
+   * `argCount`, and all that fit are returned (the call may reach any of
+   * them — argument types are not known here).
+   */
+  resolveCallTargets(input: {
+    filePath: string;
+    callerName: string;
+    calleeName: string;
+    argCount?: number;
+  }): JavaCallTarget[];
   /** Resolve an explicit import specifier (from importPaths) to a workspace
    *  file, or null for external/wildcard/ambiguous imports. */
   resolveImport(filePath: string, specifier: string): string | null;
@@ -56,13 +87,17 @@ interface JavaFileIndex {
   singleTypeImports: Map<string, Set<string>>;
   /** member name → distinct imported qualified type names (same rule). */
   staticImports: Map<string, Set<string>>;
-  /** owner symbol label → method simple-name → count */
-  methodsByOwner: Map<string, Map<string, number>>;
-  /** owner symbol label → method simple-name → count of `static` methods
-   *  only (the parser's internal `static_function` distinction) */
-  staticMethodsByOwner: Map<string, Map<string, number>>;
+  /** owner symbol label → method simple-name → its methods (overloads) */
+  methodsByOwner: Map<string, Map<string, JavaMethod[]>>;
   /** owner symbol label → all member simple-names (methods/fields/types/consts) */
   membersByOwner: Map<string, Set<string>>;
+}
+
+interface JavaMethod {
+  index: number;
+  isStatic: boolean;
+  paramMin?: number;
+  paramMax?: number;
 }
 
 const TYPE_SYMBOL_TYPES = new Set(["class", "interface", "enum", "record"]);
@@ -107,13 +142,12 @@ export function createJavaResolver(files: JavaResolverFile[]): JavaResolver {
       singleTypeImports: new Map(),
       staticImports: new Map(),
       methodsByOwner: new Map(),
-      staticMethodsByOwner: new Map(),
       membersByOwner: new Map(),
     };
 
     const names = new Set(file.symbols.map((s) => s.name));
 
-    for (const sym of file.symbols) {
+    for (const [index, sym] of file.symbols.entries()) {
       if (sym.symbolType === "package") {
         idx.packageName = sym.name;
       }
@@ -126,12 +160,14 @@ export function createJavaResolver(files: JavaResolverFile[]): JavaResolver {
           let m = idx.methodsByOwner.get(owner);
           if (!m) idx.methodsByOwner.set(owner, (m = new Map()));
           const simple = simpleOf(sym.name);
-          m.set(simple, (m.get(simple) ?? 0) + 1);
-          if (sym.symbolType === "static_function") {
-            let sm = idx.staticMethodsByOwner.get(owner);
-            if (!sm) idx.staticMethodsByOwner.set(owner, (sm = new Map()));
-            sm.set(simple, (sm.get(simple) ?? 0) + 1);
-          }
+          let list = m.get(simple);
+          if (!list) m.set(simple, (list = []));
+          list.push({
+            index,
+            isStatic: sym.symbolType === "static_function",
+            paramMin: sym.paramMin,
+            paramMax: sym.paramMax,
+          });
         }
       }
     }
@@ -220,17 +256,12 @@ export function createJavaResolver(files: JavaResolverFile[]): JavaResolver {
     return out;
   }
 
-  function methodCount(fileIdxOfType: JavaFileIndex, ownerName: string, member: string): number {
-    return fileIdxOfType.methodsByOwner.get(ownerName)?.get(member) ?? 0;
-  }
-
-  /** Static methods only — `import static` never binds an instance method. */
-  function staticMethodCount(
+  function methodsOf(
     fileIdxOfType: JavaFileIndex,
     ownerName: string,
     member: string,
-  ): number {
-    return fileIdxOfType.staticMethodsByOwner.get(ownerName)?.get(member) ?? 0;
+  ): JavaMethod[] {
+    return fileIdxOfType.methodsByOwner.get(ownerName)?.get(member) ?? [];
   }
 
   function declaresMember(
@@ -270,73 +301,90 @@ export function createJavaResolver(files: JavaResolverFile[]): JavaResolver {
     return null;
   }
 
+  /** Methods `member` of `type` the call may bind to; `staticOnly` keeps
+   *  `static` methods only — `import static` never binds an instance one. */
   function methodsEdge(
     type: JavaTypeRef,
     member: string,
-  ): { filePath: string; symbolName: string } | null {
+    argCount: number | undefined,
+    staticOnly = false,
+  ): JavaCallTarget[] {
     const idx = fileIndex.get(type.filePath);
-    if (!idx) return null;
-    if (methodCount(idx, type.symbolName, member) !== 1) return null;
-    return { filePath: type.filePath, symbolName: `${type.symbolName}::${member}` };
+    if (!idx) return [];
+    const methods = methodsOf(idx, type.symbolName, member).filter(
+      (m) => !staticOnly || m.isStatic,
+    );
+    return pickOverloads(methods, argCount).map((m) => ({
+      filePath: type.filePath,
+      symbolName: `${type.symbolName}::${member}`,
+      index: m.index,
+    }));
   }
 
-  /** Same as methodsEdge but counts only `static` methods — the target of
-   *  an explicit `import static` binding. */
-  function staticMethodsEdge(
-    type: JavaTypeRef,
-    member: string,
-  ): { filePath: string; symbolName: string } | null {
-    const idx = fileIndex.get(type.filePath);
-    if (!idx) return null;
-    if (staticMethodCount(idx, type.symbolName, member) !== 1) return null;
-    return { filePath: type.filePath, symbolName: `${type.symbolName}::${member}` };
+  function resolveCallTargets({
+    filePath,
+    callerName,
+    calleeName,
+    argCount,
+  }: {
+    filePath: string;
+    callerName: string;
+    calleeName: string;
+    argCount?: number;
+  }): JavaCallTarget[] {
+    const fileIdx = fileIndex.get(filePath);
+    if (!fileIdx) return [];
+    const enclosing = enclosingTypes(fileIdx, callerName);
+    const innermost = enclosing[0];
+
+    if (calleeName.startsWith("this.")) {
+      const member = calleeName.slice(5);
+      if (!IDENT_RE.test(member) || !innermost) return [];
+      return methodsEdge(innermost, member, argCount);
+    }
+
+    if (!calleeName.includes(".")) {
+      const member = calleeName;
+      if (!IDENT_RE.test(member)) return [];
+      if (innermost) {
+        // Methods of that name in the innermost type decide, even when no
+        // overload fits — they never fall through to a static import.
+        if (methodsOf(fileIdx, innermost.symbolName, member).length > 0) {
+          return methodsEdge(innermost, member, argCount);
+        }
+        // a member declaration in the innermost or any outer enclosing type
+        // blocks the static import fallback
+        if (declaresMember(fileIdx, innermost.symbolName, member)) return [];
+        for (const outer of enclosing.slice(1)) {
+          if (declaresMember(fileIdx, outer.symbolName, member)) return [];
+        }
+      }
+      const typeQuals = fileIdx.staticImports.get(member);
+      if (typeQuals === undefined || typeQuals.size !== 1) return [];
+      const target = resolveQualified([...typeQuals][0]);
+      return target ? methodsEdge(target, member, argCount, true) : [];
+    }
+
+    // qualified receiver
+    const dot = calleeName.lastIndexOf(".");
+    const qualifier = calleeName.slice(0, dot);
+    const member = calleeName.slice(dot + 1);
+    if (!IDENT_RE.test(member) || !QUAL_RE.test(qualifier)) return [];
+    const type = qualifier.includes(".")
+      ? resolveQualified(qualifier)
+      : resolveTypeName(fileIdx, enclosing, qualifier);
+    return type ? methodsEdge(type, member, argCount) : [];
   }
 
   return {
-    resolveCall({ filePath, callerName, calleeName }) {
-      const fileIdx = fileIndex.get(filePath);
-      if (!fileIdx) return null;
-      const enclosing = enclosingTypes(fileIdx, callerName);
-      const innermost = enclosing[0];
-
-      if (calleeName.startsWith("this.")) {
-        const member = calleeName.slice(5);
-        if (!IDENT_RE.test(member) || !innermost) return null;
-        return methodCount(fileIdx, innermost.symbolName, member) === 1
-          ? { filePath, symbolName: `${innermost.symbolName}::${member}` }
-          : null;
-      }
-
-      if (!calleeName.includes(".")) {
-        const member = calleeName;
-        if (!IDENT_RE.test(member)) return null;
-        if (innermost) {
-          const c = methodCount(fileIdx, innermost.symbolName, member);
-          if (c === 1) return { filePath, symbolName: `${innermost.symbolName}::${member}` };
-          if (c > 1) return null;
-          // a member declaration in the innermost or any outer enclosing type
-          // blocks the static import fallback
-          if (declaresMember(fileIdx, innermost.symbolName, member)) return null;
-          for (const outer of enclosing.slice(1)) {
-            if (declaresMember(fileIdx, outer.symbolName, member)) return null;
-          }
-        }
-        const typeQuals = fileIdx.staticImports.get(member);
-        if (typeQuals === undefined || typeQuals.size !== 1) return null;
-        const target = resolveQualified([...typeQuals][0]);
-        return target ? staticMethodsEdge(target, member) : null;
-      }
-
-      // qualified receiver
-      const dot = calleeName.lastIndexOf(".");
-      const qualifier = calleeName.slice(0, dot);
-      const member = calleeName.slice(dot + 1);
-      if (!IDENT_RE.test(member) || !QUAL_RE.test(qualifier)) return null;
-      const type = qualifier.includes(".")
-        ? resolveQualified(qualifier)
-        : resolveTypeName(fileIdx, enclosing, qualifier);
-      return type ? methodsEdge(type, member) : null;
+    resolveCall(input) {
+      const targets = resolveCallTargets({ ...input, argCount: undefined });
+      return targets.length === 1
+        ? { filePath: targets[0]!.filePath, symbolName: targets[0]!.symbolName }
+        : null;
     },
+
+    resolveCallTargets,
 
     resolveImport(filePath, specifier) {
       const fileIdx = fileIndex.get(filePath);

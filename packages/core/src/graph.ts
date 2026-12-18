@@ -100,6 +100,9 @@ function parseJson(value: unknown): Record<string, unknown> {
 
 /** Most other definitions of an ambiguous name that code_context lists. */
 const MAX_OTHER_DEFINITIONS = 20;
+/** Java, C# and C++ files: the indexer links calls to the overloads whose
+ *  parameter count fits the call (see overload-arity.ts in the indexer). */
+const ARITY_OVERLOAD_PATH = /\.(java|cs|csx|cpp|cc|cxx|c\+\+|hpp|hh|hxx|h\+\+|h|C)$/;
 
 export async function codeContext(input: {
   workspaceId: string;
@@ -230,9 +233,15 @@ export async function codeContext(input: {
     symbol: symbol ? describeSymbol(symbol) : undefined,
     callers: callerEdges.edges
       .filter((entry) => entry.node.type === "symbol" || entry.node.type === "file")
-      .map((entry) =>
-        entry.node.type === "file" ? describeModule(entry.node) : describeSymbol(entry.node, false),
-      ),
+      .map((entry) => {
+        const caller =
+          entry.node.type === "file"
+            ? describeModule(entry.node)
+            : describeSymbol(entry.node, false);
+        const overloads = (entry.edge.metadata as { overloads?: unknown } | undefined)?.overloads;
+        if (typeof overloads === "number" && overloads > 1) caller.overloads = overloads;
+        return caller;
+      }),
     callees: calleeEdges.edges
       .filter((entry) => entry.node.type === "symbol")
       .map((entry) => describeSymbol(entry.node, false)),
@@ -521,7 +530,9 @@ export async function symbolCard(input: {
     }
     if (overloads.length > 0) {
       head.push(
-        "Calls to an overloaded name are not linked to one overload, so callers can be missing.",
+        ARITY_OVERLOAD_PATH.test(symbol.path ?? "")
+          ? "Calls are linked to every overload whose parameter count fits; a caller marked (fits N overloads) may call another of them."
+          : "Calls to an overloaded name are not linked to one overload, so callers can be missing.",
       );
     }
   }
@@ -531,9 +542,10 @@ export async function symbolCard(input: {
     head.push(listLine("Callers", callers.length, totalCallers));
     for (const caller of callers)
       head.push(
-        caller.callLines && caller.callLines.length > 1
+        (caller.callLines && caller.callLines.length > 1
           ? `- ${caller.path}:${caller.callLines.join(",")} ${caller.label}`
-          : `- ${location(caller, caller.callLine)} ${caller.label}`,
+          : `- ${location(caller, caller.callLine)} ${caller.label}`) +
+          (caller.overloads ? ` (fits ${caller.overloads} overloads)` : ""),
       );
   } else {
     head.push("Callers: none found in the index.");

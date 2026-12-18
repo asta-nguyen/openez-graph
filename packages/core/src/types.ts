@@ -73,6 +73,9 @@ export interface CodeSymbolContext {
   /** "module" when the caller is a file's top-level code (statements outside
    *  any function, test callbacks); `label` is then "top-level code". */
   scope?: "module";
+  /** Callers only: the call's argument count fits this many overloads of the
+   *  symbol (Java, C#, C++), so it may reach another one of them instead. */
+  overloads?: number;
 }
 
 export type InheritanceRelation = "extends" | "implements";

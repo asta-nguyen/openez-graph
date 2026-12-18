@@ -241,28 +241,32 @@ describe("csharp edge accuracy", () => {
     }
   });
 
-  // Two `T::M` overloads in one file call different unique targets, but the
-  // call records cannot attribute each call to its own occurrence and the
-  // (file,label) caller lookup would collapse both onto one node. The
-  // resolver fails closed: no calls edge may originate from `T::M`.
-  test("dup-caller: ambiguous same-label callers emit no calls edges", async () => {
-    const countFrom = async (repo: ReturnType<typeof createWorkspaceRepository>) => {
+  // Two `T::M` overloads in one file call different unique targets. Each
+  // call records its line, so the edge leaves the overload it sits in:
+  // `M()` calls RunA and `M(int x)` calls RunB, never the other way round.
+  test("dup-caller: same-label callers attribute each call to its own overload", async () => {
+    const edgesFrom = async (repo: ReturnType<typeof createWorkspaceRepository>) => {
       const rows = await repo.queryRaw(
-        `SELECT count(*) AS c
+        `SELECT c.content AS body, st.label AS target
            FROM graph_edges e
            JOIN graph_nodes sf ON sf.id = e.from_node_id
+           JOIN graph_nodes st ON st.id = e.to_node_id
+           JOIN chunks c ON c.id = sf.ref_id
           WHERE e.type = 'calls' AND sf.type = 'symbol' AND sf.label = 'T::M'`,
       );
-      return Number(rows[0]?.c ?? -1);
+      return rows
+        .map((r) => `${String(r.body).includes("M(int x)") ? "M(int)" : "M()"} -> ${r.target}`)
+        .sort();
     };
+    const expected = ["M() -> Helper::RunA", "M(int) -> Helper::RunB"];
     const repo = await indexFixtureAndGetRepo("dup-caller");
-    expect(await countFrom(repo)).toBe(0);
+    expect(await edgesFrom(repo)).toEqual(expected);
     if (resolveNativeParser()) {
       process.env.OPENEZ_NATIVE = "0";
       const repoFallback = await indexFixtureAndGetRepo("dup-caller");
       delete process.env.OPENEZ_NATIVE;
       resetNativeParserCache();
-      expect(await countFrom(repoFallback)).toBe(0);
+      expect(await edgesFrom(repoFallback)).toEqual(expected);
     }
   });
 });

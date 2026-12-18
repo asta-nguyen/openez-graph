@@ -1,5 +1,12 @@
 export { parseWithTreeSitter } from "./parse";
-export type { LanguageConfig, SymbolRule, ImportRule, CallRule, ContextFrame } from "./parse";
+export type {
+  LanguageConfig,
+  SymbolRule,
+  SymbolArity,
+  ImportRule,
+  CallRule,
+  ContextFrame,
+} from "./parse";
 export {
   pythonConfig,
   goConfig,

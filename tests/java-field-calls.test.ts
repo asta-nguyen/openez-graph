@@ -214,14 +214,15 @@ public class Service {
     ]);
   });
 
-  test("overloaded targets keep today's no-edge policy", async () => {
+  test("overloaded targets resolve by argument count", async () => {
     const edges = await edgesOnBothPaths({
       "src/app/Store.java":
-        "package app;\n\npublic class Store {\n    public void save() {}\n    public void save(int x) {}\n}\n",
+        "package app;\n\npublic class Store {\n    public void save() {}\n    public void save(int x) {}\n    public void put(int a) {}\n    public void put(String s) {}\n}\n",
       "src/app/Service.java":
-        "package app;\n\npublic class Service {\n    private Store store;\n\n    void run() {\n        store.save();\n    }\n}\n",
+        "package app;\n\npublic class Service {\n    private Store store;\n\n    void run() {\n        store.save();\n        store.put(1, 2);\n    }\n}\n",
     });
-    expect(from(edges, "Service")).toEqual([]);
+    // save() fits only the no-argument overload; put(1, 2) fits neither.
+    expect(from(edges, "Service")).toEqual(["Service::run -> Store::save"]);
   });
 
   test("unknown or ambiguous receivers give no edge", async () => {

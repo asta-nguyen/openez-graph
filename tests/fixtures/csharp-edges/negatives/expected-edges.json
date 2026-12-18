@@ -1,7 +1,23 @@
 {
-  "canary": { "from": "N.cs#C::Run", "to": "N.cs#C::Other" },
+  "canary": {
+    "from": "N.cs#C::Run",
+    "to": "N.cs#C::Other"
+  },
   "edges": [
-    { "from": "N.cs#C::Run", "to": "N.cs#C::Other", "tier": "member" },
-    { "from": "N.cs#C::Run", "to": "N.cs#Helper::Work", "tier": "member" }
+    {
+      "from": "N.cs#C::Run",
+      "to": "N.cs#C::Other",
+      "tier": "member"
+    },
+    {
+      "from": "N.cs#C::Run",
+      "to": "N.cs#Helper::Work",
+      "tier": "member"
+    },
+    {
+      "from": "N.cs#C::Run",
+      "to": "N.cs#C::M",
+      "tier": "member"
+    }
   ]
 }

@@ -12,12 +12,21 @@ pub struct NativeSymbol {
     pub start_line: i32,
     pub end_line: i32,
     pub receiver: Option<String>,
+    /// Java/C#/C++ callables only: parameters a caller must pass.
+    pub param_min: Option<i32>,
+    /// Java/C#/C++ callables only: parameters a caller may pass; -1 = varargs.
+    pub param_max: Option<i32>,
 }
 
 #[napi(object)]
 pub struct NativeCallExpression {
     pub caller_name: String,
     pub callee_name: String,
+    /// Java/C#/C++ calls with an argument list: number of arguments passed.
+    pub arg_count: Option<i32>,
+    /// Java/C#/C++ calls: 1-based line of the call, so a call inside one of
+    /// several same-named callers (overloads) is attributed to its own one.
+    pub line: Option<i32>,
 }
 
 #[napi(object)]
@@ -128,6 +137,16 @@ struct LanguageConfig {
     /// Optional override for callee extraction when the call node's callee is
     /// not a single field (Java method_invocation: `name` + `object`/`super`).
     call_extract: Option<CallExtractFn>,
+    /// Languages that record call arity and callable parameter counts
+    /// (Java, C#, C++); None everywhere else.
+    arity: Option<ArityLang>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArityLang {
+    Java,
+    CSharp,
+    Cpp,
 }
 
 // ── Exported checks ──
@@ -388,6 +407,7 @@ fn python_config() -> LanguageConfig {
         error_fails_parse: false,
         blank_directives: false,
         call_extract: None,
+        arity: None,
     }
 }
 
@@ -459,6 +479,7 @@ fn go_config() -> LanguageConfig {
         error_fails_parse: false,
         blank_directives: false,
         call_extract: None,
+        arity: None,
     }
 }
 
@@ -613,6 +634,7 @@ fn rust_config() -> LanguageConfig {
         error_fails_parse: false,
         blank_directives: false,
         call_extract: None,
+        arity: None,
     }
 }
 
@@ -1253,6 +1275,7 @@ fn ruby_config() -> LanguageConfig {
         error_fails_parse: false,
         blank_directives: false,
         call_extract: None,
+        arity: None,
     }
 }
 
@@ -1634,6 +1657,7 @@ fn cpp_config(error_fails_parse: bool) -> LanguageConfig {
         error_fails_parse,
         blank_directives: false,
         call_extract: None,
+        arity: Some(ArityLang::Cpp),
     }
 }
 
@@ -2050,6 +2074,8 @@ fn walk_tree(
                                     call_expressions.push(NativeCallExpression {
                                         caller_name: def_name.clone(),
                                         callee_name: dec,
+                                        arg_count: None,
+                                        line: None,
                                     });
                                 }
                             }
@@ -2086,6 +2112,8 @@ fn walk_tree(
                         start_line: start_row as i32,
                         end_line: end_row as i32,
                         receiver: None,
+                        param_min: None,
+                        param_max: None,
                     });
                 }
             }
@@ -2112,6 +2140,8 @@ fn walk_tree(
                             start_line: start_row as i32,
                             end_line: end_row as i32,
                             receiver: None,
+                            param_min: None,
+                            param_max: None,
                         });
                     }
                 }
@@ -2180,6 +2210,7 @@ fn walk_tree(
                         .symbol_type_fn
                         .map(|f| f(&node, source, &context_stack))
                         .unwrap_or(rule.symbol_type);
+                    let (param_min, param_max) = symbol_arity(config.arity, &node, source);
                     symbols.push(NativeSymbol {
                         name: full_name.clone(),
                         symbol_type: sym_type.to_string(),
@@ -2187,6 +2218,8 @@ fn walk_tree(
                         start_line: start_row as i32,
                         end_line: end_row as i32,
                         receiver,
+                        param_min,
+                        param_max,
                     });
 
                     // Push context if this node establishes one.
@@ -2324,6 +2357,8 @@ fn walk_tree(
                             call_expressions.push(NativeCallExpression {
                                 caller_name: caller,
                                 callee_name: qualified_callee,
+                                arg_count: call_arg_count(config.arity, &node),
+                                line: config.arity.map(|_| node.start_position().row as i32 + 1),
                             });
                         }
                     }
@@ -2490,8 +2525,227 @@ fn extract_calls_in_node(
         call_expressions.push(NativeCallExpression {
             caller_name: caller_name.to_string(),
             callee_name: final_callee,
+            arg_count: call_arg_count(config.arity, &call_node),
+            line: config
+                .arity
+                .map(|_| call_node.start_position().row as i32 + 1),
         });
     }
+}
+
+// ── Arity (Java, C#, C++) ──
+// Parity with the WASM parser: see specs/arity.md. Other languages never
+// set paramMin/paramMax/argCount.
+
+fn is_comment_kind(kind: &str) -> bool {
+    matches!(kind, "comment" | "line_comment" | "block_comment")
+}
+
+/// Fold (required, optional, unbounded) counts into (paramMin, paramMax).
+fn arity_pair(min: i32, max: i32, unbounded: bool) -> (Option<i32>, Option<i32>) {
+    (Some(min), Some(if unbounded { -1 } else { max }))
+}
+
+/// (paramMin, paramMax) of a callable symbol node; (None, None) for
+/// non-callables, other languages, or when no parameter list is found.
+fn symbol_arity(lang: Option<ArityLang>, node: &Node, source: &[u8]) -> (Option<i32>, Option<i32>) {
+    match lang {
+        Some(ArityLang::Java) => match node.kind() {
+            "method_declaration" | "constructor_declaration" => java_param_arity(node),
+            _ => (None, None),
+        },
+        Some(ArityLang::CSharp) => match node.kind() {
+            "method_declaration"
+            | "constructor_declaration"
+            | "local_function_statement"
+            | "operator_declaration"
+            | "conversion_operator_declaration"
+            | "destructor_declaration"
+            | "delegate_declaration" => csharp_param_arity(node, source),
+            _ => (None, None),
+        },
+        Some(ArityLang::Cpp) => match node.kind() {
+            "function_definition" | "declaration" | "field_declaration" => {
+                cpp_param_arity(node, source)
+            }
+            _ => (None, None),
+        },
+        None => (None, None),
+    }
+}
+
+fn java_param_arity(node: &Node) -> (Option<i32>, Option<i32>) {
+    let Some(params) = node.child_by_field_name("parameters") else {
+        return (None, None);
+    };
+    let (mut min, mut max, mut unbounded) = (0, 0, false);
+    for i in 0..params.named_child_count() {
+        let Some(c) = params.named_child(i) else {
+            continue;
+        };
+        match c.kind() {
+            "formal_parameter" => {
+                min += 1;
+                max += 1;
+            }
+            "spread_parameter" => unbounded = true,
+            _ => {}
+        }
+    }
+    arity_pair(min, max, unbounded)
+}
+
+fn csharp_param_arity(node: &Node, source: &[u8]) -> (Option<i32>, Option<i32>) {
+    let Some(params) = node.child_by_field_name("parameters") else {
+        return (None, None);
+    };
+    let (mut min, mut max, mut unbounded, mut extension) = (0, 0, false, false);
+    let mut cursor = params.walk();
+    for c in params.children(&mut cursor) {
+        // tree-sitter-c-sharp 0.23 inlines `params T[] xs` (hidden
+        // _parameter_array) into the parameter_list: a bare `params` token.
+        if c.kind() == "params" {
+            unbounded = true;
+            continue;
+        }
+        if c.kind() != "parameter" {
+            continue;
+        }
+        let (mut is_params, mut has_default, mut is_this) = (false, false, false);
+        let mut pc = c.walk();
+        for gc in c.children(&mut pc) {
+            match gc.kind() {
+                "modifier" => match gc.utf8_text(source).unwrap_or("") {
+                    "params" => is_params = true,
+                    "this" => is_this = true,
+                    _ => {}
+                },
+                "params" => is_params = true,
+                "=" | "equals_value_clause" => has_default = true,
+                _ => {}
+            }
+        }
+        if is_this {
+            extension = true;
+        }
+        if is_params {
+            unbounded = true;
+        } else if has_default {
+            max += 1;
+        } else {
+            min += 1;
+            max += 1;
+        }
+    }
+    if extension {
+        min = (min - 1).max(0);
+    }
+    arity_pair(min, max, unbounded)
+}
+
+/// The symbol's own function_declarator: follow the `declarator` chain
+/// through pointer, reference and attributed declarators only.
+fn cpp_own_function_declarator<'a>(node: &Node<'a>) -> Option<Node<'a>> {
+    let mut cur = node.child_by_field_name("declarator");
+    while let Some(c) = cur {
+        match c.kind() {
+            "function_declarator" => return Some(c),
+            "pointer_declarator" => cur = c.child_by_field_name("declarator"),
+            "reference_declarator" | "attributed_declarator" => {
+                // Neither has a `declarator` field: take the inner declarator,
+                // skipping attributes.
+                let mut next = None;
+                for i in 0..c.named_child_count() {
+                    if let Some(gc) = c.named_child(i) {
+                        if !matches!(gc.kind(), "attribute_declaration" | "attribute_specifier")
+                            && !is_comment_kind(gc.kind())
+                        {
+                            next = Some(gc);
+                            break;
+                        }
+                    }
+                }
+                cur = next;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn cpp_param_arity(node: &Node, source: &[u8]) -> (Option<i32>, Option<i32>) {
+    let Some(params) =
+        cpp_own_function_declarator(node).and_then(|d| d.child_by_field_name("parameters"))
+    else {
+        return (None, None);
+    };
+    let mut named: Vec<Node> = Vec::new();
+    let mut unbounded = false;
+    let mut cursor = params.walk();
+    for c in params.children(&mut cursor) {
+        if !c.is_named() {
+            if c.kind() == "..." {
+                unbounded = true;
+            }
+            continue;
+        }
+        if !is_comment_kind(c.kind()) {
+            named.push(c);
+        }
+    }
+    // `(void)` declares no parameters.
+    if named.len() == 1 && named[0].kind() == "parameter_declaration" {
+        let p = named[0];
+        let void_type = p
+            .child_by_field_name("type")
+            .map(|t| t.kind() == "primitive_type" && t.utf8_text(source).unwrap_or("") == "void")
+            .unwrap_or(false);
+        if void_type && p.child_by_field_name("declarator").is_none() {
+            return arity_pair(0, 0, unbounded);
+        }
+    }
+    let (mut min, mut max) = (0, 0);
+    for c in named {
+        match c.kind() {
+            "parameter_declaration" => {
+                min += 1;
+                max += 1;
+            }
+            "optional_parameter_declaration" => max += 1,
+            "variadic_parameter_declaration" | "variadic_parameter" => unbounded = true,
+            _ => {}
+        }
+    }
+    arity_pair(min, max, unbounded)
+}
+
+/// argCount of a Java/C#/C++ call node with an argument list; None otherwise.
+fn call_arg_count(lang: Option<ArityLang>, call_node: &Node) -> Option<i32> {
+    let expected = match lang? {
+        ArityLang::Java => "method_invocation",
+        ArityLang::CSharp => "invocation_expression",
+        ArityLang::Cpp => "call_expression",
+    };
+    if call_node.kind() != expected {
+        return None;
+    }
+    let args = call_node.child_by_field_name("arguments")?;
+    if args.kind() != "argument_list" {
+        return None;
+    }
+    let mut n = 0;
+    for i in 0..args.named_child_count() {
+        if let Some(c) = args.named_child(i) {
+            let counts = match lang? {
+                ArityLang::CSharp => c.kind() == "argument",
+                _ => !is_comment_kind(c.kind()),
+            };
+            if counts {
+                n += 1;
+            }
+        }
+    }
+    Some(n)
 }
 
 // ── C# config (ported from csharpConfig in configs.ts) ──
@@ -2816,6 +3070,7 @@ fn csharp_config() -> LanguageConfig {
         error_fails_parse: false,
         blank_directives: true,
         call_extract: None,
+        arity: Some(ArityLang::CSharp),
     }
 }
 
@@ -3230,6 +3485,7 @@ fn java_config() -> LanguageConfig {
         error_fails_parse: false,
         blank_directives: false,
         call_extract: Some(java_call_name),
+        arity: Some(ArityLang::Java),
     }
 }
 
