@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-18
+
 ### Added
 
 - `.sql` files are indexed. Each `CREATE` table, view, function, procedure, trigger, index, type, sequence, schema or package becomes a symbol with its own line range, and so does `ALTER VIEW`, `FUNCTION`, `PROCEDURE` or `TRIGGER` (as written in T-SQL migrations), so `code_query` finds `get_customer_total` or `dbo.ArchiveOrders` by name; T-SQL `GO` batches and MySQL `DELIMITER` blocks are handled. The rest of the file (inserts, grants, `ALTER TABLE`) is indexed as plain text. SQL symbols have no call edges. Existing projects pick up their `.sql` files on the next `openez index` or query.
@@ -579,7 +581,8 @@ Remediation release — index/graph correctness, data protection, and web flow f
 
 [1.5.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.4.0...v1.5.0
 [1.6.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.5.0...v1.6.0
-[Unreleased]: https://github.com/asta-nguyen/openez-graph/compare/v1.9.1...HEAD
+[Unreleased]: https://github.com/asta-nguyen/openez-graph/compare/v1.10.0...HEAD
+[1.10.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.9.1...v1.10.0
 [1.9.1]: https://github.com/asta-nguyen/openez-graph/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.7.1...v1.8.0
