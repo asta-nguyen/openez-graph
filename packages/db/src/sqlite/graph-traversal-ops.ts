@@ -64,7 +64,8 @@ export function createGraphTraversalOps(native: NativeDatabase, _stmts: GraphStm
       )
       .all(...forms, ...fileArgs, Math.max(1, limit)) as Array<Record<string, unknown>>;
     if (exact.length > 0 || label.includes(".") || label.includes("::")) return exact;
-    if (!/^[A-Za-z_$][\w$]*$/.test(label)) return [];
+    // Ruby method names may end in `?`, `!` or `=` (`admin?`, `save!`).
+    if (!/^[A-Za-z_$][\w$]*[?!=]?$/.test(label)) return [];
     const name = globLiteral(label);
     return native
       .prepare(

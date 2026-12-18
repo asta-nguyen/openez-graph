@@ -135,14 +135,17 @@ describe("zig calls through self.field with a declared type", () => {
         "",
         "pub const Service = struct {",
         "    store: Store,",
+        "    cache: Cache,",
         "",
         "    pub fn run(self: *Service, holder: *Holder) void {",
         "        self.store.save();",
         "        holder.cache.save();",
+        "        self.cache.save();",
         "    }",
         "};",
       ),
     });
-    expect(edges).toEqual([]);
+    // Only the control call, which proves the file was indexed.
+    expect(edges).toEqual(["src/service.zig#Service::run -> src/cache.zig#Cache::save"]);
   });
 });

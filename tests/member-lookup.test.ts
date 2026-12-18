@@ -168,7 +168,66 @@ describe("member lookups by bare name", () => {
       hops: 1,
       limit: 10,
     });
-    expect(byHash.symbol?.label).not.toBe("Engine::start");
+    expect(byHash.symbol).toBeUndefined();
+  });
+
+  it("reads a Windows path:line in code_query", async () => {
+    write(
+      "src/OrderService.cs",
+      [
+        "namespace Shop;",
+        "public class OrderService",
+        "{",
+        "    public void Create(int amount) { Validate(amount); }",
+        "    public void Validate(int amount) { }",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    await index();
+    expect(await query("src\\OrderService.cs:5")).toContain(
+      "[symbol: OrderService::Validate | src/OrderService.cs:5]",
+    );
+  });
+
+  it("gives no symbol card for a bare name that more than 10 members share", async () => {
+    for (let n = 0; n < 11; n++) {
+      write(
+        `src/Handler${n}.cs`,
+        `namespace Shop;\npublic class Handler${n}\n{\n    public void Handle(int id) { }\n}\n`,
+      );
+    }
+    await index();
+    expect(await query("Handle")).not.toContain("[symbol:");
+
+    // Ten members still get a card.
+    fs.rmSync(path.join(workspaceRoot, "src/Handler10.cs"));
+    await indexWorkspace({ workspaceId });
+    await ensureGraphReady(workspaceId);
+    expect(await query("Handle")).toContain("[symbol: Handler");
+  });
+
+  it("finds a Ruby method whose name ends in ? or ! by its bare name", async () => {
+    write(
+      "app/user.rb",
+      [
+        "class User",
+        "  def admin?",
+        "    true",
+        "  end",
+        "",
+        "  def save!",
+        "    admin?",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    await index();
+    const admin = await codeContext({ workspaceId, symbolOrPath: "admin?", hops: 1, limit: 10 });
+    expect(admin.symbol?.label).toBe("User::admin?");
+    const save = await codeContext({ workspaceId, symbolOrPath: "save!", hops: 1, limit: 10 });
+    expect(save.symbol?.label).toBe("User::save!");
   });
 
   it("finds both spellings of a qualified name when one spelling matches exactly", async () => {
@@ -295,6 +354,18 @@ describe("member lookups by bare name", () => {
     await index();
     const answer = await query("bad amount exception");
     expect(answer).toMatch(/\n12\t\s+if \(amount <= 0\)/);
+  });
+
+  it("looks up every table of a schema with more than 30", async () => {
+    write(
+      "db/schema.sql",
+      Array.from({ length: 31 }, (_, n) => `CREATE TABLE table_${n + 1} (id int);`).join("\n") +
+        "\n",
+    );
+    await index();
+    const last = await codeContext({ workspaceId, symbolOrPath: "table_31", hops: 1, limit: 10 });
+    expect(last.symbol?.label).toBe("table_31");
+    expect(last.symbol?.startLine).toBe(31);
   });
 
   it("indexes .sql files with their CREATE statements as symbols", async () => {
