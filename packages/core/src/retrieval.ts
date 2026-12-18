@@ -333,6 +333,36 @@ async function exactSymbolSearch(rootPath: string, query: string): Promise<Chunk
 const FILE_NAME_LIMIT = 10;
 const COMMON_FILE_NAME_FILES = 2;
 
+// Project and build files are named after the project they build (Ordering.API.csproj,
+// build.gradle in an `orders` module) and repeat its module words in a few short lines, so a
+// question about the code ("how is an order created") matches them by file name and by BM25 as
+// well as the code they build. Unless the question is about the build, the file name stage skips
+// them and full-text search ranks them as non-code files at half weight (`demoteProjectFiles`,
+// which names the same extensions in SQL).
+const PROJECT_FILE = /\.(?:csproj|gradle|xml)$/i;
+// Compared with queryTerms output, which drops plural endings ("packages" -> "package").
+const BUILD_WORDS = new Set([
+  "build",
+  "csproj",
+  "dependencie",
+  "dependency",
+  "gradle",
+  "maven",
+  "msbuild",
+  "nuget",
+  "package",
+  "plugin",
+  "pom",
+  "reference",
+  "sdk",
+  "xml",
+]);
+
+// Lowercased first: queryTerms drops plural endings only from lowercase words.
+function asksAboutBuild(query: string): boolean {
+  return queryTerms(query.toLowerCase()).some((term) => BUILD_WORDS.has(term));
+}
+
 // Words of a path segment: camelCase, snake_case, kebab-case and dots split, lowercased.
 const pathWords = (segment: string) =>
   segment
@@ -387,6 +417,7 @@ async function fileNameSearch(
   rootPath: string,
   generation: number | undefined,
   query: string,
+  aboutBuild: boolean,
 ): Promise<ChunkHit[]> {
   const terms = queryTerms(query).map((term) => term.toLowerCase());
   if (terms.length === 0) return [];
@@ -396,6 +427,7 @@ async function fileNameSearch(
   const named = (words: string[]) =>
     words.filter((word) => terms.some((term) => namesWord(term, word))).length;
   const matches = files.flatMap((file) => {
+    if (!aboutBuild && PROJECT_FILE.test(file.path)) return [];
     const nameHits = named(file.nameWords);
     const dirHits = named(file.dirWords);
     const coverage = file.nameWords.length === 0 ? 0 : nameHits / file.nameWords.length;
@@ -694,15 +726,17 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
   console.error(
     `[retrieval] query: "${input.query}" | fts_limit=${retrieval.textLimit} vector_limit=${retrieval.vectorLimit}`,
   );
+  const aboutBuild = asksAboutBuild(input.query);
   const [ftsResults, vectorResults, exactResults, fileNameResults, relationResults] =
     await Promise.all([
-      repo.fullTextSearch(input.query, retrieval.textLimit),
+      repo.fullTextSearch(input.query, retrieval.textLimit, { demoteProjectFiles: !aboutBuild }),
       vectorSearch(workspace.rootPath, input.query, retrieval.vectorLimit),
       exactSymbolSearch(workspace.rootPath, input.query),
       fileNameSearch(
         workspace.rootPath,
         workspace.indexingStatus === "running" ? undefined : workspace.indexGeneration,
         input.query,
+        aboutBuild,
       ),
       relationSearch(workspace.rootPath, input.query),
     ]);
