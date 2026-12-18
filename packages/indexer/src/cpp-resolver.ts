@@ -63,6 +63,9 @@ export interface CppResolver {
     callerName: string;
     calleeName: string;
     argCount?: number;
+    /** 1-based line of the call: picks the caller among same-named
+     *  overloads, so only that body's locals type the receiver. */
+    line?: number;
   }): CppCallTarget[];
 }
 
@@ -187,6 +190,17 @@ export function createCppResolver(options: {
     return null;
   }
 
+  /** One definition plus one declaration whose parameter maximums differ are
+   *  two overloads, not a declaration/definition pair (default arguments
+   *  live on the declaration, so only the minimum may differ in a pair). */
+  function splitPair(members: GroupMember[]): boolean {
+    if (members.length !== 2) return false;
+    const [a, b] = members;
+    if (a.isDefinition === b.isDefinition) return false;
+    if (a.paramMin == null || b.paramMin == null) return false;
+    return (a.paramMax ?? -1) !== (b.paramMax ?? -1);
+  }
+
   /** The unique target, else (overloads) the members that fit `argCount`:
    *  the unique one among them, or every fitting definition, or every
    *  fitting declaration when none is defined. */
@@ -194,7 +208,7 @@ export function createCppResolver(options: {
     const toTargets = (list: GroupMember[]) =>
       list.map((m) => ({ filePath: m.file, symbolName: m.name, index: m.index }));
     const unique = uniqueMember(members);
-    if (unique) return toTargets([unique]);
+    if (unique && (argCount == null || !splitPair(members))) return toTargets([unique]);
     if (argCount == null) return [];
     const fitting = members.filter((m) => arityFits(m, argCount));
     const narrowed = uniqueMember(fitting);
@@ -353,11 +367,16 @@ export function createCppResolver(options: {
 
   const receiverCache = new Map<string, ReceiverKind>();
   /** What `name` is inside the caller's body (every definition of it). */
-  function receiverKind(file: string, callerName: string, name: string): ReceiverKind {
-    const key = `${file}\u0000${callerName}\u0000${name}`;
+  function receiverKind(
+    file: string,
+    callerName: string,
+    name: string,
+    line: number | undefined,
+  ): ReceiverKind {
+    const key = `${file}\u0000${callerName}\u0000${name}\u0000${line ?? ""}`;
     const cached = receiverCache.get(key);
     if (cached) return cached;
-    const texts = callerBodies(file, callerName);
+    const texts = callerBodies(file, callerName, line);
     const kind: ReceiverKind = texts
       ? classifyReceiver(texts, name, sourceFor(file)!.templateParams)
       : { kind: "unknown" };
@@ -366,15 +385,27 @@ export function createCppResolver(options: {
   }
 
   const bodiesCache = new Map<string, CallerBody[] | null>();
-  /** Blanked text of every definition of `callerName` in `file`. */
-  function callerBodies(file: string, callerName: string): CallerBody[] | null {
-    const key = `${file}\u0000${callerName}`;
+  /** Blanked text of every definition of `callerName` in `file`, or only the
+   *  innermost one whose lines hold `line` when overloads share the name. */
+  function callerBodies(
+    file: string,
+    callerName: string,
+    line: number | undefined,
+  ): CallerBody[] | null {
+    const key = `${file}\u0000${callerName}\u0000${line ?? ""}`;
     let texts = bodiesCache.get(key);
     if (texts !== undefined) return texts;
     texts = null;
-    const bodies = (symbolsByFile.get(file) ?? []).filter(
+    let bodies = (symbolsByFile.get(file) ?? []).filter(
       (s) => s.name === callerName && (s.symbolType === "method" || s.symbolType === "function"),
     );
+    if (line != null && bodies.length > 1) {
+      const holding = bodies.filter(
+        (b) => b.startLine != null && b.endLine != null && b.startLine <= line && line <= b.endLine,
+      );
+      holding.sort((a, b) => a.endLine! - a.startLine! - (b.endLine! - b.startLine!));
+      if (holding.length > 0) bodies = [holding[0]!];
+    }
     const source = bodies.length > 0 ? sourceFor(file) : null;
     if (source && bodies.every((b) => b.startLine && b.endLine)) {
       texts = bodies.map((b) =>
@@ -392,9 +423,10 @@ export function createCppResolver(options: {
     member: string,
     scopes: string[],
     argCount: number | undefined,
+    line: number | undefined,
   ): CppCallTarget[] {
     if (receiver === "this") return [];
-    const kind = receiverKind(file, callerName, receiver);
+    const kind = receiverKind(file, callerName, receiver, line);
     if (kind.kind === "member") return resolveFieldCall(file, receiver, member, scopes, argCount);
     if (kind.kind !== "local") return [];
     const visible = visibleFiles(file);
@@ -410,6 +442,7 @@ export function createCppResolver(options: {
     callerName: string;
     calleeName: string;
     argCount?: number;
+    line?: number;
   }): CppCallTarget[] {
     const callee = call.calleeName;
     if (!callee) return [];
@@ -443,6 +476,7 @@ export function createCppResolver(options: {
         parts[1]!,
         scopes,
         argCount,
+        call.line,
       );
     }
 

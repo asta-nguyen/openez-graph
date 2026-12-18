@@ -1120,4 +1120,16 @@ describe("csharp-resolver per-level lookup precedence", () => {
       name: "Thing::F",
     });
   });
+  test("global:: call to a type in two project roots stays ambiguous with an argument count", async () => {
+    const util = `namespace Acme.Util { public static class Helper { public static void Add(int a, int b) { } } }`;
+    const root = makeWorkspace({
+      "A/A.csproj": "<Project />",
+      "A/u.cs": util,
+      "A/c.cs": `namespace Acme.A { public class C { public void Run() { global::Acme.Util.Helper.Add(1, 2); } } }`,
+      "B/B.csproj": "<Project />",
+      "B/u.cs": util,
+    });
+    const r = await resolverFor(root);
+    expect(r.resolveCallTargets("A/c.cs", "C::Run", "global::Acme.Util.Helper.Add", 2)).toEqual([]);
+  });
 });

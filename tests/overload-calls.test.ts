@@ -226,4 +226,38 @@ public:
       "Service::run#1 -> area#2",
     ]);
   });
+  test("cpp: a declaration and a definition with different parameter counts are two overloads", async () => {
+    const edges = await edgesOnBothPaths({
+      "src/math.cpp": `int scale(int a);
+int pad(int a, int b = 0);
+int scale(int a, int b) { return a * b; }
+int pad(int a, int b) { return a + b; }
+int use() { return scale(4) + pad(1); }
+`,
+    });
+    expect(edges).toEqual(["use#1 -> pad#2", "use#1 -> scale#1"]);
+  });
+  test("cpp: an overloaded caller types its receiver from its own body", async () => {
+    const edges = await edgesOnBothPaths({
+      "src/shapes.cpp": `struct Box { void open() {} };
+struct Bag { void zip() {} };
+void pack(int n) { Box x; x.open(); }
+void pack(double d) { Bag x; x.zip(); }
+`,
+    });
+    expect(edges).toEqual(["pack#1 -> Box::open#1", "pack#2 -> Bag::zip#1"]);
+  });
+  test("a caller that calls an overload for certain is not marked by its ambiguous calls", async () => {
+    const edges = await edgesOnBothPaths({
+      "src/app/Sum.java": `package app;
+
+public class Sum {
+    static int add(int a) { return a; }
+    static int add(int... xs) { return 0; }
+    static int go() { return add(1, 2) + add(1); }
+}
+`,
+    });
+    expect(edges).toEqual(["Sum::go#1 -> Sum::add#1 (of 2)", "Sum::go#1 -> Sum::add#2"]);
+  });
 });

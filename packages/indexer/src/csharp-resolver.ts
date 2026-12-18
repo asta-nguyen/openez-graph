@@ -913,6 +913,7 @@ export function createCSharpResolver(
     if (isGlobal) {
       // global::Ns.Type.M — ns-rooted only.
       const targets = new Map<string, MemberCandidate>();
+      const owners = new Set<string>();
       const mids = segs.slice(0, -1);
       const member = segs[segs.length - 1];
       for (let i = mids.length - 1; i >= 1; i--) {
@@ -930,12 +931,17 @@ export function createCSharpResolver(
           alive = current.length > 0;
         }
         if (alive) {
-          for (const t of memberTargets(current, member)) {
-            targets.set(`${t.filePath}\0${t.name}\0${t.index}`, t);
+          for (const ident of current) {
+            const found = memberTargets([ident], member);
+            if (found.length > 0) owners.add(ident.key);
+            for (const t of found) targets.set(`${t.filePath}\0${t.name}\0${t.index}`, t);
           }
         }
       }
-      return pick([...targets.values()]);
+      // Members of more than one type identity (the same type in two project
+      // roots, or two namespace splits) are ambiguous: overload narrowing only
+      // applies within one type.
+      return owners.size > 1 ? [] : pick([...targets.values()]);
     }
 
     return pick(resolveQualifiedMember(ctx, dotted));

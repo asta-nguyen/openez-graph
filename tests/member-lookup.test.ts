@@ -279,6 +279,15 @@ describe("member lookups by bare name", () => {
     // Check(1) fits both one-parameter overloads; Check(1, 2) fits neither.
     expect(card).toContain("Validator::Both (fits 2 overloads)");
     expect(card).not.toContain("Validator::Neither");
+    const result = await codeQuery({
+      workspaceId,
+      query: "Check",
+      recordMetrics: false,
+      ensureGraph: ensureGraphReady,
+    });
+    expect(result.symbol?.callers).toContainEqual(
+      expect.objectContaining({ label: "Validator::Both", overloads: 2 }),
+    );
   });
 
   it("numbers C# snippets in search results", async () => {

@@ -102,7 +102,15 @@ function parseJson(value: unknown): Record<string, unknown> {
 const MAX_OTHER_DEFINITIONS = 20;
 /** Java, C# and C++ files: the indexer links calls to the overloads whose
  *  parameter count fits the call (see overload-arity.ts in the indexer). */
-const ARITY_OVERLOAD_PATH = /\.(java|cs|csx|cpp|cc|cxx|c\+\+|hpp|hh|hxx|h\+\+|h|C)$/;
+const ARITY_OVERLOAD_EXTENSIONS = /^\.(java|cs|csx|cpp|cc|cxx|c\+\+|hpp|hh|hxx|h\+\+|h)$/;
+/** Extensions match case-insensitively, as the indexer's language detection
+ *  does, except `.C` (C++) versus `.c` (C). */
+function isArityOverloadPath(filePath: string): boolean {
+  const dot = filePath.lastIndexOf(".");
+  if (dot < 0) return false;
+  const extension = filePath.slice(dot);
+  return extension === ".C" || ARITY_OVERLOAD_EXTENSIONS.test(extension.toLowerCase());
+}
 
 export async function codeContext(input: {
   workspaceId: string;
@@ -530,7 +538,7 @@ export async function symbolCard(input: {
     }
     if (overloads.length > 0) {
       head.push(
-        ARITY_OVERLOAD_PATH.test(symbol.path ?? "")
+        isArityOverloadPath(symbol.path ?? "")
           ? "Calls are linked to every overload whose parameter count fits; a caller marked (fits N overloads) may call another of them."
           : "Calls to an overloaded name are not linked to one overload, so callers can be missing.",
       );

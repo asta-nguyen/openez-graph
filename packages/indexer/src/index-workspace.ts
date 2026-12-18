@@ -2980,6 +2980,7 @@ export async function buildGraphGeneration(
           callerName: call.callerName,
           calleeName: call.calleeName,
           argCount: call.argCount,
+          line: call.line,
         }) ?? [],
       );
     } else if (isRustCaller) {
@@ -3119,11 +3120,22 @@ export async function buildGraphGeneration(
     }
   }
 
-  const uniqueEdges = [
-    ...new Map(
-      allEdges.map((edge) => [`${edge.fromNodeId}\0${edge.toNodeId}\0${edge.type}`, edge]),
-    ).values(),
-  ];
+  // One edge per (from, to, type), the last one winning — except that a call
+  // edge which several overloads could also explain never replaces one with
+  // fewer candidates: a caller that calls the target for certain once is not
+  // marked as "fits N overloads" because another of its calls was ambiguous.
+  const overloadCount = (edge: (typeof allEdges)[number]): number => {
+    const match = edge.type === "calls" ? /"overloads":(\d+)/.exec(edge.metadata ?? "") : null;
+    return match ? Number(match[1]) : 1;
+  };
+  const edgesByKey = new Map<string, (typeof allEdges)[number]>();
+  for (const edge of allEdges) {
+    const key = `${edge.fromNodeId}\0${edge.toNodeId}\0${edge.type}`;
+    const previous = edgesByKey.get(key);
+    if (previous && overloadCount(previous) < overloadCount(edge)) continue;
+    edgesByKey.set(key, edge);
+  }
+  const uniqueEdges = [...edgesByKey.values()];
   const published = repo.replaceGraphArtifacts({
     buildEpoch,
     nodes: allNodeInputs.map((node, index) => ({ ...node, id: nodeIds[index] })),
