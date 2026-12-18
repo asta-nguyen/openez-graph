@@ -184,6 +184,25 @@ public:
     ]);
   });
 
+  test("a local declared after a string holding // still shadows the field", async () => {
+    const edges = await edgesOnBothPaths({
+      "src/store.hpp": STORE_H,
+      "src/service.cpp": `#include "store.hpp"
+using namespace app;
+class Service {
+  app::Disk x;
+public:
+  void run() {
+    const char* url = "https://example.com"; Cache x;
+    x.save();
+  }
+};
+`,
+    });
+    // The local `x` hides the `Disk` field, so nothing links to `Disk::save`.
+    expect(edges).toEqual([]);
+  });
+
   test("unknown, ambiguous or shadowed receivers give no edge", async () => {
     const edges = await edgesOnBothPaths({
       "src/store.hpp": STORE_H,

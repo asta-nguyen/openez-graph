@@ -165,10 +165,11 @@ service_account*.json
 serviceaccount*.json
 `;
 
-// Extensions of files that are code or prose, never a key or a settings file.
+// Extensions of files that are code or prose, never a key or a settings file. `.sql` is left
+// out: a key backup such as `id_ed25519.backup.sql` is more likely than SQL named like a key.
 const SOURCE_EXTENSIONS = new Set(
   [
-    ...codeExtensions.keys(),
+    ...[...codeExtensions.keys()].filter((ext) => ext !== ".sql"),
     ...markdownExtensions,
     ...styleExtensions.keys(),
     ...templateExtensions.keys(),

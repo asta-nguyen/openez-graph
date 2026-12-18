@@ -168,6 +168,7 @@ describe("scanWorkspaceFiles", () => {
         "certs/server.KEY",
         "keys/id_rsa",
         "keys/id_ed25519_work",
+        "keys/id_ed25519.backup.sql",
         "infra/prod.tfvars",
         "infra/terraform.tfstate",
         "infra/terraform.tfstate.backup",

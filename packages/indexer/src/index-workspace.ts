@@ -175,7 +175,8 @@ function indexLeaseExpiry(): string {
 /**
  * Native tree-sitter parser surface used by the indexer. The native extension
  * is optional (platform-specific .node binary); when unavailable the indexer
- * falls back to the WASM/regex parsers and tags cache rows `fallback-v9`.
+ * falls back to the WASM/regex parsers and tags cache rows
+ * `PARSER_VERSION_FALLBACK`.
  */
 export interface NativeParser {
   readonly id: "native-v9";
@@ -207,10 +208,10 @@ let _nativeParser: NativeParser | null | undefined;
 /**
  * Resolve the native tree-sitter parser once and cache the result. Returns
  * `null` when the platform-specific native extension is unavailable — callers
- * then fall back to the registry parsers and tag cached rows `fallback-v9`.
+ * then fall back to the registry parsers and tag cached rows `PARSER_VERSION_FALLBACK`.
  * The resolved capability also drives parsed_documents cache validation: a
  * cache row is only reused when its `parser_version` matches the parser that
- * the current capability would use (`native-v9` vs `fallback-v9`).
+ * the current capability would use (`PARSER_VERSION_NATIVE` vs `PARSER_VERSION_FALLBACK`).
  */
 export function resolveNativeParser(): NativeParser | null {
   if (isNativeDisabled()) return null;
@@ -1818,8 +1819,8 @@ export async function buildGraphGeneration(
   // ── Parse native docs (Python/Go/Rust/Ruby/Java) with native batch, fallback to parseDocument ──
   if (nativeDocs.length > 0) {
     // Resolve the native parser capability once. The expected cache version
-    // for native-language docs depends on this: `native-v9` when the native
-    // extension is available, `fallback-v9` when it is not (the fallback
+    // for native-language docs depends on this: `PARSER_VERSION_NATIVE` when the native
+    // extension is available, `PARSER_VERSION_FALLBACK` when it is not (the fallback
     // parser would re-parse them). A cache row is only reused when both the
     // content hash AND this expected version match.
     const nativeCapability = resolveNativeParser();
@@ -2272,8 +2273,8 @@ export async function buildGraphGeneration(
       metadata: JSON.stringify({ path: filePath, language }),
     });
 
-    // Symbol nodes (cap 30 for non-OXC languages; Go, Python, Ruby, Rust,
-    // and C# are uncapped).
+    // Symbol nodes (cap 30 for non-OXC languages; Go, Python, Ruby, Rust, C#,
+    // C++, Java and SQL are uncapped, so a schema's 31st table can be looked up).
     const isOxcFile = OXC_GRAPH_LANGUAGES.has(language);
     const uncapped =
       isOxcFile ||
@@ -2284,6 +2285,7 @@ export async function buildGraphGeneration(
       language === "csharp" ||
       language === "cpp" ||
       language === "java" ||
+      language === "sql" ||
       UNIQUE_RESOLVER_LANGUAGES.has(language);
     const symbols = uncapped ? parsed.definedSymbols : parsed.definedSymbols.slice(0, 30);
     const symNodeStart = allNodeInputs.length;
