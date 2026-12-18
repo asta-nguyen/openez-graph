@@ -87,6 +87,32 @@ export const scriptExtensions = new Map<string, string>([
 
 export const markdownExtensions = new Set([".md", ".mdx"]);
 
+// Markup, templates, project files and scripts that no grammar here parses.
+// They are kept searchable as plain text, cut into line windows, with no
+// symbols or calls.
+export const textExtensions = new Map<string, string>([
+  [".html", "html"],
+  [".htm", "html"],
+  [".vue", "vue"],
+  [".svelte", "svelte"],
+  [".razor", "razor"],
+  [".cshtml", "razor"],
+  [".xaml", "xaml"],
+  [".csproj", "msbuild"],
+  [".xml", "xml"],
+  [".gradle", "gradle"],
+  [".proto", "protobuf"],
+  [".sh", "shell"],
+  [".bash", "shell"],
+  [".dockerfile", "dockerfile"],
+]);
+
+// Files with no extension that are kept as text, matched by exact name.
+export const textFileNames = new Map<string, string>([["Dockerfile", "dockerfile"]]);
+
+/** Languages read as plain text (see `textExtensions` and `textFileNames`). */
+export const TEXT_LANGUAGES = new Set([...textExtensions.values(), ...textFileNames.values()]);
+
 export interface LanguageInfo {
   kind: "markdown" | "code" | "config" | "text";
   language: string | null;
@@ -122,6 +148,13 @@ export function inferDocumentKind(filePath: string): LanguageInfo {
   if (configExtensions.has(extension)) {
     return { kind: "config", language: configExtensions.get(extension) ?? null, extension };
   }
+
+  if (textExtensions.has(extension)) {
+    return { kind: "code", language: textExtensions.get(extension) ?? null, extension };
+  }
+
+  const textName = textFileNames.get(path.basename(filePath));
+  if (textName) return { kind: "code", language: textName, extension };
 
   return { kind: "text", language: extension.slice(1) || null, extension };
 }

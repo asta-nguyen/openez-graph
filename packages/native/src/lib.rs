@@ -32,11 +32,18 @@ pub fn scan_workspace_fast(root_path: String, allowed_extensions: Vec<String>) -
         if let Ok(entry) = result {
             if entry.file_type().map_or(false, |ft| ft.is_file()) {
                 let path = entry.path();
-                if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
-                    let dot_ext = format!(".{}", ext);
-                    if ext_set.contains(&dot_ext) {
-                        entries.push(path.to_path_buf());
-                    }
+                // An allowed entry is an extension (`.ts`) or, without a
+                // leading dot, an exact file name (`Dockerfile`).
+                let by_ext = path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|ext| ext_set.contains(&format!(".{}", ext)));
+                let by_name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|name| ext_set.contains(name));
+                if by_ext || by_name {
+                    entries.push(path.to_path_buf());
                 }
             }
         }
