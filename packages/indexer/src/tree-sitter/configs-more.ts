@@ -1,4 +1,4 @@
-import type { Node } from "web-tree-sitter";
+import { Query, type Node } from "web-tree-sitter";
 
 import { cppFunctionName, cppTypeName, extractCppImports } from "./configs";
 import type { LanguageConfig } from "./parse";
@@ -78,6 +78,169 @@ function localType(callNode: Node, name: string, rules: LocalTypeRules): string 
   return types.size === 1 && type ? type : null;
 }
 
+// ── Field types ──
+
+interface FieldTypeRules {
+  /** Type declarations whose fields their members reach. */
+  typeNodes: ReadonlySet<string>;
+  /** Body nodes of those declarations that hold the members. */
+  bodies: ReadonlySet<string>;
+  /** Node types that may stand between a call and its type's member, and whether one does:
+   *  there `this` or a bare name may mean something else. */
+  barrierTypes: readonly string[];
+  barrier: (node: Node) => boolean;
+  /** Field name → declared type (null when not certain) for one type declaration. */
+  fields: (typeNode: Node) => Map<string, string | null>;
+  /** A query capturing each identifier that binds a local name (parameter, variable, loop
+   *  or catch variable). */
+  bindings: string;
+  /** Nodes outside a member that still bind its locals (Dart's signature before its body). */
+  memberExtras?: (member: Node) => Array<Node | null>;
+  /** Declarations that make a type name stand for another type (`typealias Store = Db`). */
+  aliases: RegExp;
+}
+
+const aliasCache = new WeakMap<object, Set<string>>();
+
+/** Names this file declares as aliases of other types. */
+function typeAliases(node: Node, pattern: RegExp): Set<string> {
+  let aliases = aliasCache.get(node.tree);
+  if (!aliases) {
+    aliases = new Set();
+    for (const match of node.tree.rootNode.text.matchAll(pattern)) aliases.add(match[1]);
+    aliasCache.set(node.tree, aliases);
+  }
+  return aliases;
+}
+
+/** `List<Store>` → `List`, `a.b.Store` → `Store`, `Store?` / `*Store` → `Store`. */
+function plainTypeName(text: string | null | undefined): string | null {
+  const name = text
+    ?.replace(/<[\s\S]*$/, "")
+    .replace(/[?!*\s]/g, "")
+    .replace(/^const/, "")
+    .split(/\.|::/)
+    .pop();
+  return name && UPPER_IDENTIFIER.test(name) ? name : null;
+}
+
+/** Record a field's type; a second declaration with another type makes it unknown. */
+function noteField(fields: Map<string, string | null>, name: string, type: string | null): void {
+  fields.set(name, fields.has(name) && fields.get(name) !== type ? null : type);
+}
+
+const sameNode = (a: Node | null | undefined, b: Node | null | undefined) =>
+  Boolean(
+    a && b && a.startIndex === b.startIndex && a.endIndex === b.endIndex && a.type === b.type,
+  );
+
+/** Type parameter names written in a type declaration's header (`class Box<T>`). */
+function headerTypeParameters(typeNode: Node, body: Node | null): Set<string> {
+  const header = body
+    ? typeNode.text.slice(0, body.startIndex - typeNode.startIndex)
+    : typeNode.text.split("{")[0];
+  const match = /<([^{]*)>/.exec(header);
+  return new Set(match ? (match[1].match(/[A-Za-z_][\w]*/g) ?? []) : []);
+}
+
+interface Range {
+  start: number;
+  end: number;
+}
+
+interface TreeFields {
+  /** Field types per type declaration, keyed by its start offset. */
+  fields: Map<number, Map<string, string | null>>;
+  /** Whether a barrier node stops field lookups, keyed by its start offset. */
+  barriers: Map<number, boolean>;
+  /** Every binding identifier in the tree, found once. */
+  bound?: Array<{ start: number; name: string }>;
+  /** Bound names per member, keyed by its start offset. */
+  bindings: Map<number, Set<string>>;
+}
+
+/** Lookups for one tree, built lazily once per rule set. */
+const treeFieldsCache = new WeakMap<object, Map<FieldTypeRules, TreeFields>>();
+
+function treeFields(node: Node, rules: FieldTypeRules): TreeFields {
+  let byRules = treeFieldsCache.get(node.tree);
+  if (!byRules) treeFieldsCache.set(node.tree, (byRules = new Map()));
+  let cached = byRules.get(rules);
+  if (!cached) {
+    cached = { fields: new Map(), barriers: new Map(), bindings: new Map() };
+    byRules.set(rules, cached);
+  }
+  return cached;
+}
+
+/** Binding queries per grammar, compiled once. */
+const bindingQueries = new WeakMap<object, Map<string, Query>>();
+
+function bindingQuery(node: Node, rules: FieldTypeRules): Query {
+  const language = node.tree.language;
+  let queries = bindingQueries.get(language);
+  if (!queries) bindingQueries.set(language, (queries = new Map()));
+  let query = queries.get(rules.bindings);
+  if (!query) {
+    query = new Query(language, rules.bindings);
+    queries.set(rules.bindings, query);
+  }
+  return query;
+}
+
+const contains = (outer: Range, start: number, end: number) =>
+  outer.start <= start && end <= outer.end;
+
+/**
+ * The declared type of field `name` of the type around `callNode`, or null. A bare receiver
+ * (`store.save()`) also needs no local, parameter or loop variable of that name in the member.
+ */
+function fieldType(
+  callNode: Node,
+  name: string,
+  explicitSelf: boolean,
+  rules: FieldTypeRules,
+): string | null {
+  const cache = treeFields(callNode, rules);
+  // Walk up to the member of the innermost type's body that holds the call.
+  let owner: Node | null = null;
+  let member: Node = callNode;
+  for (let node = callNode.parent; node; member = node, node = node.parent) {
+    if (rules.bodies.has(node.type) && node.parent && rules.typeNodes.has(node.parent.type)) {
+      owner = node.parent;
+      break;
+    }
+    if (!rules.barrierTypes.includes(node.type)) continue;
+    let blocks = cache.barriers.get(node.startIndex);
+    if (blocks === undefined) cache.barriers.set(node.startIndex, (blocks = rules.barrier(node)));
+    if (blocks) return null;
+  }
+  if (!owner) return null;
+  let fields = cache.fields.get(owner.startIndex);
+  if (!fields) cache.fields.set(owner.startIndex, (fields = rules.fields(owner)));
+  const type = fields.get(name);
+  if (!type || typeAliases(callNode, rules.aliases).has(type)) return null;
+  if (explicitSelf) return type;
+
+  let bound = cache.bindings.get(member.startIndex);
+  if (!bound) {
+    cache.bound ??= bindingQuery(callNode, rules)
+      .captures(callNode.tree.rootNode)
+      .map((capture) => ({ start: capture.node.startIndex, name: capture.node.text }));
+    const ranges: Range[] = [];
+    for (const node of [member, ...(rules.memberExtras?.(member) ?? [])]) {
+      if (node) ranges.push({ start: node.startIndex, end: node.endIndex });
+    }
+    bound = new Set(
+      cache.bound
+        .filter((binding) => ranges.some((range) => contains(range, binding.start, binding.start)))
+        .map((binding) => binding.name),
+    );
+    cache.bindings.set(member.startIndex, bound);
+  }
+  return bound.has(name) ? null : type;
+}
+
 // ── Zig ──
 
 /** `const Point = struct { ... }` names the container after its declaration. */
@@ -97,6 +260,85 @@ function extractZigImports(node: Node): string[] {
   const target = stringContent(node);
   return target ? [target] : [];
 }
+
+/** Field types of a Zig container (`store: Store`, `cache: *Cache`), cached per tree. */
+const zigFieldCache = new WeakMap<object, Map<string, Map<string, string | null>>>();
+
+function zigFields(container: Node): Map<string, string | null> {
+  let byTree = zigFieldCache.get(container.tree);
+  if (!byTree) zigFieldCache.set(container.tree, (byTree = new Map()));
+  const key = `${container.startIndex}:${container.endIndex}`;
+  let fields = byTree.get(key);
+  if (fields) return fields;
+  fields = new Map();
+  for (const field of container.namedChildren) {
+    if (field.type !== "container_field") continue;
+    const name = field.childForFieldName("name")?.text;
+    if (name) noteField(fields, name, plainTypeName(field.childForFieldName("type")?.text));
+  }
+  byTree.set(key, fields);
+  return fields;
+}
+
+/**
+ * `self.store.save()` → `Store.save`: `self` is a parameter of a method typed as its container
+ * (`*Service`, `Self`, `@This()`), and the container declares `store: Store`.
+ */
+function zigQualifyCall(callNode: Node, _callee: string, normalized: string): string | null {
+  const callee = callNode.childForFieldName("function");
+  const inner = callee?.type === "field_expression" ? callee.childForFieldName("object") : null;
+  const receiver = inner?.type === "field_expression" ? inner.childForFieldName("object") : null;
+  const field = inner?.childForFieldName("member")?.text;
+  const method = callee?.childForFieldName("member")?.text;
+  if (receiver?.type !== "identifier" || !field || !method) return null;
+  let fn = callNode.parent;
+  while (fn && fn.type !== "function_declaration") fn = fn.parent;
+  const container = fn?.parent;
+  if (!fn || container?.type !== "struct_declaration") return null;
+  const containerName = zigContainerName(container);
+  const selfAliases = new Set(["@This()"]);
+  if (containerName) selfAliases.add(containerName);
+  for (const declaration of container.namedChildren) {
+    if (declaration.type !== "variable_declaration") continue;
+    const value = declaration.namedChildren.find((c) => c.type === "builtin_function");
+    const alias = declaration.namedChildren.find((c) => c.type === "identifier")?.text;
+    if (alias && value?.text.replace(/\s+/g, "") === "@This()") selfAliases.add(alias);
+  }
+  const parameter = fn.namedChildren
+    .find((c) => c.type === "parameters")
+    ?.namedChildren.find(
+      (c) => c.type === "parameter" && c.childForFieldName("name")?.text === receiver.text,
+    );
+  const selfType = parameter?.childForFieldName("type")?.text.replace(/[*\s]|const/g, "");
+  if (!selfType || !selfAliases.has(selfType)) return null;
+  const type = zigFields(container).get(field);
+  return type && zigNamesWorkspaceType(callNode, type) ? `${type}.${method}` : null;
+}
+
+/**
+ * Whether `Name` in this file can name a workspace type called `Name`: not an alias for another
+ * name (`const Name = @import("db.zig").Database;`) or for the standard library.
+ */
+function zigNamesWorkspaceType(node: Node, name: string): boolean {
+  let foreign = zigForeignAliases.get(node.tree);
+  if (!foreign) {
+    foreign = new Set();
+    for (const declaration of node.tree.rootNode.descendantsOfType("variable_declaration")) {
+      const alias = declaration.namedChildren[0]?.text;
+      const value = declaration.namedChildren[1];
+      if (!alias || !value || /^(struct|enum|union|opaque)_declaration$/.test(value.type)) {
+        continue;
+      }
+      const text = value.text.replace(/\s+/g, "");
+      if (/^(std|builtin)\./.test(text) || !text.endsWith(`.${alias}`)) foreign.add(alias);
+    }
+    zigForeignAliases.set(node.tree, foreign);
+  }
+  return !foreign.has(name);
+}
+
+/** Per tree: names declared as aliases of another name or of the standard library. */
+const zigForeignAliases = new WeakMap<object, Set<string>>();
 
 const zigContainer = (nodeType: string, symbolType: string) => ({
   nodeType,
@@ -135,6 +377,7 @@ export const zigConfig: LanguageConfig = {
   callRule: { nodeType: "call_expression", functionField: "function" },
   callIgnores: new Set(),
   normalizeCallName: compactCallee,
+  qualifyCall: zigQualifyCall,
   contextNodeTypes: new Set(["function_declaration", "test_declaration"]),
   contextNameField: "name",
   keepQualifiedCallee: true,
@@ -196,6 +439,91 @@ const PHP_LOCALS: LocalTypeRules = {
   },
 };
 
+/** The class `new Cart()` builds, or null. */
+function phpCreatedType(node: Node | null | undefined): string | null {
+  if (node?.type !== "object_creation_expression") return null;
+  const type = node.namedChildren.find((c) => c.type === "name" || c.type === "qualified_name");
+  return type ? plainTypeName(phpName(type.text)) : null;
+}
+
+/** A declared property type: `Store`, `?Store`; null for unions, builtins and `self`. */
+function phpDeclaredType(type: Node | null | undefined): string | null {
+  const named = type?.type === "optional_type" ? type.namedChildren[0] : type;
+  if (named?.type !== "named_type") return null;
+  return plainTypeName(phpName(named.text));
+}
+
+/**
+ * Property types of a class or trait: a typed property or promoted constructor parameter, or
+ * for an untyped property, `new T()` as the only value ever stored in `$this->name`.
+ */
+function phpFields(typeNode: Node): Map<string, string | null> {
+  const declared = new Map<string, string | null>();
+  const stored = new Map<string, string | null>();
+  const body = typeNode.childForFieldName("body");
+  for (const member of body?.namedChildren ?? []) {
+    if (member.type === "property_declaration") {
+      const type = member.childForFieldName("type");
+      for (const element of member.namedChildren) {
+        if (element.type !== "property_element") continue;
+        const name = element.childForFieldName("name")?.text.replace(/^\$/, "");
+        if (!name) continue;
+        if (type) {
+          noteField(declared, name, phpDeclaredType(type));
+        } else {
+          const value = element.childForFieldName("default_value");
+          if (value && value.type !== "null") noteField(stored, name, phpCreatedType(value));
+        }
+      }
+    } else if (member.type === "method_declaration") {
+      if (member.childForFieldName("name")?.text === "__construct") {
+        for (const parameter of member.childForFieldName("parameters")?.namedChildren ?? []) {
+          if (parameter.type !== "property_promotion_parameter") continue;
+          const name = parameter.childForFieldName("name")?.text.replace(/^\$/, "");
+          if (name) noteField(declared, name, phpDeclaredType(parameter.childForFieldName("type")));
+        }
+      }
+      for (const assignment of member.descendantsOfType([
+        "assignment_expression",
+        "augmented_assignment_expression",
+        "reference_assignment_expression",
+      ])) {
+        let owner = assignment.parent;
+        while (owner && owner.type !== "anonymous_class" && !sameNode(owner, member)) {
+          owner = owner.parent;
+        }
+        if (owner?.type === "anonymous_class") continue;
+        const left = assignment.childForFieldName("left");
+        if (left?.type !== "member_access_expression") continue;
+        if (left.childForFieldName("object")?.text !== "$this") continue;
+        const name = left.childForFieldName("name");
+        if (name?.type !== "name") continue;
+        noteField(
+          stored,
+          name.text,
+          assignment.type === "assignment_expression"
+            ? phpCreatedType(assignment.childForFieldName("right"))
+            : null,
+        );
+      }
+    }
+  }
+  const fields = new Map(stored);
+  for (const [name, type] of declared) fields.set(name, type);
+  return fields;
+}
+
+const PHP_FIELDS: FieldTypeRules = {
+  typeNodes: new Set(["class_declaration", "trait_declaration", "enum_declaration"]),
+  bodies: new Set(["declaration_list", "enum_declaration_list"]),
+  barrierTypes: ["anonymous_class"],
+  barrier: () => true,
+  fields: phpFields,
+  aliases: /\bas\s+(\w+)\s*[;,}]/g,
+  // Unused: PHP fields are reached only through `$this->`.
+  bindings: "(variable_name) @binding",
+};
+
 /**
  * `$cart = new Cart(); $cart->add()` → `Cart.add`: a variable assigned only with `new Cart`
  * in the same function before the call takes that class as its receiver type.
@@ -209,6 +537,17 @@ function phpQualifyCall(callNode: Node, _callee: string, normalized: string): st
   }
   const object = callNode.childForFieldName("object");
   const method = callNode.childForFieldName("name")?.text;
+  // `$this->store->save()`: the property's declared type.
+  if (
+    (object?.type === "member_access_expression" ||
+      object?.type === "nullsafe_member_access_expression") &&
+    object.childForFieldName("object")?.text === "$this" &&
+    object.childForFieldName("name")?.type === "name" &&
+    method
+  ) {
+    const type = fieldType(callNode, object.childForFieldName("name")!.text, true, PHP_FIELDS);
+    return type ? `${type}.${method}` : null;
+  }
   if (object?.type !== "variable_name" || !method || object.text === "$this") return null;
   const type = localType(callNode, object.text, PHP_LOCALS);
   return type ? `${type}.${method}` : normalized;
@@ -326,15 +665,22 @@ function constructedType(value: Node | null | undefined): string | null {
  * a local declared in the same function before the call, with a constructor call or a type
  * annotation, gives the receiver its type.
  */
-function localTypeQualifier(rules: LocalTypeRules) {
+function localTypeQualifier(rules: LocalTypeRules, fields: FieldTypeRules, self: string) {
   return (callNode: Node, _callee: string, normalized: string): string | null => {
     const navigation = callNode.namedChildren[0];
     if (navigation?.type !== "navigation_expression") return null;
     const receiver = navigation.namedChildren[0];
-    if (receiver?.type !== "identifier" && receiver?.type !== "simple_identifier") return null;
     const parts = normalized.split(/\?\.|!!\.|!\.|\./);
+    // `this.store.save()` / `self.store.save()`: the field's declared type.
+    if (parts.length === 3 && parts[0] === self && receiver?.type === "navigation_expression") {
+      const type = fieldType(callNode, parts[1], true, fields);
+      return type ? `${type}.${parts[2]}` : null;
+    }
+    if (receiver?.type !== "identifier" && receiver?.type !== "simple_identifier") return null;
     if (parts.length !== 2 || parts[0] !== receiver.text) return null;
-    const type = localType(callNode, receiver.text, rules);
+    const type =
+      localType(callNode, receiver.text, rules) ??
+      fieldType(callNode, receiver.text, false, fields);
     return type ? `${type}.${parts[1]}` : normalized;
   };
 }
@@ -387,6 +733,90 @@ function kotlinFunctionName(node: Node): string | null {
   return type ? `${type}::${name.text}` : name.text;
 }
 
+/** Calls whose lambda keeps the caller's `this` (no receiver). */
+const KOTLIN_PLAIN_LAMBDA_CALLS = new Set([
+  "all",
+  "also",
+  "any",
+  "associateBy",
+  "count",
+  "filter",
+  "filterNot",
+  "find",
+  "first",
+  "firstOrNull",
+  "flatMap",
+  "forEach",
+  "forEachIndexed",
+  "groupBy",
+  "let",
+  "map",
+  "mapIndexed",
+  "mapNotNull",
+  "none",
+  "onEach",
+  "repeat",
+  "sortedBy",
+  "sumOf",
+  "takeIf",
+  "takeUnless",
+  "use",
+]);
+
+function kotlinTypeAnnotation(node: Node): string | null {
+  const type = node.namedChildren.find((c) => c.type === "user_type" || c.type === "nullable_type");
+  return type ? plainTypeName(type.text) : null;
+}
+
+/** `val store: Store`, `val store = Store()` and `class S(private val store: Store)`. */
+function kotlinFields(typeNode: Node): Map<string, string | null> {
+  const fields = new Map<string, string | null>();
+  const body = typeNode.namedChildren.find((c) => c.type === "class_body");
+  const constructor = typeNode.namedChildren.find((c) => c.type === "primary_constructor");
+  for (const parameter of constructor?.descendantsOfType("class_parameter") ?? []) {
+    if (!parameter.children.some((c) => c.type === "val" || c.type === "var")) continue;
+    const name = parameter.namedChildren.find((c) => c.type === "identifier")?.text;
+    if (name) noteField(fields, name, kotlinTypeAnnotation(parameter));
+  }
+  for (const property of body?.namedChildren ?? []) {
+    if (property.type !== "property_declaration") continue;
+    const variable = property.namedChildren.find((c) => c.type === "variable_declaration");
+    const name = variable?.namedChildren.find((c) => c.type === "identifier")?.text;
+    if (!variable || !name) continue;
+    noteField(
+      fields,
+      name,
+      kotlinTypeAnnotation(variable) ??
+        constructedType(property.namedChildren.find((c) => c.type === "call_expression")),
+    );
+  }
+  const typeParameters = headerTypeParameters(typeNode, body ?? null);
+  for (const [name, type] of fields) if (type && typeParameters.has(type)) fields.set(name, null);
+  return fields;
+}
+
+const KOTLIN_FIELDS: FieldTypeRules = {
+  typeNodes: new Set(["class_declaration", "object_declaration"]),
+  bodies: new Set(["class_body"]),
+  barrierTypes: ["object_literal", "anonymous_function", "lambda_literal"],
+  barrier: (node) => {
+    if (node.type !== "lambda_literal") return true;
+    // A lambda may have a receiver (`apply { }`): only known plain ones keep `this`.
+    let call = node.parent;
+    while (call && call.type !== "call_expression") call = call.parent;
+    const callee = call ? extractLeadingCallee(call) : null;
+    return !callee || !KOTLIN_PLAIN_LAMBDA_CALLS.has(callee.split(/\?\.|\./).pop() ?? "");
+  },
+  fields: kotlinFields,
+  aliases: /(?:\bimport\s+[\w.`]+\s+as|\btypealias)\s+(\w+)/g,
+  bindings: `[
+    (variable_declaration (identifier) @binding)
+    (parameter (identifier) @binding)
+    (class_parameter (identifier) @binding)
+    (catch_block (identifier) @binding)
+  ]`,
+};
+
 export const kotlinConfig: LanguageConfig = {
   language: "kotlin",
   symbolRules: [
@@ -425,16 +855,20 @@ export const kotlinConfig: LanguageConfig = {
   },
   callIgnores: new Set(),
   normalizeCallName: compactCallee,
-  qualifyCall: localTypeQualifier({
-    scopes: new Set([
-      "function_declaration",
-      "anonymous_initializer",
-      "lambda_literal",
-      "source_file",
-    ]),
-    declaration: "property_declaration",
-    read: kotlinDeclared,
-  }),
+  qualifyCall: localTypeQualifier(
+    {
+      scopes: new Set([
+        "function_declaration",
+        "anonymous_initializer",
+        "lambda_literal",
+        "source_file",
+      ]),
+      declaration: "property_declaration",
+      read: kotlinDeclared,
+    },
+    KOTLIN_FIELDS,
+    "this",
+  ),
   contextNodeTypes: new Set(["function_declaration"]),
   contextNameField: "name",
   keepQualifiedCallee: true,
@@ -455,6 +889,45 @@ function swiftDeclared(declaration: Node): { name: string | null; type: string |
       ?.text ?? null;
   return { name, type: constructedType(declaration.childForFieldName("value")) ?? annotation };
 }
+
+/** `let store: Store`, `var store = Store()` in a type's body. */
+function swiftFields(typeNode: Node): Map<string, string | null> {
+  const fields = new Map<string, string | null>();
+  const body = typeNode.childForFieldName("body");
+  for (const property of body?.namedChildren ?? []) {
+    if (property.type !== "property_declaration") continue;
+    const patterns = property.childrenForFieldName("name");
+    const names = patterns.flatMap((pattern) =>
+      pattern.childrenForFieldName("bound_identifier").map((identifier) => identifier.text),
+    );
+    const annotation = property.namedChildren.find((c) => c.type === "type_annotation");
+    const type =
+      names.length !== 1
+        ? null
+        : annotation
+          ? plainTypeName(annotation.childForFieldName("name")?.text)
+          : constructedType(property.childForFieldName("value"));
+    for (const name of names) noteField(fields, name, type);
+  }
+  const typeParameters = headerTypeParameters(typeNode, body);
+  for (const [name, type] of fields) if (type && typeParameters.has(type)) fields.set(name, null);
+  return fields;
+}
+
+const SWIFT_FIELDS: FieldTypeRules = {
+  typeNodes: new Set(["class_declaration", "protocol_declaration"]),
+  bodies: new Set(["class_body", "enum_class_body", "protocol_body"]),
+  barrierTypes: [],
+  barrier: () => true,
+  fields: swiftFields,
+  aliases: /\b(?:typealias|associatedtype)\s+(\w+)/g,
+  bindings: `[
+    (_ bound_identifier: (simple_identifier) @binding)
+    (parameter (simple_identifier) @binding)
+    (lambda_parameter (simple_identifier) @binding)
+    (capture_list_item (simple_identifier) @binding)
+  ]`,
+};
 
 export const swiftConfig: LanguageConfig = {
   language: "swift",
@@ -515,17 +988,21 @@ export const swiftConfig: LanguageConfig = {
   },
   callIgnores: new Set(),
   normalizeCallName: compactCallee,
-  qualifyCall: localTypeQualifier({
-    scopes: new Set([
-      "function_declaration",
-      "init_declaration",
-      "lambda_literal",
-      "class_body",
-      "source_file",
-    ]),
-    declaration: "property_declaration",
-    read: swiftDeclared,
-  }),
+  qualifyCall: localTypeQualifier(
+    {
+      scopes: new Set([
+        "function_declaration",
+        "init_declaration",
+        "lambda_literal",
+        "class_body",
+        "source_file",
+      ]),
+      declaration: "property_declaration",
+      read: swiftDeclared,
+    },
+    SWIFT_FIELDS,
+    "self",
+  ),
   contextNodeTypes: new Set(["function_declaration", "init_declaration"]),
   contextNameField: "name",
   keepQualifiedCallee: true,
@@ -749,6 +1226,76 @@ const DART_LOCALS: LocalTypeRules = {
   }),
 };
 
+/** `final Store store = Store();`, `Store? store;` or `var store = Store();` in a type's body. */
+function dartFields(typeNode: Node): Map<string, string | null> {
+  const fields = new Map<string, string | null>();
+  const body =
+    typeNode.childForFieldName("body") ??
+    typeNode.namedChildren.find((c) => c.type === "class_body") ??
+    null;
+  for (const declaration of body?.namedChildren ?? []) {
+    if (declaration.type !== "declaration") continue;
+    const list = declaration.namedChildren.find((c) => c.type === "initialized_identifier_list");
+    if (!list) continue;
+    const declared = declaration.namedChildren.find((c) => c.type === "type_identifier");
+    const inferred = declaration.namedChildren.some(
+      (c) => c.type === "inferred_type" || c.type === "final_builtin" || c.type === "const_builtin",
+    );
+    for (const identifier of list.namedChildren) {
+      if (identifier.type !== "initialized_identifier") continue;
+      const [name, value, ...rest] = identifier.namedChildren;
+      if (name?.type !== "identifier") continue;
+      let type: string | null = null;
+      if (declared) {
+        type = plainTypeName(declared.text);
+      } else if (inferred && value) {
+        if (value.type === "new_expression" || value.type === "const_object_expression") {
+          type =
+            value.namedChildren.find((child) => child.type === "type_identifier")?.text ?? null;
+        } else if (
+          value.type === "identifier" &&
+          UPPER_IDENTIFIER.test(value.text) &&
+          rest.length === 1 &&
+          isArgumentSelector(rest[0])
+        ) {
+          type = value.text;
+        }
+      }
+      noteField(fields, name.text, type);
+    }
+  }
+  const typeParameters = headerTypeParameters(typeNode, body);
+  for (const [name, type] of fields) if (type && typeParameters.has(type)) fields.set(name, null);
+  return fields;
+}
+
+const DART_FIELDS: FieldTypeRules = {
+  typeNodes: new Set([
+    "class_definition",
+    "mixin_declaration",
+    "enum_declaration",
+    "extension_type_declaration",
+    "extension_declaration",
+  ]),
+  bodies: new Set(["class_body", "enum_body", "extension_body"]),
+  barrierTypes: [],
+  barrier: () => true,
+  fields: dartFields,
+  aliases: /\btypedef\s+(\w+)\s*(?:<[^>]*>)?\s*=/g,
+  bindings: `[
+    (formal_parameter (identifier) @binding)
+    (super_formal_parameter (identifier) @binding)
+    (constructor_param (identifier) @binding)
+    (catch_parameters (identifier) @binding)
+    (constant_pattern (identifier) @binding)
+    (variable_pattern (identifier) @binding)
+    (initialized_variable_definition name: (identifier) @binding)
+    (for_loop_parts name: (identifier) @binding)
+    (initialized_identifier . (identifier) @binding)
+  ]`,
+  memberExtras: (member) => [dartSignature(member)],
+};
+
 /** Import prefixes per tree: `import 'src/helpers.dart' as h;` → `h`. */
 const dartPrefixCache = new WeakMap<object, Set<string>>();
 
@@ -772,8 +1319,14 @@ function dartQualifyCall(callNode: Node, _callee: string, normalized: string): s
   const parts = normalized.split(".");
   if (parts.length < 2) return null;
   if (dartImportPrefixes(callNode).has(parts[0])) return parts.slice(1).join(".");
+  // `this.store.save()`: the field's declared type.
+  if (parts.length === 3 && parts[0] === "this") {
+    const type = fieldType(callNode, parts[1], true, DART_FIELDS);
+    return type ? `${type}.${parts[2]}` : null;
+  }
   if (parts.length !== 2 || !/^[a-z_$][\w$]*$/.test(parts[0]) || parts[0] === "this") return null;
-  const type = localType(callNode, parts[0], DART_LOCALS);
+  const type =
+    localType(callNode, parts[0], DART_LOCALS) ?? fieldType(callNode, parts[0], false, DART_FIELDS);
   return type ? `${type}.${parts[1]}` : normalized;
 }
 

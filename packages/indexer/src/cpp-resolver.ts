@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 
 /**
@@ -20,9 +21,16 @@ import path from "node:path";
  *   `a::b::f` names resolve against the same scope prefixes; a leading
  *   `::` binds global scope only. `this.f`/`this->f` look up only methods
  *   on the caller's innermost class/struct/union scope.
- * - Not resolved (by design): receiver-variable types, inheritance,
- *   overload choice, template specialization, macro-generated
- *   declarations, using-directives, compiler flags, system include paths.
+ * - Receivers: `x.f`/`x->f` and `this->x->f` resolve when the source says
+ *   what `x` is — a local or parameter declared `T x` (`T* x`, `const T& x`,
+ *   `auto x = T(…)` / `T{…}` / `new T`), or, when `x` is not a local, a
+ *   member of the caller's own class declared with type `T`. `T` must name a
+ *   visible class/struct/union; `T::f` then resolves by the unique-target
+ *   rule. Anything less certain (templates, smart pointers, a name the
+ *   body uses in ways that could hide a declaration) drops.
+ * - Not resolved (by design): inheritance, overload choice, template
+ *   specialization, macro-generated declarations, using-directives,
+ *   compiler flags, system include paths.
  */
 
 export interface CppCallTarget {
@@ -47,13 +55,16 @@ interface GroupMember {
 }
 
 const CALLABLE_TYPES = new Set(["function", "method", "declaration"]);
+const IDENT = /^[A-Za-z_]\w*$/;
 const TYPE_SCOPE_TYPES = new Set(["class", "struct", "union"]);
 const SCOPE_SYMBOL_TYPES = new Set(["namespace", "class", "struct", "union", "enum", "type"]);
 
 export function createCppResolver(options: {
   /** Workspace-relative paths of all parsed C++ files. */
   cppFiles: string[];
-  symbolsFor: (file: string) => Array<{ name: string; symbolType: string }>;
+  symbolsFor: (
+    file: string,
+  ) => Array<{ name: string; symbolType: string; startLine?: number; endLine?: number }>;
   importPathsFor: (file: string) => string[];
   workspaceRelativeFor: (absPath: string) => string | null;
   workspaceRoot: string;
@@ -176,6 +187,177 @@ export function createCppResolver(options: {
     return null;
   }
 
+  // ── Receiver types ──
+
+  const symbolsByFile = new Map<string, ReturnType<typeof options.symbolsFor>>();
+  for (const file of options.cppFiles) symbolsByFile.set(file, options.symbolsFor(file));
+  // Non-callable names (types, typedefs, enums, namespaces) → files.
+  const otherNameFiles = new Map<string, Set<string>>();
+  for (const [file, symbols] of symbolsByFile) {
+    for (const sym of symbols) {
+      if (CALLABLE_TYPES.has(sym.symbolType)) continue;
+      const files = otherNameFiles.get(sym.name) ?? new Set<string>();
+      files.add(file);
+      otherNameFiles.set(sym.name, files);
+    }
+  }
+
+  const sourceCache = new Map<string, CppSource | null>();
+  function sourceFor(file: string): CppSource | null {
+    let cached = sourceCache.get(file);
+    if (cached !== undefined) return cached;
+    cached = null;
+    try {
+      const text = fs.readFileSync(path.join(options.workspaceRoot, file), "utf8");
+      const lines = blankCppCode(text).split("\n");
+      cached = { lines, templateParams: templateParamNames(lines.join("\n")) };
+    } catch {
+      /* file may be gone */
+    }
+    sourceCache.set(file, cached);
+    return cached;
+  }
+
+  const visibleOther = (name: string, visible: Set<string>) =>
+    [...(otherNameFiles.get(name) ?? [])].some((f) => visible.has(f));
+
+  /**
+   * `T::m` for a type written `T` inside `scopes`: the innermost scope where
+   * `T` names a visible class/struct/union decides. A closer non-class name
+   * (typedef, enum, namespace) or none at all gives nothing.
+   */
+  function resolveTypeMember(
+    typeName: string,
+    member: string,
+    scopes: string[],
+    visible: Set<string>,
+  ): CppCallTarget | null {
+    const global = typeName.startsWith("::");
+    const name = global ? typeName.slice(2) : typeName;
+    for (const scope of global ? [""] : scopes) {
+      const candidate = scope ? `${scope}::${name}` : name;
+      const files = typeFilesByName.get(candidate);
+      if (files && [...files].some((f) => visible.has(f))) {
+        const target = resolveGroup(groupFor(`${candidate}::${member}`, visible));
+        return target ? { filePath: target.file, symbolName: target.name } : null;
+      }
+      if (visibleOther(candidate, visible)) return null;
+    }
+    return null;
+  }
+
+  const fieldsCache = new Map<string, Map<string, string | null> | null>();
+  /** Members of `className` declared in `file`: name → type (null = unknown). */
+  function classFields(file: string, className: string): Map<string, string | null> | null {
+    const key = `${file}\u0000${className}`;
+    let cached = fieldsCache.get(key);
+    if (cached !== undefined) return cached;
+    cached = null;
+    const syms = (symbolsByFile.get(file) ?? []).filter(
+      (s) => s.name === className && TYPE_SCOPE_TYPES.has(s.symbolType),
+    );
+    const source = syms.length === 1 ? sourceFor(file) : null;
+    const sym = syms[0];
+    if (source && sym?.startLine && sym.endLine) {
+      const text = source.lines.slice(sym.startLine - 1, sym.endLine).join("\n");
+      cached = parseClassFields(text, source.templateParams);
+    }
+    fieldsCache.set(key, cached);
+    return cached;
+  }
+
+  type FieldType = { type: string; classScope: string } | null | undefined;
+  const ownFieldCache = new Map<string, FieldType>();
+  /** Declared type of member `field` of the caller's own class, if certain. */
+  function ownFieldType(file: string, scopes: string[], field: string): FieldType {
+    const key = `${file}\u0000${scopes[0]}\u0000${field}`;
+    if (ownFieldCache.has(key)) return ownFieldCache.get(key);
+    const found = findOwnFieldType(scopes, visibleFiles(file), field);
+    ownFieldCache.set(key, found);
+    return found;
+  }
+
+  function findOwnFieldType(scopes: string[], visible: Set<string>, field: string): FieldType {
+    const classScope = ownTypeScope(scopes, visible);
+    if (!classScope) return undefined;
+    let type: string | null | undefined;
+    for (const file of typeFilesByName.get(classScope) ?? []) {
+      if (!visible.has(file)) continue;
+      const fields = classFields(file, classScope);
+      if (!fields) return null;
+      if (!fields.has(field)) continue;
+      const declared = fields.get(field)!;
+      if (declared === null || (type !== undefined && type !== declared)) return null;
+      type = declared;
+    }
+    return type ? { type, classScope } : undefined;
+  }
+
+  function resolveFieldCall(
+    file: string,
+    field: string,
+    member: string,
+    scopes: string[],
+  ): CppCallTarget | null {
+    const visible = visibleFiles(file);
+    const found = ownFieldType(file, scopes, field);
+    if (!found) return null;
+    return resolveTypeMember(found.type, member, scopesOf(found.classScope), visible);
+  }
+
+  const receiverCache = new Map<string, ReceiverKind>();
+  /** What `name` is inside the caller's body (every definition of it). */
+  function receiverKind(file: string, callerName: string, name: string): ReceiverKind {
+    const key = `${file}\u0000${callerName}\u0000${name}`;
+    const cached = receiverCache.get(key);
+    if (cached) return cached;
+    const texts = callerBodies(file, callerName);
+    const kind: ReceiverKind = texts
+      ? classifyReceiver(texts, name, sourceFor(file)!.templateParams)
+      : { kind: "unknown" };
+    receiverCache.set(key, kind);
+    return kind;
+  }
+
+  const bodiesCache = new Map<string, CallerBody[] | null>();
+  /** Blanked text of every definition of `callerName` in `file`. */
+  function callerBodies(file: string, callerName: string): CallerBody[] | null {
+    const key = `${file}\u0000${callerName}`;
+    let texts = bodiesCache.get(key);
+    if (texts !== undefined) return texts;
+    texts = null;
+    const bodies = (symbolsByFile.get(file) ?? []).filter(
+      (s) => s.name === callerName && (s.symbolType === "method" || s.symbolType === "function"),
+    );
+    const source = bodies.length > 0 ? sourceFor(file) : null;
+    if (source && bodies.every((b) => b.startLine && b.endLine)) {
+      texts = bodies.map((b) =>
+        callerBody(source.lines.slice(b.startLine! - 1, b.endLine).join("\n")),
+      );
+    }
+    bodiesCache.set(key, texts);
+    return texts;
+  }
+
+  function resolveReceiverCall(
+    file: string,
+    callerName: string,
+    receiver: string,
+    member: string,
+    scopes: string[],
+  ): CppCallTarget | null {
+    if (receiver === "this") return null;
+    const kind = receiverKind(file, callerName, receiver);
+    if (kind.kind === "member") return resolveFieldCall(file, receiver, member, scopes);
+    if (kind.kind !== "local") return null;
+    const visible = visibleFiles(file);
+    // A member of the same name declared with another type: the local may
+    // live in an inner block only, so the call is not certain.
+    const field = ownFieldType(file, scopes, receiver);
+    if (field === null || (field && field.type !== kind.type)) return null;
+    return resolveTypeMember(kind.type, member, scopes, visible);
+  }
+
   return {
     resolveImport: resolveInclude,
 
@@ -193,6 +375,11 @@ export function createCppResolver(options: {
       // this.f / this->f (the parser normalizes `->` to `.`): own class only.
       if (callee.startsWith("this.")) {
         const member = callee.slice(5);
+        // this->x->f: a member of the caller's own class.
+        const field = member.split(".");
+        if (field.length === 2 && IDENT.test(field[0]!) && IDENT.test(field[1]!)) {
+          return resolveFieldCall(call.filePath, field[0]!, field[1]!, scopes);
+        }
         if (!member || member.includes(".")) return null;
         const scope = ownTypeScope(scopes, visible);
         if (!scope) return null;
@@ -200,9 +387,12 @@ export function createCppResolver(options: {
       }
       if (callee === "this") return null;
 
-      // Receiver-qualified calls (obj.f, a.b.c, p->f) never resolve — the
-      // receiver's type is unknown by design.
-      if (callee.includes(".")) return null;
+      // obj.f / p->f: a typed local, or else a member of the caller's class.
+      if (callee.includes(".")) {
+        const parts = callee.split(".");
+        if (parts.length !== 2 || !IDENT.test(parts[0]!) || !IDENT.test(parts[1]!)) return null;
+        return resolveReceiverCall(call.filePath, call.callerName, parts[0]!, parts[1]!, scopes);
+      }
 
       // Leading :: binds global scope only.
       if (callee.startsWith("::")) {
@@ -223,4 +413,320 @@ export function createCppResolver(options: {
       return null;
     },
   };
+}
+
+// ── Source scanning for receiver types ──
+
+/** `a::B` → [`a::B`, `a`, ""]: a class scope, its enclosing scopes, global. */
+function scopesOf(name: string): string[] {
+  const scopes = [name];
+  for (let i = name.lastIndexOf("::"); i > 0; i = name.lastIndexOf("::", i - 1)) {
+    scopes.push(name.slice(0, i));
+  }
+  scopes.push("");
+  return scopes;
+}
+
+interface CppSource {
+  /** Source lines with comments, strings and directives blanked. */
+  lines: string[];
+  /** Names declared as template type parameters anywhere in the file. */
+  templateParams: Set<string>;
+}
+
+interface CallerBody {
+  text: string;
+  /** Identifier → start offsets in `text`. */
+  identifiers: Map<string, number[]>;
+}
+
+function callerBody(text: string): CallerBody {
+  const identifiers = new Map<string, number[]>();
+  const re = /[A-Za-z_$][\w$]*/g;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const list = identifiers.get(m[0]);
+    if (list) list.push(m.index);
+    else identifiers.set(m[0], [m.index]);
+  }
+  return { text, identifiers };
+}
+
+type ReceiverKind =
+  | { kind: "local"; type: string }
+  /** Not declared in the body and only used as `x.f` / `x->f`. */
+  | { kind: "member" }
+  | { kind: "unknown" };
+
+/** Blank comments, string/char literals and preprocessor lines; keep lines. */
+function blankCppCode(content: string): string {
+  const blank = (m: string) => m.replace(/[^\n]/g, " ");
+  return content
+    .replace(/\/\*[\s\S]*?\*\//g, blank)
+    .replace(/\/\/[^\n]*/g, blank)
+    .replace(/R"([^(\s]*)\([\s\S]*?\)\1"/g, blank)
+    .replace(/"(?:\\[\s\S]|[^"\\\n])*"/g, blank)
+    .replace(/'(?:\\[\s\S]|[^'\\\n])*'/g, blank)
+    .replace(/^[ \t]*#[^\n]*(?:\\\n[^\n]*)*/gm, blank);
+}
+
+function templateParamNames(text: string): Set<string> {
+  const names = new Set<string>();
+  for (const m of text.matchAll(/\btemplate\s*</g)) {
+    let depth = 0;
+    let end = -1;
+    for (let i = (m.index ?? 0) + m[0].length - 1; i < text.length; i++) {
+      if (text[i] === "<") depth++;
+      else if (text[i] === ">" && --depth === 0) {
+        end = i;
+        break;
+      }
+    }
+    if (end < 0) continue;
+    const params = text.slice((m.index ?? 0) + m[0].length, end);
+    for (const p of params.matchAll(/\b(?:typename|class)\s*(?:\.\.\.)?\s*([A-Za-z_]\w*)/g)) {
+      names.add(p[1]!);
+    }
+  }
+  return names;
+}
+
+const DECL_QUALIFIERS =
+  /\b(?:const|volatile|static|mutable|constexpr|constinit|inline|register|thread_local|extern|struct|class|union|typename)\b/g;
+const NON_TYPE_WORDS = new Set([
+  "return",
+  "case",
+  "delete",
+  "throw",
+  "else",
+  "do",
+  "new",
+  "sizeof",
+  "alignof",
+  "co_return",
+  "co_yield",
+  "co_await",
+  "goto",
+  "not",
+  "and",
+  "or",
+  "operator",
+  "using",
+  "typedef",
+  "friend",
+  "public",
+  "private",
+  "protected",
+  "template",
+  "enum",
+  "namespace",
+  "auto",
+  "void",
+]);
+
+/**
+ * The plain class type of a declaration prefix (`const ns::Store&`,
+ * `Store*`), or null when it is not a plain type path (templates, `auto`,
+ * builtins, template parameters).
+ */
+function plainDeclType(prefix: string, templateParams: Set<string>): string | null {
+  const text = prefix
+    .replace(DECL_QUALIFIERS, " ")
+    .replace(/[*&\s]+$/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!/^(?:::)?[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*$/.test(text)) return null;
+  const first = text.replace(/^::/, "").split("::")[0]!;
+  const last = text.split("::").pop()!;
+  if (NON_TYPE_WORDS.has(first) || BUILTIN_TYPES.has(last) || templateParams.has(first)) {
+    return null;
+  }
+  return text;
+}
+
+const BUILTIN_TYPES = new Set([
+  "int",
+  "char",
+  "bool",
+  "float",
+  "double",
+  "long",
+  "short",
+  "signed",
+  "unsigned",
+  "size_t",
+  "wchar_t",
+  "char8_t",
+  "char16_t",
+  "char32_t",
+]);
+
+/** Start of the declaration prefix ending at `end` (exclusive). */
+function declPrefixStart(text: string, end: number): number {
+  let angle = 0;
+  let i = end - 1;
+  for (; i >= 0; i--) {
+    const c = text[i]!;
+    if (c === ">") angle++;
+    else if (c === "<") {
+      if (angle === 0) break;
+      angle--;
+    } else if (c === ";" || c === "{" || c === "}") break;
+    else if (angle > 0) continue;
+    else if (!/[\w:*&\s]/.test(c)) break;
+  }
+  return i + 1;
+}
+
+/** Index of the nearest unmatched opening bracket before `index`, or -1. */
+function openerIndex(text: string, index: number): number {
+  let depth = 0;
+  for (let i = index - 1; i >= 0; i--) {
+    const c = text[i]!;
+    if (c === ")" || c === "]" || c === "}") depth++;
+    else if (c === "(" || c === "[" || c === "{") {
+      if (depth === 0) return i;
+      depth--;
+    } else if (c === ";" && depth === 0) return -1;
+  }
+  return -1;
+}
+
+/** Nearest unmatched opening bracket before `index`, or "" at statement level. */
+function enclosingOpener(text: string, index: number): string {
+  const i = openerIndex(text, index);
+  return i < 0 ? "" : text[i]!;
+}
+
+/**
+ * Classify every occurrence of `name` in the caller's bodies. An occurrence
+ * that may declare `name` (after a type, `*`, `&`, `>`, or after `,` / `[`
+ * outside a call) adds its declared type, or "unknown" when the type is not
+ * plain. A local needs one consistent type; a member needs no possible
+ * declaration at all, so a form this scan misses can never pass as one.
+ */
+function classifyReceiver(
+  bodies: CallerBody[],
+  name: string,
+  templateParams: Set<string>,
+): ReceiverKind {
+  const types = new Set<string | null>();
+  for (const { text, identifiers } of bodies) {
+    for (const start of identifiers.get(name) ?? []) {
+      let b = start;
+      while (b > 0 && /\s/.test(text[b - 1]!)) b--;
+      // A bounded window is enough for every check below.
+      const before = text.slice(Math.max(0, b - 64), b);
+      const after = text.slice(start + name.length, start + name.length + 200).trimStart();
+      // `a.name`, `p->name`, `Q::name`: someone else's member.
+      if (/(?:\.|->|::)$/.test(before)) continue;
+      // `name.f` / `name->f`: a use.
+      if (/^(?:\.(?!\.)|->|::)/.test(after)) continue;
+      const base = before.replace(/[*&\s]+$/, "");
+      const prev = base.slice(-1);
+      const prevWord = /([A-Za-z_]\w*)$/.exec(base)?.[1];
+      if ((prevWord && (!NON_TYPE_WORDS.has(prevWord) || prevWord === "auto")) || prev === ">") {
+        const prefix = text.slice(declPrefixStart(text, start), start).trim();
+        if (/^(?:const\s+)?auto\b[\s*&]*$/.test(prefix)) {
+          // `auto x = T(…)`, `auto x = T{…}`, `auto* x = new T…`.
+          const init = /^=\s*(new\s+)?((?:::)?[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)\s*([({;])/.exec(
+            after,
+          );
+          const ok = init !== null && (init[3] !== ";" || Boolean(init[1]));
+          types.add(ok ? plainDeclType(init![2]!, templateParams) : null);
+        } else {
+          types.add(plainDeclType(prefix, templateParams));
+        }
+        continue;
+      }
+      // `T a, x;`, `T a, *x;`, `auto [a, x]`, `[x]`, `for (T a, x; …)`.
+      if (prev === "," || prev === "[") {
+        const opener = enclosingOpener(text, start);
+        const keyword =
+          opener === "(" ? /(\w+)\s*\($/.exec(text.slice(0, openerIndex(text, start)))?.[1] : "";
+        if (opener !== "(" || /^(?:for|if|switch|while)$/.test(keyword ?? "")) types.add(null);
+      }
+    }
+  }
+  if (types.size === 0) return { kind: "member" };
+  const [only] = [...types];
+  return types.size === 1 && only ? { kind: "local", type: only } : { kind: "unknown" };
+}
+
+/**
+ * Data members declared directly in a class body (blanked text of the class
+ * symbol): `T x;`, `T* x = …;`, `T x{…};`, `T a, b;`. Members with a
+ * non-plain type map to null; methods and nested types are skipped.
+ */
+function parseClassFields(
+  text: string,
+  templateParams: Set<string>,
+): Map<string, string | null> | null {
+  const open = text.indexOf("{");
+  // A forward declaration declares no members.
+  if (open < 0) return new Map();
+  const fields = new Map<string, string | null>();
+  const add = (name: string, type: string | null) => {
+    fields.set(name, fields.has(name) && fields.get(name) !== type ? null : type);
+  };
+  let stmt = "";
+  let depth = 0;
+  for (let i = open + 1; i < text.length; i++) {
+    const c = text[i]!;
+    if (depth === 0 && c === "}") break;
+    if (c === "(" || c === "[") depth++;
+    else if (c === ")" || c === "]") depth--;
+    if (c === "{" && depth === 0) {
+      // Skip a method body, a nested type body, or a brace initializer.
+      let braces = 0;
+      let j = i;
+      for (; j < text.length; j++) {
+        if (text[j] === "{") braces++;
+        else if (text[j] === "}" && --braces === 0) break;
+      }
+      i = j;
+      if (
+        !stmt.trim() ||
+        stmt.includes("(") ||
+        /\b(?:class|struct|union|enum|namespace)\b/.test(stmt)
+      ) {
+        stmt = "";
+      } else {
+        stmt += "{}";
+      }
+      continue;
+    }
+    if (c === ";" && depth === 0) {
+      addFieldDecl(stmt, templateParams, add);
+      stmt = "";
+      continue;
+    }
+    stmt += c;
+  }
+  return fields;
+}
+
+function addFieldDecl(
+  raw: string,
+  templateParams: Set<string>,
+  add: (name: string, type: string | null) => void,
+): void {
+  const stmt = raw
+    .replace(/^(?:\s*(?:public|private|protected)\s*:)+/, "")
+    .replace(/\[\[[^\]]*\]\]/g, " ")
+    .trim();
+  if (!stmt || /^(?:using|typedef|friend|template|static_assert|enum|operator)\b/.test(stmt)) {
+    return;
+  }
+  // Declarators end at an initializer; a `(` before it is a function.
+  const head = stmt.split(/=|\{\}/)[0]!;
+  if (head.includes("(") || /[^:]:[^:]/.test(head) || head.includes("[")) return;
+  const declarators = head.split(",");
+  const first = /^([\s\S]*?)([A-Za-z_]\w*)\s*$/.exec(declarators[0]!);
+  if (!first || !first[1]!.trim()) return;
+  const type = plainDeclType(first[1]!, templateParams);
+  add(first[2]!, type);
+  for (const more of declarators.slice(1)) {
+    const m = /^[\s*&]*([A-Za-z_]\w*)\s*$/.exec(more);
+    if (m) add(m[1]!, type);
+  }
 }
