@@ -257,7 +257,7 @@ public class Service {
     Store make() { return null; }
 
     void untyped(List<Cache> caches) {
-        caches.forEach(store -> store.clear());
+        caches.forEach(store -> store.save());
         var made = make();
         made.flush();
     }
@@ -267,6 +267,13 @@ public class Service {
             return;
         }
         store.save();
+    }
+
+    void anonymousVar() {
+        var own = new Cache() {
+            public void clear() {}
+        };
+        own.clear();
     }
 
     void anonymous() {

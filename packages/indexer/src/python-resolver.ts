@@ -517,8 +517,12 @@ export function markPythonCallShadowing<
   };
 
   // Only a name bound in the caller's function can be a typed local.
-  typePythonReceivers(statementsIn, symbols, calls, (call, root) =>
-    boundForCaller(call.callerName).has(root),
+  typePythonReceivers(
+    statementsIn,
+    symbols,
+    calls,
+    (call, root) => boundForCaller(call.callerName).has(root),
+    () => extractPythonBases(content, symbols),
   );
   for (const call of calls) {
     const root = call.calleeName.split(".")[0];
@@ -752,6 +756,7 @@ export function typePythonReceivers<T extends { callerName: string; calleeName: 
   symbols: SymbolRange[],
   calls: T[],
   mayBeLocal: (call: T, root: string) => boolean = () => true,
+  basesOf: () => Map<string, string[]> = () => new Map(),
 ): void {
   const typeOf = (s: SymbolRange) => s.symbolType ?? s.type ?? "";
   const symbolByName = new Map(symbols.map((s) => [s.name, s]));
@@ -793,16 +798,10 @@ export function typePythonReceivers<T extends { callerName: string; calleeName: 
     { dynamic: boolean; owners: Array<{ stmt: string; fn: SymbolRange | null }> }
   >();
   const attrCache = new Map<string, string | null>();
-  const attrType = (klass: SymbolRange, attr: string): string | null => {
-    const key = `${klass.name}\0${attr}`;
-    const cached = attrCache.get(key);
-    if (cached !== undefined) return cached;
+  let basesByClass: Map<string, string[]> | null = null;
+  // Each statement of the class body or its methods, with its method.
+  const classInfo = (klass: SymbolRange) => {
     const prefix = `${klass.name}::`;
-    // A method or property of the same name wins over the attribute.
-    if (symbolByName.has(`${prefix}${attr}`)) {
-      attrCache.set(key, null);
-      return null;
-    }
     let info = classCache.get(klass.name);
     if (!info) {
       // Each statement of the class body or its methods, with its method;
@@ -841,6 +840,12 @@ export function typePythonReceivers<T extends { callerName: string; calleeName: 
       info = { dynamic, owners };
       classCache.set(klass.name, info);
     }
+    return info;
+  };
+  // Every binding of `self.<attr>` (or `<attr>` in the class body) in one
+  // class, typed where the type is certain; null when the class is dynamic.
+  const attrBindings = (klass: SymbolRange, attr: string): Array<string | null> | null => {
+    const info = classInfo(klass);
     const bindings: Array<string | null> = [];
     if (!info.dynamic) {
       const selfTarget = `self.${attr}`;
@@ -866,7 +871,33 @@ export function typePythonReceivers<T extends { callerName: string; calleeName: 
         }
       }
     }
-    const type = info.dynamic ? null : agreed(bindings);
+    return info.dynamic ? null : bindings;
+  };
+  // True when a base class defined in this file (or one of its own bases)
+  // also binds the attribute, so the subclass's binding is not the only one.
+  const baseBinds = (klass: SymbolRange, attr: string, seen: Set<string>): boolean => {
+    basesByClass ??= basesOf();
+    for (const base of basesByClass.get(klass.name) ?? []) {
+      const sym = symbolByName.get(base);
+      if (!sym || typeOf(sym) !== "class" || !hasRange(sym) || seen.has(sym.name)) continue;
+      seen.add(sym.name);
+      const bindings = attrBindings(sym, attr);
+      if (bindings === null || bindings.length > 0) return true;
+      if (baseBinds(sym, attr, seen)) return true;
+    }
+    return false;
+  };
+  const attrType = (klass: SymbolRange, attr: string): string | null => {
+    const key = `${klass.name}\0${attr}`;
+    const cached = attrCache.get(key);
+    if (cached !== undefined) return cached;
+    // A method or property of the same name wins over the attribute.
+    let type: string | null = null;
+    if (!symbolByName.has(`${klass.name}::${attr}`)) {
+      const bindings = attrBindings(klass, attr);
+      type = bindings === null ? null : agreed(bindings);
+      if (type !== null && baseBinds(klass, attr, new Set([klass.name]))) type = null;
+    }
     attrCache.set(key, type);
     return type;
   };

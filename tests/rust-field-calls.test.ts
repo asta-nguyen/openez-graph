@@ -215,6 +215,17 @@ impl<T> Service<T> {
         self.missing.save();
     }
 }
+
+pub enum Kind {
+    Store,
+}
+
+impl Kind {
+    pub fn pick(&self) {
+        let v = Kind::Store;
+        v.flush();
+    }
+}
 `,
     });
     expect(edges).toEqual([]);

@@ -21,8 +21,9 @@ import { rmTempDir } from "./helpers/temp-cleanup";
 /**
  * Ruby calls through a receiver whose class is certain from the file
  * (`@x.m`, local `x.m`, `T.new.m`) link to that class's method, and bare
- * method calls without parentheses (`check`) link like `check()`; locals,
- * parameters and anything less certain link nothing.
+ * method calls without parentheses (`check`) link like `check()`;
+ * parameters, locals that shadow a method, are reassigned or also name a
+ * block parameter, and anything less certain link nothing.
  * Each case is indexed through `indexWorkspace` + `ensureGraphReady` and the
  * `calls` edges between symbols are compared exactly. When a native binding
  * loads, the case repeats with `OPENEZ_NATIVE=0` and must match.
@@ -205,7 +206,7 @@ end
     );
   });
 
-  test("locals, parameters and uncertain receivers link nothing", async () => {
+  test("parameters, shadowed or reassigned locals and uncertain receivers link nothing", async () => {
     const edges = await edgesOnBothPaths({
       "lib/store.rb": STORE,
       "lib/cache.rb": CACHE,

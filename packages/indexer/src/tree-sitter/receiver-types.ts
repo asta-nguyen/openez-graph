@@ -68,6 +68,8 @@ function javaType(node: Node | null | undefined, declarator?: Node | null): Ty {
       if (node.text === "var") {
         const value = declarator?.childForFieldName("value");
         if (value?.type !== "object_creation_expression") return null;
+        // An anonymous class body makes the value a subclass with its own methods.
+        if (value.namedChildren.some((c) => c?.type === "class_body")) return null;
         return javaType(value.childForFieldName("type"));
       }
       return cleanType(node.text);

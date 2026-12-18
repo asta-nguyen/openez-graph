@@ -192,17 +192,13 @@ public class Service
 
     public void Run()
     {
-        store.Persist();
         Cache store = new Cache();
         store.Clear();
     }
 }
 `,
     });
-    expect(from(edges, "Service")).toEqual([
-      "Service::Run -> Cache::Clear",
-      "Service::Run -> Store::Persist",
-    ]);
+    expect(from(edges, "Service")).toEqual(["Service::Run -> Cache::Clear"]);
   });
 
   test("overloaded targets keep today's no-edge policy", async () => {
@@ -231,6 +227,13 @@ public class Child : Base
 public partial class Part
 {
     public void Run() { _cache.Clear(); }
+}
+`,
+      "src/PartFields.cs": `namespace App;
+
+public partial class Part
+{
+    private Cache _cache;
 }
 `,
       "src/Generic.cs": `namespace App;

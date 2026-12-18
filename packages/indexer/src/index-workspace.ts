@@ -219,11 +219,11 @@ export function resetNativeParserCache(): void {
 /**
  * Map a parser name (returned by `parseDocument`/`parseTaskBatch`) to the
  * version tag stored in `parsed_documents.parser_version`. Native
- * tree-sitter results use `native-v9`, the fallback parser uses
- * `fallback-v9`, and every other parser (oxc, markdown, config, regex)
+ * tree-sitter results use `native-v13`, the fallback parser uses
+ * `fallback-v14`, and every other parser (oxc, markdown, config, regex)
  * is grouped under `oxc-v9` since they share the same chunking/call-
  * extraction contract. Non-native tree-sitter/regex fallbacks for
- * Python/Go/Rust/Ruby/C++/C#/Java use `fallback-v9` so cache validation matches
+ * Python/Go/Rust/Ruby/C++/C#/Java use `fallback-v14` so cache validation matches
  * the expected version when the native extension is unavailable.
  */
 function parserVersionFor(parserName: string): string {

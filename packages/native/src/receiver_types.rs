@@ -158,6 +158,13 @@ fn java_type(node: Option<Node>, declarator: Option<Node>, source: &[u8]) -> Ty 
                 if value.kind() != "object_creation_expression" {
                     return None;
                 }
+                // An anonymous class body makes the value a subclass with its own methods.
+                if named_children(&value)
+                    .iter()
+                    .any(|c| c.kind() == "class_body")
+                {
+                    return None;
+                }
                 return java_type(value.child_by_field_name("type"), None, source);
             }
             clean_type(&t)

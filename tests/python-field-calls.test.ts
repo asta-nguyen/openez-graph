@@ -293,8 +293,38 @@ class Property:
 
     def run(self):
         self.store.save()
+
+
+class Holder:
+    def __init__(self):
+        self.cache = Cache()
+
+
+class Sub(Holder):
+    def reset(self):
+        self.cache = Store()
+
+    def run(self):
+        self.cache.save()
+
+
+class Plain:
+    def setup(self):
+        pass
+
+
+class Owned(Plain):
+    def __init__(self):
+        self.store = Store()
+
+    def run(self):
+        self.store.persist()
 `,
     });
+    // A base class in the file binds `self.cache` too, so its type is unsure.
+    expect(from(edges, `${S}Sub::run`)).toEqual([]);
+    // A base that never binds the attribute leaves the subclass's type certain.
+    expect(from(edges, `${S}Owned::run`)).toEqual([`${STORE_}persist`]);
     // Only constructor calls and the nested function call remain.
     expect(from(edges, `${S}Negative::run`).sort()).toEqual(
       ["app/cache.py#Cache", "app/store.py#Store", `${S}Negative::run::inner`].sort(),
