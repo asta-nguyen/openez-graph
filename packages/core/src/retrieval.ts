@@ -55,7 +55,8 @@ function formatContextBlock(
   return `[source: ${chunk.path}:${startLine}-${endLine} | score: ${chunk.score.toFixed(3)}]\n${numbered ?? chunk.content}`;
 }
 
-const SYMBOL_REFERENCE = String.raw`((?:[\w./@-]+\.[A-Za-z0-9]+#)?[A-Za-z_$][\w$]*(?:(?:::|\.)[A-Za-z_$][\w$]*)*)`;
+// `name`, `Type.member`, `Type::member`, `path#name`, or `path:line` (the symbol at that line).
+const SYMBOL_REFERENCE = String.raw`([\w./@-]+\.[A-Za-z0-9+]+:\d+|(?:[\w./@-]+\.[A-Za-z0-9+]+#)?[A-Za-z_$][\w$]*(?:(?:::|\.)[A-Za-z_$][\w$]*)*)`;
 const SYMBOL_QUERIES = [
   new RegExp(String.raw`^\`?${SYMBOL_REFERENCE}(?:\(\))?\`?\??$`),
   new RegExp(
@@ -148,8 +149,12 @@ export function parseEmbedding(value: unknown): number[] {
 const MIN_COSINE_SIMILARITY = 0.3;
 const CODE_FILE_BOOST = 0.05;
 
+// Source files of every parsed language (see codeExtensions in the indexer).
+const CODE_FILE =
+  /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|py|go|rs|rb|rake|gemspec|cpp|cc|cxx|c\+\+|hpp|hh|hxx|h\+\+|h|C|c|cs|csx|java|zig|php|kt|kts|swift|dart|sql)$/;
+
 function isCodeFile(path: string): boolean {
-  return /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|py|go|rs)$/.test(path);
+  return CODE_FILE.test(path);
 }
 
 export async function rankStoredEmbeddings(
@@ -257,6 +262,9 @@ async function vectorSearch(rootPath: string, query: string, limit: number): Pro
 }
 
 const DOCUMENT_PATH = /\.(?:md|mdx|markdown)$/i;
+// A bare word that only names members (`Validate` -> `A::Validate`, `B::Validate`)
+// gets a symbol card when at most this many members carry it.
+const MAX_CARD_MEMBER_MATCHES = 10;
 const MAX_EXACT_SYMBOL_NODES = 5;
 const IDENTIFIER_TOKEN = /[A-Za-z_$][\w$]*(?:(?:::|\.)[A-Za-z_$][\w$]*)*/g;
 
@@ -740,6 +748,7 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
         reference,
         maxTokens: Math.floor(maxTokens / 2),
         readLines,
+        maxMemberMatches: MAX_CARD_MEMBER_MATCHES,
       })
     : null;
 

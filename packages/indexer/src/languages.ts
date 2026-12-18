@@ -57,6 +57,8 @@ export const codeExtensions = new Map<string, string>([
   [".swift", "swift"],
   [".c", "c"],
   [".dart", "dart"],
+  // SQL has no grammar: SqlParser finds CREATE statements by pattern.
+  [".sql", "sql"],
 ]);
 
 export const configExtensions = new Map<string, string>([
