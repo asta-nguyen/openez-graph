@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `.sql` files are indexed. Each `CREATE` table, view, function, procedure, trigger, index, type, sequence, schema or package becomes a symbol with its own line range, so `code_query` finds `get_customer_total` or `dbo.ArchiveOrders` by name; T-SQL `GO` batches and MySQL `DELIMITER` blocks are handled. The rest of the file (inserts, grants, `ALTER TABLE`) is indexed as plain text. SQL symbols have no call edges. Existing projects pick up their `.sql` files on the next `openez index` or query.
+
+### Changed
+
+- When a name matches several symbols (the same method in two classes, overloads, the same function in two files), the symbol card now opens with `Ambiguous: N symbols match "X"`, says how the one shown was picked, and lists every other match with its file and line range, marking overloads. `openez callers` lists the other matches too, and its `--json` output adds `definitionCount` and `otherDefinitions`. Ask for one with `path:line` (`src/Orders.cs:42`), which `code_query`, `code_context` and `openez callers` now accept, or with `path#name`.
+
+### Fixed
+
+- Methods can be looked up by their bare name. `code_query "Validate"`, `what calls Validate`, `openez callers Validate` and `code_context` found nothing for a method, because methods are stored as `Class::Method`; only top-level functions and types matched. C#, Java, C++, Kotlin, Swift, Dart and other languages where nearly everything is a method were hit hardest. `Class.Method` now matches `Class::Method` too. A bare name that matches more than 10 methods (such as `Handle` in a large project) still gives search results without a symbol card.
+- C# overloads each point at their own code. Before, every overload of a method showed the source and lines of the last one. Existing indexes rebuild their graph once on the next index or query; no files are parsed again.
+- Search results from C#, Java, C, C++, Zig, PHP, Kotlin, Swift and Dart files now show line numbers and get the same ranking boost as other code files.
+- Other definitions listed on a symbol card show their line numbers instead of `path:?`.
+
 ## [1.9.1] - 2026-12-17
 
 ### Changed

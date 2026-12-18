@@ -34,6 +34,66 @@ export function createGraphTraversalOps(native: NativeDatabase, _stmts: GraphStm
     return nodes.sort((a, b) => order.get(String(a.id))! - order.get(String(b.id))!);
   }
 
+  // Escape GLOB metacharacters so a name is matched literally.
+  function globLiteral(value: string): string {
+    return value.replace(/[*?[]/g, (char) => `[${char}]`);
+  }
+
+  // Label spellings that name the same member: `Type.member` and `Type::member`.
+  function labelForms(label: string): string[] {
+    return [...new Set([label, label.replaceAll("::", "."), label.replaceAll(".", "::")])];
+  }
+
+  const SYMBOL_ORDER = `ORDER BY json_extract(metadata, '$.filePath'), label, id`;
+
+  /** Symbols whose label is `label` in `.`/`::` form, or, for a bare name, a member named
+   *  `label` (`Validate` -> `OrderService::Validate`, `OrderService.Validate`). */
+  function findSymbolsByName(label: string, filePath: string | undefined, limit: number) {
+    const fileFilter = filePath ? ` AND json_extract(metadata, '$.filePath') = ?` : "";
+    const fileArgs = filePath ? [filePath] : [];
+    const forms = labelForms(label);
+    const exact = native
+      .prepare(
+        `SELECT * FROM graph_nodes WHERE type = 'symbol'
+            AND label IN (${forms.map(() => "?").join(",")})${fileFilter} ${SYMBOL_ORDER} LIMIT ?`,
+      )
+      .all(...forms, ...fileArgs, Math.max(1, limit)) as Array<Record<string, unknown>>;
+    if (exact.length > 0 || label.includes(".") || label.includes("::")) return exact;
+    if (!/^[A-Za-z_$][\w$]*$/.test(label)) return [];
+    const name = globLiteral(label);
+    return native
+      .prepare(
+        `SELECT * FROM graph_nodes WHERE type = 'symbol'
+            AND (label GLOB ? OR label GLOB ?)${fileFilter} ${SYMBOL_ORDER} LIMIT ?`,
+      )
+      .all(`*::${name}`, `*.${name}`, ...fileArgs, Math.max(1, limit)) as Array<
+      Record<string, unknown>
+    >;
+  }
+
+  /** The innermost symbol in `filePath` whose indexed range contains `line`. */
+  function findSymbolAtLine(filePath: string, line: number): Array<Record<string, unknown>> {
+    const row = native
+      .prepare(
+        `SELECT graph_nodes.* FROM graph_nodes
+           JOIN chunks ON chunks.id = graph_nodes.ref_id
+          WHERE graph_nodes.type = 'symbol'
+            AND json_extract(graph_nodes.metadata, '$.filePath') = ?
+            AND coalesce(json_extract(chunks.metadata, '$.symbolStartLine'),
+                         json_extract(chunks.metadata, '$.startLine')) <= ?
+            AND coalesce(json_extract(chunks.metadata, '$.symbolEndLine'),
+                         json_extract(chunks.metadata, '$.endLine')) >= ?
+          ORDER BY coalesce(json_extract(chunks.metadata, '$.symbolEndLine'),
+                            json_extract(chunks.metadata, '$.endLine'))
+                 - coalesce(json_extract(chunks.metadata, '$.symbolStartLine'),
+                            json_extract(chunks.metadata, '$.startLine')),
+                   graph_nodes.id
+          LIMIT 1`,
+      )
+      .get(filePath, line, line) as Record<string, unknown> | undefined;
+    return row ? [row] : [];
+  }
+
   function findSeedNodes(reference: string, limit: number): Array<Record<string, unknown>> {
     const byId = native.prepare("SELECT * FROM graph_nodes WHERE id = ?").get(reference) as
       | Record<string, unknown>
@@ -47,14 +107,10 @@ export function createGraphTraversalOps(native: NativeDatabase, _stmts: GraphStm
       .all(reference, Math.max(1, limit)) as Array<Record<string, unknown>>;
     if (exact.length > 0) return exact;
     const { path: filePath, label } = splitGraphReference(reference);
-    if (!filePath) return [];
+    if (!filePath) return findSymbolsByName(label, undefined, limit);
     const normalized = filePath.replace(/\\/g, "/").replace(/^\.\//, "");
-    return native
-      .prepare(
-        `SELECT * FROM graph_nodes WHERE type = 'symbol' AND label = ?
-            AND json_extract(metadata, '$.filePath') = ? ORDER BY id LIMIT ?`,
-      )
-      .all(label, normalized, Math.max(1, limit)) as Array<Record<string, unknown>>;
+    if (/^\d+$/.test(label)) return findSymbolAtLine(normalized, Number(label));
+    return findSymbolsByName(label, normalized, limit);
   }
 
   return {
@@ -143,9 +199,12 @@ export function createGraphTraversalOps(native: NativeDatabase, _stmts: GraphStm
       return { nodes: resultNodes, edges: resultEdges };
     },
 
-    /** Graph nodes a node id, label, or `path#label` / `path:label`
+    /** Graph nodes a node id, label, or `path#label` / `path:label` / `path:line`
      *  reference names. An id match wins outright; a label match returns
-     *  every node with that label (symbols first). */
+     *  every node with that label (symbols first). A label in `.` or `::`
+     *  form also matches the other form, a bare name with no exact label
+     *  matches every member with that name, and `path:line` names the
+     *  innermost symbol of that file whose range holds the line. */
     findGraphNodes(reference: string, limit = 50): Array<Record<string, unknown>> {
       return findSeedNodes(reference, limit).map(parseNode);
     },

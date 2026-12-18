@@ -1,0 +1,287 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+
+import { createMcpServer } from "../apps/mcp/src/mcp-core";
+import { codeContext } from "../packages/core/src/graph";
+import { codeQuery } from "../packages/core/src/retrieval";
+import {
+  closeAllWorkspaceDbs,
+  closeRegistryDb,
+  createRegistryRepository,
+  writeLocalWorkspaceConfig,
+} from "../packages/db/src/sqlite";
+import { ensureGraphReady } from "../packages/indexer/src/graph-service";
+import { indexWorkspace } from "../packages/indexer/src/index-workspace";
+import { scanWorkspaceFiles } from "../packages/indexer/src/scanner";
+
+let registryRoot: string;
+let workspaceRoot: string;
+let workspaceId: string;
+
+beforeEach(() => {
+  registryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openez-member-registry-"));
+  workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openez-member-workspace-"));
+  process.env.AI_MEMORY_REGISTRY_DB_PATH = path.join(registryRoot, "registry.sqlite");
+  process.env.EMBEDDING_PROVIDER = "none";
+  closeRegistryDb();
+  closeAllWorkspaceDbs();
+});
+
+afterEach(() => {
+  closeAllWorkspaceDbs();
+  closeRegistryDb();
+  fs.rmSync(registryRoot, { recursive: true, force: true });
+  fs.rmSync(workspaceRoot, { recursive: true, force: true });
+  delete process.env.AI_MEMORY_REGISTRY_DB_PATH;
+  delete process.env.EMBEDDING_PROVIDER;
+});
+
+function write(file: string, content: string) {
+  fs.mkdirSync(path.dirname(path.join(workspaceRoot, file)), { recursive: true });
+  fs.writeFileSync(path.join(workspaceRoot, file), content);
+}
+
+async function index() {
+  const workspace = await createRegistryRepository().ensureWorkspace({ rootPath: workspaceRoot });
+  workspaceId = workspace.id;
+  await indexWorkspace({ workspaceId });
+  await ensureGraphReady(workspaceId);
+}
+
+const query = async (text: string) =>
+  (
+    await codeQuery({
+      workspaceId,
+      query: text,
+      recordMetrics: false,
+      ensureGraph: ensureGraphReady,
+    })
+  ).answerContext ?? "";
+
+function writeServices() {
+  write(
+    "src/OrderService.cs",
+    [
+      "namespace Shop;", // 1
+      "", // 2
+      "public class OrderService", // 3
+      "{", // 4
+      "    public void Create(int amount)", // 5
+      "    {", // 6
+      "        Validate(amount);", // 7
+      "    }", // 8
+      "", // 9
+      "    public void Validate(int amount)", // 10
+      "    {", // 11
+      '        if (amount <= 0) throw new System.Exception("bad");', // 12
+      "    }", // 13
+      "}", // 14
+      "",
+    ].join("\n"),
+  );
+  write(
+    "src/InvoiceService.cs",
+    [
+      "namespace Shop;", // 1
+      "", // 2
+      "public class InvoiceService", // 3
+      "{", // 4
+      "    public void Validate(decimal total)", // 5
+      "    {", // 6
+      "    }", // 7
+      "}", // 8
+      "",
+    ].join("\n"),
+  );
+}
+
+describe("member lookups by bare name", () => {
+  it("finds a C# method by its bare name, Class.Method and path:line", async () => {
+    write(
+      "src/OrderService.cs",
+      [
+        "namespace Shop;",
+        "public class OrderService",
+        "{",
+        "    public void Create(int amount) { Validate(amount); }",
+        "    public void Validate(int amount) { }",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    await index();
+
+    for (const reference of [
+      "Validate",
+      "OrderService.Validate",
+      "OrderService::Validate",
+      "src/OrderService.cs:5",
+    ]) {
+      const context = await codeContext({
+        workspaceId,
+        symbolOrPath: reference,
+        hops: 1,
+        limit: 10,
+      });
+      expect(context.symbol?.label).toBe("OrderService::Validate");
+      expect(context.symbol?.startLine).toBe(5);
+      expect(context.callers.map((caller) => caller.label)).toEqual(["OrderService::Create"]);
+    }
+
+    const card = await query("what calls Validate");
+    expect(card).toContain("[symbol: OrderService::Validate | src/OrderService.cs:5]");
+    expect(card).toContain("src/OrderService.cs:4 OrderService::Create");
+  });
+
+  it("lists every same-named symbol with its lines and says which one is shown", async () => {
+    writeServices();
+    await index();
+
+    const context = await codeContext({
+      workspaceId,
+      symbolOrPath: "Validate",
+      hops: 1,
+      limit: 10,
+    });
+    expect(context.definitionCount).toBe(2);
+    expect(context.symbol?.label).toBe("OrderService::Validate"); // the one with a caller
+    expect(context.otherDefinitions).toEqual([
+      {
+        label: "InvoiceService::Validate",
+        path: "src/InvoiceService.cs",
+        startLine: 5,
+        endLine: 7,
+      },
+    ]);
+
+    const card = await query("Validate");
+    expect(card).toContain('Ambiguous: 2 symbols match "Validate"');
+    expect(card).toContain("- src/InvoiceService.cs:5-7 InvoiceService::Validate");
+
+    // Naming the file and line picks the other one, with no ambiguity note.
+    const pinned = await query("src/InvoiceService.cs:5");
+    expect(pinned).toContain("[symbol: InvoiceService::Validate | src/InvoiceService.cs:5-7]");
+    expect(pinned).not.toContain("Ambiguous");
+  });
+
+  it("keeps each C# overload on its own lines and flags the overloads", async () => {
+    write(
+      "Validator.cs",
+      [
+        "public class Validator", // 1
+        "{", // 2
+        "    public bool Check(int order)", // 3
+        "    {", // 4
+        "        return order > 0;", // 5
+        "    }", // 6
+        "", // 7
+        "    public bool Check(string invoice)", // 8
+        "    {", // 9
+        "        return invoice.Length > 0;", // 10
+        "    }", // 11
+        "}", // 12
+        "",
+      ].join("\n"),
+    );
+    await index();
+
+    const context = await codeContext({
+      workspaceId,
+      symbolOrPath: "Validator.Check",
+      hops: 1,
+      limit: 10,
+    });
+    expect(context.definitionCount).toBe(2);
+    const lines = [
+      context.symbol?.startLine,
+      ...(context.otherDefinitions ?? []).map((d) => d.startLine),
+    ];
+    expect(lines.sort()).toEqual([3, 8]);
+
+    const card = await query("Check");
+    expect(card).toContain("(overload)");
+    expect(card).toContain("Calls to an overloaded name are not linked to one overload");
+  });
+
+  it("numbers C# snippets in search results", async () => {
+    writeServices();
+    await index();
+    const answer = await query("bad amount exception");
+    expect(answer).toMatch(/\n12\t\s+if \(amount <= 0\)/);
+  });
+
+  it("indexes .sql files with their CREATE statements as symbols", async () => {
+    write(
+      "db/schema.sql",
+      [
+        "CREATE TABLE orders (", // 1
+        "  id int PRIMARY KEY", // 2
+        ");", // 3
+        "", // 4
+        "CREATE FUNCTION get_customer_total(p text) RETURNS numeric AS $$", // 5
+        "  SELECT sum(amount) FROM orders WHERE customer_id = p;", // 6
+        "$$ LANGUAGE sql;", // 7
+        "",
+      ].join("\n"),
+    );
+    write("src/app.ts", "export const app = 1;\n");
+    const files = await scanWorkspaceFiles({ rootPath: workspaceRoot });
+    expect(files.map((file) => file.relativePath).sort()).toEqual(["db/schema.sql", "src/app.ts"]);
+    await index();
+
+    const card = await query("get_customer_total");
+    expect(card).toContain("[symbol: get_customer_total | db/schema.sql:5-7]");
+    const table = await query("orders");
+    expect(table).toContain("db/schema.sql:1-3");
+  });
+
+  it("keeps finding members and SQL symbols across a full reindex and an edit in one MCP session", async () => {
+    writeServices();
+    write(
+      "db/procs.sql",
+      "CREATE PROCEDURE archive_orders AS\nBEGIN\n  DELETE FROM orders;\nEND\nGO\n",
+    );
+    const workspace = await createRegistryRepository().ensureWorkspace({ rootPath: workspaceRoot });
+    await writeLocalWorkspaceConfig(workspace);
+    const server = createMcpServer({ defaultPath: workspaceRoot, version: "test" });
+    const client = new Client({ name: "member-lookup-test", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    const text = async (name: string, args: Record<string, unknown>) => {
+      const result = await client.callTool({ name, arguments: args });
+      const content = result.content as Array<{ type: string; text?: string }>;
+      const raw = content.map((item) => item.text ?? "").join("\n");
+      return name === "code_query"
+        ? (JSON.parse(raw) as { answerContext: string }).answerContext
+        : raw;
+    };
+    try {
+      await text("index_workspace", { path: workspaceRoot });
+      await text("index_workspace", { path: workspaceRoot, mode: "full" });
+      expect(await text("code_query", { query: "Validate" })).toContain(
+        'Ambiguous: 2 symbols match "Validate"',
+      );
+      expect(await text("code_query", { query: "archive_orders" })).toContain(
+        "[symbol: archive_orders | db/procs.sql:1-4]",
+      );
+
+      write(
+        "db/procs.sql",
+        "CREATE PROCEDURE purge_orders AS\nBEGIN\n  DELETE FROM orders;\nEND\nGO\n",
+      );
+      await text("index_workspace", { path: workspaceRoot });
+      expect(await text("code_query", { query: "purge_orders" })).toContain(
+        "[symbol: purge_orders | db/procs.sql:1-4]",
+      );
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+});

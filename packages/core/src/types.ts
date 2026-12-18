@@ -85,8 +85,11 @@ export interface CodeContextResult {
   /** Uncapped number of callers / callees of `symbol` in the graph. */
   totalCallers?: number;
   totalCallees?: number;
-  /** Other symbols with the same name; ask again with `path#symbol`. */
-  otherDefinitions?: Array<{ path?: string; startLine?: number }>;
+  /** Other symbols with the same name (or, for a bare name, other members with
+   *  that name), most used first; ask again with `path#symbol` or `path:line`. */
+  otherDefinitions?: Array<{ label?: string; path?: string; startLine?: number; endLine?: number }>;
+  /** How many symbols the reference matched, `symbol` included. */
+  definitionCount?: number;
   /** What `symbol` extends or implements (classes and interfaces). */
   supertypes?: Array<CodeSymbolContext & { relation: InheritanceRelation }>;
   /** Classes and interfaces that extend or implement `symbol`. */

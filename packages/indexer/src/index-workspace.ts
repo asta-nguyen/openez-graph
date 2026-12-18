@@ -114,7 +114,11 @@ const PARSER_VERSION_NATIVE = "native-v12";
 const PARSER_VERSION_FALLBACK = "fallback-v13";
 /** Dart `export 'src/client.dart' show Client;` → the exported library. */
 const DART_EXPORT_DIRECTIVE = /^\s*export\s+['"]([^'"]+)['"]/gm;
-const GRAPH_PARSER_VERSIONS = `${PARSER_VERSION_OXC}|${PARSER_VERSION_NATIVE}|${PARSER_VERSION_FALLBACK}`;
+/** Bumped when building the graph from parsed files changes (graph-v2: each
+ *  overload's node points at its own chunk), so existing indexes rebuild the
+ *  graph once without re-parsing anything. */
+const GRAPH_BUILD_VERSION = "graph-v2";
+const GRAPH_PARSER_VERSIONS = `${PARSER_VERSION_OXC}|${PARSER_VERSION_NATIVE}|${PARSER_VERSION_FALLBACK}|${GRAPH_BUILD_VERSION}`;
 
 /** C++ headers reject the full native parse on any syntax error. */
 function nativeBatchLanguage(language: string, relativePath: string): string {
@@ -2209,14 +2213,22 @@ export async function buildGraphGeneration(
     const language = parsed.language ?? doc.language ?? "text";
     if (language === "go" && isGoVendorPath(filePath)) continue;
 
-    // Load chunks for this document to map symbolName -> chunkId
+    // Load chunks for this document to map symbolName -> chunkId. Same-named
+    // symbols in one file (overloads, #if/#else bodies) each keep their own
+    // chunk, matched by the symbol's start line.
     const chunks = await repo.getChunksByDocument(doc.id);
     const chunkIdBySymbolName = new Map<string, string>();
+    const chunkIdBySymbolStart = new Map<string, string>();
     for (const chunk of chunks) {
       try {
         const meta = JSON.parse(chunk.metadata);
         if (meta.symbolName) {
           chunkIdBySymbolName.set(meta.symbolName, chunk.id);
+          const start = meta.symbolStartLine ?? meta.startLine;
+          if (typeof start === "number") {
+            // The last part of a split symbol wins, as for chunkIdBySymbolName.
+            chunkIdBySymbolStart.set(`${meta.symbolName}\0${start}`, chunk.id);
+          }
         }
       } catch {
         /* ignore malformed metadata */
@@ -2248,7 +2260,12 @@ export async function buildGraphGeneration(
     const symbols = uncapped ? parsed.definedSymbols : parsed.definedSymbols.slice(0, 30);
     const symNodeStart = allNodeInputs.length;
     for (const sym of symbols) {
-      const refId = chunkIdBySymbolName.get(sym.name) ?? null;
+      const refId =
+        (typeof sym.startLine === "number"
+          ? chunkIdBySymbolStart.get(`${sym.name}\0${sym.startLine}`)
+          : undefined) ??
+        chunkIdBySymbolName.get(sym.name) ??
+        null;
       allNodeInputs.push({
         type: "symbol",
         label: sym.name,
