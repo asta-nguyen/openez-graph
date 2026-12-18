@@ -41,6 +41,9 @@ const FILES: Record<string, string> = {
   "scripts/setup.bash": "#!/bin/bash\necho xisetup\n",
   Dockerfile: "FROM node:22\nRUN echo omicronimage\n",
   "docker/worker.dockerfile": "FROM alpine\nRUN echo piworker\n",
+  // Two windows: the second one opens with blank lines, which are trimmed,
+  // so its text starts on line 84.
+  "web/long.html": `${"<p>filler</p>\n".repeat(80)}\n\n\n<p>rholongpage</p>\n<p>end</p>\n`,
 };
 
 describe("plain text file types", () => {
@@ -104,7 +107,7 @@ describe("plain text file types", () => {
         })
       ).sources ?? [];
 
-    const cases: Array<[string, string]> = [
+    const cases: Array<[string, string, number?]> = [
       ["alphaheading", "web/index.html"],
       ["gammatemplate", "web/App.vue"],
       ["epsiloncart", "Shop/Pages/Cart.razor"],
@@ -116,13 +119,14 @@ describe("plain text file types", () => {
       ["MuOrder", "api/order.proto"],
       ["nudeploy", "scripts/deploy.sh"],
       ["omicronimage", "Dockerfile"],
+      ["rholongpage", "web/long.html", 84],
     ];
-    for (const [word, file] of cases) {
+    for (const [word, file, line = 1] of cases) {
       const hit = (await search(word)).find((source) => source.path === file);
       expect({ word, path: hit?.path, startLine: hit?.startLine }).toEqual({
         word,
         path: file,
-        startLine: 1,
+        startLine: line,
       });
     }
   });

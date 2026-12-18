@@ -1945,11 +1945,15 @@ export function makeFallbackChunks(
 ): IndexedCodeResult {
   const chunks: IndexedChunk[] = [];
   for (let index = 0; index < lines.length; index += 80) {
-    const slice = lines
-      .slice(index, index + 80)
-      .join("\n")
-      .trim();
+    const window = lines.slice(index, index + 80);
+    const slice = window.join("\n").trim();
     if (!slice) continue;
+    // Trimming drops blank lines at both ends, so the line range follows the
+    // first and last lines that have text.
+    let first = 0;
+    while (!window[first]!.trim()) first++;
+    let last = window.length - 1;
+    while (!window[last]!.trim()) last--;
 
     chunks.push({
       content: slice,
@@ -1959,8 +1963,8 @@ export function makeFallbackChunks(
         kind: "code",
         searchText: codeSearchText(slice),
         fallback: true,
-        startLine: index + 1,
-        endLine: Math.min(index + 80, lines.length),
+        startLine: index + first + 1,
+        endLine: index + last + 1,
       },
     });
   }
