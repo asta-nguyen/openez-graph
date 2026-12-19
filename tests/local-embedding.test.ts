@@ -133,7 +133,7 @@ describe("local embedding provider", () => {
     it("rejects token ids outside the matrix vocabulary", async () => {
       const provider = new LocalEmbeddingProvider(fixtureDir);
       // "foo" is vocab id 2, but the matrix only has rows 0-1
-      expect(provider.embed(["foo"])).rejects.toThrow(/outside the vocabulary/);
+      await expect(provider.embed(["foo"])).rejects.toThrow(/outside the vocabulary/);
     });
 
     it("shares a single load across concurrent embed calls (in-flight guard)", async () => {
@@ -169,10 +169,10 @@ describe("getLocalEmbeddingModel", () => {
   });
 
   it("rejects an unknown model and lists supported models", async () => {
-    expect(getLocalEmbeddingModel("unknown-model")).rejects.toThrow(
+    await expect(getLocalEmbeddingModel("unknown-model")).rejects.toThrow(
       /Unsupported local embedding model/,
     );
-    expect(getLocalEmbeddingModel("unknown-model")).rejects.toThrow(
+    await expect(getLocalEmbeddingModel("unknown-model")).rejects.toThrow(
       new RegExp(LOCAL_EMBEDDING_MODEL),
     );
   });
