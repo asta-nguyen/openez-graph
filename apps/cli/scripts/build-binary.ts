@@ -1,7 +1,7 @@
 // Builds a standalone `openez` executable with `bun build --compile`: the Bun runtime, the CLI,
 // the OpenEZ native addon, oxc-parser's addon and the SQLite templates in one file, so the
 // machine needs neither Bun nor Node.
-//   bun apps/cli/scripts/build-binary.ts [--target <target>] [--outfile <path>]
+//   bun apps/cli/scripts/build-binary.ts [--target <target>] [--outfile <path>] [--aot]
 // Targets: linux-x64, linux-arm64, darwin-x64, darwin-arm64, win32-x64 (default: this machine).
 // Build on the target platform: the native addon (`pnpm --filter @openez-graph/native build`)
 // and oxc-parser's addon package must be the ones for that platform. macOS builds are not
@@ -152,11 +152,11 @@ ${assets.map(([name], index) => `    ${JSON.stringify(name)}: asset${index},`).j
 const script = process.argv[2];
 if (!isMainThread && workerData?.openezParseWorker) {
   // The indexer's parse pool re-enters this entry (Bun.main) so each worker has the assets above.
-  await import("../../../packages/indexer/src/parse-worker.ts");
+  await import("../../../packages/indexer/src/parse-worker");
 } else if (script && /\\.m?js$/.test(script) && !script.startsWith("-")) {
   await import(pathToFileURL(script).href);
 } else {
-  await import("../src/cli.ts");
+  await import("../src/cli");
 }
 `,
 );
@@ -165,8 +165,14 @@ fs.mkdirSync(path.dirname(outfile), { recursive: true });
 execFileSync(
   process.execPath,
   [
-    "build",
-    "--compile",
+    // --aot: `bun compile` (Bun 1.5+) compiles to machine code ahead of time instead of shipping a JIT.
+    // Agent hook scripts are .mjs files on disk run as `openez <script>.mjs`, so allow code from disk.
+    ...(process.argv.includes("--aot")
+      ? ["compile", "--aot-allow-code-from-disk"]
+      : ["build", "--compile"]),
+    // Bun 1.5 executables are ~50% bigger; --trim drops unused runtime parts and keeps them at the 1.4 size.
+    // A removed API throws ERR_FEATURE_REMOVED at run time. Bun 1.4 ignores the flag.
+    "--trim",
     `--target=${bunTarget}`,
     "--define",
     `__OPENEZ_BUILD_ID__=${JSON.stringify(buildId)}`,
