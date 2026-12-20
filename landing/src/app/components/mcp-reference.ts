@@ -146,6 +146,82 @@ export const mcpReferenceGroups: McpToolGroup[] = [
           },
         ],
       },
+      {
+        name: "code_impact",
+        desc: "Everything a change reaches",
+        summary:
+          "Callers of the given symbols (or of the symbols changed in the git diff), their callers, and so on, plus subtypes. Each affected symbol is listed once, at its shortest distance, with the symbol it was reached through.",
+        when: "you are about to change a widely used symbol, or review a diff, and need more than the direct callers.",
+        scope: "single",
+        params: [
+          {
+            name: "targets",
+            type: "string[]",
+            desc: "Changed symbols or files: a name, Class.method, path#symbol, path:line, or a file path. Omit to use the git diff.",
+          },
+          { name: "diff", type: "boolean", desc: "Use the symbols changed in the git diff." },
+          { name: "ref", type: "string", desc: "Git ref or range to diff against." },
+          { name: "staged", type: "boolean", desc: "Diff staged changes only." },
+          { name: "depth", type: "integer", desc: "Hops to follow, 1 to 10 (default 3)." },
+          { name: "limit", type: "integer", desc: "Most affected symbols to list (default 100)." },
+          {
+            name: "edgeTypes",
+            type: "string[]",
+            desc: "Edges to follow (default calls, extends, implements).",
+          },
+          maxTokens,
+        ],
+      },
+      {
+        name: "affected_tests",
+        desc: "Tests to run for a change",
+        summary:
+          "Test files whose code reaches the change through calls, test files that import a changed file, and changed test files, with the test functions and one call chain each.",
+        when: "you changed code and want to run only the tests that exercise it.",
+        scope: "single",
+        params: [
+          {
+            name: "targets",
+            type: "string[]",
+            desc: "Changed symbols or files: a name, Class.method, path#symbol, path:line, or a file path. Omit to use the git diff.",
+          },
+          { name: "diff", type: "boolean", desc: "Use the symbols changed in the git diff." },
+          { name: "ref", type: "string", desc: "Git ref or range to diff against." },
+          { name: "staged", type: "boolean", desc: "Diff staged changes only." },
+          { name: "depth", type: "integer", desc: "Call hops to follow, 1 to 20 (default 8)." },
+          { name: "limit", type: "integer", desc: "Most test files to list (default 200)." },
+          {
+            name: "imports",
+            type: "boolean",
+            desc: "Include test files that only import a changed file (default true).",
+          },
+          maxTokens,
+        ],
+      },
+      {
+        name: "call_path",
+        desc: "How one symbol reaches another",
+        summary:
+          "The shortest call chains from one symbol to another, with the line of each call. When there is no path that way but one the other way, it says so.",
+        when: "you need to know how a request or entry point ends up in a given function.",
+        scope: "single",
+        params: [
+          { name: "from", type: "string", required: true, desc: "Start symbol." },
+          { name: "to", type: "string", required: true, desc: "End symbol." },
+          {
+            name: "maxDepth",
+            type: "integer",
+            desc: "Longest path to look for, 1 to 20 (default 10).",
+          },
+          {
+            name: "limit",
+            type: "integer",
+            desc: "Most shortest paths to return, 1 to 20 (default 3).",
+          },
+          { name: "edgeTypes", type: "string[]", desc: "Edges to follow (default calls)." },
+          maxTokens,
+        ],
+      },
     ],
   },
   {

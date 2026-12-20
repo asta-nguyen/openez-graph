@@ -49,6 +49,7 @@ import { registerDoctorCommand } from "./doctor-command";
 import { registerGraphCommands } from "./graph-commands";
 import { describeIndexVersion, indexVersionStatus } from "./index-version";
 import { registerMemoryCommands } from "./memory-command";
+import { registerGraphAnalysisCommands } from "./graph-analysis-commands";
 import { formatMcpEntries, formatPlannedChanges } from "./plan-output";
 import { registerReportCommand } from "./report-command";
 import {
@@ -558,6 +559,10 @@ program
 
     console.log(report.formattedSummary);
   });
+
+// ── openez impact / openez tests / openez path ──
+
+registerGraphAnalysisCommands(program);
 
 // ── openez query / callers / callees / outline / context ──
 // Shell fallbacks for agents whose MCP server is not loaded. Each brings the index up to date
