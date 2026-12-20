@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The dashboard's graph page is readable in light mode. The page is always drawn on a dark canvas, but its header, side panels and inspector took their text colours from the light theme, so most labels were dark text on a dark background. The page now uses the dark theme colours whichever theme is chosen.
 - `code_query` answers are no longer cut short at the default budget. The context was packed to the whole `maxTokens`, but the JSON response (escaped code, the sources list, the metrics) is up to a third larger, so on the OpenEZ repository 9 of 10 questions came back trimmed mid-snippet and were logged with no token savings. It now packs again into the share that fits when the first answer would be cut; on the same 10 questions none is cut and every one logs its savings.
 
 - The dashboard's "Context avoided" (tokens saved) no longer overstates savings. Each file in a result is now counted once, read whole from disk with the same tokenizer as the response. Before, it added up the stored chunks, and a class and each of its methods are separate chunks over the same lines, so a file with classes or nested functions could count nearly twice its size; on the OpenEZ repository ten queries logged about 33% more than the files hold. Searches from the web UI and `openez query` are no longer logged either, so the totals count only MCP `code_query` calls from agents. Queries logged before this release keep their old numbers.
