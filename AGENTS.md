@@ -51,6 +51,11 @@ openez reindex [path]
 openez watch [path]
 openez status [path]
 openez diff [ref]
+openez query "<question>"   code_query from the shell
+openez callers <symbol>     callers with call-site lines
+openez callees <symbol>     symbols it calls
+openez outline <file>       code_outline from the shell
+openez context <symbol>     code_context from the shell (--json for snippets)
 openez impact <symbol|file...>   what a change reaches (--diff/--ref/--staged instead of targets)
 openez tests <symbol|file...>    test files to run for a change (--stdin, --list)
 openez path <from> <to>          shortest call chains between two symbols
@@ -63,6 +68,11 @@ openez doctor               check install, index and agent setup
 openez uninstall [agents]   remove what setup wrote (--dry-run, --yes)
 openez upgrade              update through the install channel (--check)
 ```
+
+The query commands (`query`, `callers`, `callees`, `outline`, `context`) share their output rules in
+`apps/cli/src/query-output.ts`: `--json` prints one JSON document on stdout, errors included, and the
+exit code is `0` answered, `1` error, `2` not found, `3` ambiguous (best match printed, others listed).
+New graph query commands should use the same helpers.
 
 Do not bias new work toward `--workspace`, `main-project`, or pinned single-workspace assumptions.
 

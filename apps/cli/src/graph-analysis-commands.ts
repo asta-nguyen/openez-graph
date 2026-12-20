@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import path from "node:path";
 
 import type { Command } from "commander";
 
@@ -13,83 +12,35 @@ import {
   type CodeImpactResult,
   type GraphNodeRef,
 } from "@openez-graph/core";
-import { findRegisteredWorkspace } from "@openez-graph/db";
 import { createBlobParser, ensureGraphReady, indexWorkspace } from "@openez-graph/indexer";
+
+import {
+  EXIT_CODES,
+  failQuery,
+  positiveInteger,
+  printQueryResult,
+  quietly,
+  resolveReadWorkspace,
+  type QueryOutputOptions,
+} from "./query-output";
 
 // ── openez impact / openez tests / openez path ──
 // Shell versions of the code_impact, affected_tests and call_path MCP tools.
 //
-// Output and exit codes follow the query command rules of the CLI parity
-// work (apps/cli/src/query-output.ts on its branch): `--json` prints one JSON
-// document on stdout, errors included as `{ "error": { code, message } }`;
-// exit 0 = answer printed, 1 = error, 2 = nothing matched, 3 = ambiguous
-// (answer printed for every match). The helpers below are local copies with
-// the same names, to be replaced by imports once both branches are in beta.
+// Output, `--json` and exit codes follow query-output.ts: one JSON document on
+// stdout, errors included; exit 0 = answer printed, 1 = error, 2 = nothing
+// matched (or no path), 3 = ambiguous name (answer printed for every match).
 
-const EXIT_CODES = { ok: 0, error: 1, notFound: 2, ambiguous: 3 } as const;
-type QueryFailure = "error" | "no_workspace" | "not_found";
-interface QueryOutputOptions {
-  json?: boolean;
-}
-
-function failQuery(
-  options: QueryOutputOptions,
-  code: QueryFailure,
-  message: string,
-  details: Record<string, unknown> = {},
-): never {
-  if (options.json) {
-    fs.writeSync(1, `${JSON.stringify({ error: { code, message, ...details } }, null, 2)}\n`);
-  } else {
-    fs.writeSync(2, `${message}\n`);
-  }
-  process.exit(code === "not_found" ? EXIT_CODES.notFound : EXIT_CODES.error);
-}
-
-function printQueryResult(
+/** printQueryResult with the not-found exit code too, for answers that are
+ *  printed (a result with `unresolved`, or `found: false`) but match nothing. */
+function printResult(
   options: QueryOutputOptions,
   data: unknown,
   text: () => string,
   exitCode: number = EXIT_CODES.ok,
 ): void {
-  console.log(options.json ? JSON.stringify(data, null, 2) : text());
-  if (exitCode !== EXIT_CODES.ok) process.exitCode = exitCode;
-}
-
-function positiveInteger(value: string, flag: string, options: QueryOutputOptions): number {
-  const parsed = Number(value);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
-    failQuery(options, "error", `Error: ${flag} must be a positive integer, got '${value}'`);
-  }
-  return parsed;
-}
-
-async function resolveReadWorkspace(targetPath: string | undefined, options: QueryOutputOptions) {
-  const start = path.resolve(targetPath ?? process.cwd());
-  const workspace = await findRegisteredWorkspace(start);
-  if (!workspace) {
-    failQuery(
-      options,
-      "no_workspace",
-      `Error: ${start} is not in an OpenEZ workspace. Run 'openez init' there, or use grep instead.`,
-      { path: start },
-    );
-  }
-  return workspace;
-}
-
-async function quietly<T>(verbose: boolean, work: () => Promise<T>): Promise<T> {
-  if (verbose) return work();
-  const write = process.stderr.write.bind(process.stderr);
-  const error = console.error;
-  process.stderr.write = (() => true) as typeof process.stderr.write;
-  console.error = () => {};
-  try {
-    return await work();
-  } finally {
-    process.stderr.write = write;
-    console.error = error;
-  }
+  printQueryResult(options, data, text, { ambiguous: exitCode === EXIT_CODES.ambiguous });
+  if (exitCode === EXIT_CODES.notFound) process.exitCode = EXIT_CODES.notFound;
 }
 
 // ── shared option handling ──
@@ -359,7 +310,7 @@ export function registerGraphAnalysisCommands(program: Command): void {
           parseBlob: createBlobParser(),
         }),
       );
-      printQueryResult(options, result, () => formatImpact(result), resultExitCode(result));
+      printResult(options, result, () => formatImpact(result), resultExitCode(result));
     });
 
   addChangeOptions(
@@ -416,7 +367,7 @@ export function registerGraphAnalysisCommands(program: Command): void {
           if (exitCode !== EXIT_CODES.ok) process.exitCode = exitCode;
           return;
         }
-        printQueryResult(options, result, () => formatTests(result, false), exitCode);
+        printResult(options, result, () => formatTests(result, false), exitCode);
       },
     );
 
@@ -469,7 +420,7 @@ export function registerGraphAnalysisCommands(program: Command): void {
           : (result.ambiguous?.length ?? 0) > 0
             ? EXIT_CODES.ambiguous
             : EXIT_CODES.ok;
-        printQueryResult(options, result, () => formatPath(result, from, to), exitCode);
+        printResult(options, result, () => formatPath(result, from, to), exitCode);
       },
     );
 }

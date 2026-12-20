@@ -86,7 +86,7 @@ parse. The program and the indexes stay: `openez remove <path>` deletes a projec
 
 - **Claude Code**: a UserPromptSubmit hook and a once-per-session PreToolUse reminder (before grep)
   in the project's `.claude/settings.local.json`, and allow rules for the read-only OpenEZ tools and
-  `openez query`/`openez callers`/`openez impact`/`openez tests`/`openez path` in
+  `openez query`/`callers`/`callees`/`outline`/`context`/`impact`/`tests`/`path` in
   `~/.claude/settings.json`. `memory_write`, `index_workspace`
   and `remove_workspace` still ask for permission.
 - **Codex**: a SessionStart reminder in `~/.codex/hooks.json`. Codex runs it only after you trust it:
@@ -159,8 +159,11 @@ openez serve --mcp              # start MCP server (auto-index; auto-sync opt-in
 openez serve --web              # start web dashboard (default port 11368)
 openez serve --web --port 8080  # start web dashboard on custom port
 openez status [path]            # show workspace status
-openez query "<question>"   # code_query from the shell: snippets with line numbers, symbol card (--json)
-openez callers <symbol>     # callers of a symbol with call-site lines (--json, --limit)
+openez query "<question>"       # code_query from the shell: snippets with line numbers, symbol card (--json)
+openez callers <symbol>         # callers of a symbol with call-site lines (--json, --limit)
+openez callees <symbol>         # symbols a symbol calls, with where each is defined (--json, --limit)
+openez outline <file>           # code_outline from the shell: a file's functions, classes, exports (--json)
+openez context <symbol>         # code_context from the shell: callers, callees, related files (--json for snippets)
 openez diff [ref]               # review git diff with affected AST symbols & callers (--staged, --json)
 openez impact <symbol|file...>  # what a change reaches, by depth (--diff, --ref, --staged, --depth, --json)
 openez tests <symbol|file...>   # test files to run for a change (--diff, --stdin, --list, --json)
@@ -183,6 +186,12 @@ openez config get [key]         # show embedding config (all if no key)
 openez config set <key> <value> # set embedding config value
 openez config list              # list all DB-stored config overrides
 ```
+
+The read-only query commands (`query`, `callers`, `callees`, `outline`, `context`) are the shell
+fallback for agents and subagents without the MCP tools. With `--json` they print one JSON document
+on stdout, errors included (`{"error": {"code": ..., "message": ...}}`). Exit codes: `0` answered,
+`1` bad argument or no workspace, `2` nothing matched, `3` several symbols matched (the most-called
+one is shown and the others are listed; pass `path:line` to pick one).
 
 ### Diff scopes
 
