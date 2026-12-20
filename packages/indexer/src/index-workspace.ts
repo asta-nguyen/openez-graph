@@ -110,7 +110,7 @@ export function isSyntacticSelfCall(
   return SELF_RECEIVERS.has(receiver) && member === callerMember && caller.includes(".");
 }
 
-const PARSER_VERSION_OXC = "oxc-v10";
+const PARSER_VERSION_OXC = "oxc-v11";
 const PARSER_VERSION_NATIVE = "native-v14";
 const PARSER_VERSION_FALLBACK = "fallback-v15";
 /** Dart `export 'src/client.dart' show Client;` → the exported library. */
@@ -118,7 +118,7 @@ const DART_EXPORT_DIRECTIVE = /^\s*export\s+['"]([^'"]+)['"]/gm;
 /** Bumped when building the graph from parsed files changes (graph-v2: each
  *  overload's node points at its own chunk), so existing indexes rebuild the
  *  graph once without re-parsing anything. */
-const GRAPH_BUILD_VERSION = "graph-v4";
+const GRAPH_BUILD_VERSION = "graph-v5";
 /** Bumped when the parsers change what they read from Vue, Svelte and Astro
  *  files or from Vue component options. An index made before re-parses, once
  *  and even when unchanged, every component file (1.10.0 and earlier kept
@@ -1759,6 +1759,8 @@ export async function buildGraphGeneration(
       endLine?: number;
       receiver?: string;
       heritage?: Array<{ kind: "extends" | "implements"; target: string }>;
+      /** Decorator names as written (`Component`, `Injectable`); TS/JS and Python. */
+      decorators?: string[];
       /** Java, C# and C++ callables: parameters a call must / may pass (-1 = any). */
       paramMin?: number;
       paramMax?: number;
@@ -2342,6 +2344,7 @@ export async function buildGraphGeneration(
           filePath,
           language,
           parser: parsed.parser,
+          ...(sym.decorators?.length ? { decorators: sym.decorators } : {}),
         }),
       });
     }
