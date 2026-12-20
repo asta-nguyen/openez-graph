@@ -669,6 +669,12 @@ interface CodeQueryBaseInput {
   query: string;
   limit?: number;
   maxTokens?: number;
+  /**
+   * Log this query to `query_logs`, the agent token-savings telemetry the
+   * dashboard sums. Off by default: only agent calls belong there, and the
+   * MCP server logs those itself after measuring the response it sends.
+   * Searches from the web UI and `openez query` are made by a person.
+   */
   recordMetrics?: boolean;
 }
 
@@ -893,20 +899,17 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
     ...selected.map((chunk) => chunk.block),
   ].join("\n\n");
   const retrievalTokens = countTokens(JSON.stringify({ answerContext, sources }));
-  const selectedFullFileTokens =
-    uniquePaths.size === 0
-      ? 0
-      : Number(
-          (
-            await repo.queryRaw(
-              `SELECT coalesce(sum(chunks.token_count), 0) AS tokens
-         FROM chunks
-         INNER JOIN documents ON documents.id = chunks.document_id
-         WHERE documents.path IN (${[...uniquePaths].map(() => "?").join(",")})`,
-              [...uniquePaths],
-            )
-          )[0]?.tokens ?? 0,
-        );
+  // The baseline is what an agent would read without OpenEZ: each selected
+  // file whole, as it is on disk now, counted with the same tokenizer as the
+  // response. Summing stored chunk counts overstated it, because a class and
+  // each of its methods (and nested functions) are separate chunks over the
+  // same lines, split chunks overlap, and stored counts are chars/4. A file
+  // that can no longer be read adds nothing.
+  let selectedFullFileTokens = 0;
+  for (const filePath of uniquePaths) {
+    const lines = readLines(filePath);
+    if (lines) selectedFullFileTokens += countTokens(lines.join("\n"));
+  }
   const estimatedTokensSaved = Math.max(0, selectedFullFileTokens - retrievalTokens);
   const metrics: CodeQueryResult["metrics"] = {
     retrievalTokens,
@@ -917,7 +920,7 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
     method: "selected-full-files-minus-retrieval-payload",
   };
 
-  if (input.recordMetrics !== false) {
+  if (input.recordMetrics === true) {
     await repo.insertQueryLog({
       query: input.query,
       mode: "code_query",

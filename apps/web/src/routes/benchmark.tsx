@@ -128,8 +128,8 @@ function BenchmarkPage() {
               response.
             </p>
             <p>
-              <strong>Context avoided</strong> equals all indexed tokens in selected full files
-              minus response tokens, floored at zero.
+              <strong>Context avoided</strong> equals the tokens of the selected files, each read
+              whole from disk, minus response tokens, floored at zero.
             </p>
             <p>
               <strong>Candidate files</strong> means ranked retrieval candidates; it is not a claim
