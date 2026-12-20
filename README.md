@@ -94,6 +94,14 @@ created when the server first starts in a project; `openez status .` shows it.
 Setup records the full path of the `openez` executable. If you move or reinstall openez somewhere
 else, run setup again.
 
+`openez setup <agent> --dry-run` shows every change setup would make, file by file, and writes
+nothing; `--print-config` prints only the MCP server entry, for adding it by hand. `openez doctor`
+checks the install, the current project's index and each agent's entry, hooks and instructions
+block, and says what to run for anything wrong. `openez uninstall [agent...]` removes what setup
+wrote (all agents when none is named) after showing the list; it keeps an `AGENTS.md` block that
+another configured agent still uses, and like setup it changes nothing when a config file does not
+parse. The program and the indexes stay: `openez remove <path>` deletes a project's index.
+
 ### What each setup adds besides the MCP server
 
 - **Claude Code**: a UserPromptSubmit hook and a once-per-session PreToolUse reminder (before grep)
@@ -210,7 +218,10 @@ openez memory list          # notes agents saved with memory_write (--path, --wo
 openez memory rm <id>       # delete one memory note and the older versions it replaced
 openez serve --mcp          # start the MCP server
 openez serve --web          # start the management UI
-openez setup <agent> [path] # configure an agent integration
+openez setup <agent> [path] # configure an agent integration (--dry-run, --print-config)
+openez doctor [agent...]    # check the install, the project's index and agent setup (--json)
+openez uninstall [agent...] # remove what setup wrote (--dry-run, --all-projects, --yes)
+openez upgrade              # update openez through npm, Scoop or the install script (--check, --to)
 openez config get [key]     # show config (all if no key)
 openez config set <key> <value>  # set a config value (embedding.*, mcp.cross_workspace, index.max_file_bytes, index.max_code_file_bytes, index.serial_parse_bytes)
 openez config list          # list all DB-stored config overrides
@@ -274,6 +285,7 @@ through.
 ## Supported content
 
 - TypeScript and JavaScript: rich AST indexing with Rust-based `oxc-parser`
+- Vue, Svelte and Astro components: their script blocks (Vue `<script>`/`<script setup>`, Svelte module and instance scripts, Astro frontmatter and `<script>` tags) get the same symbols, imports and call edges as TypeScript and JavaScript, with the file's own line numbers; `.ts`/`.js` files that import a component link to it. Template and style markup stays searchable text
 - Python, Go, Rust, Ruby, C++, C#, and Java: language-aware AST parsing with optional native acceleration and unique in-workspace call resolution; Python, Go, Rust, and Ruby also have regex fallback
 - Zig and PHP: AST parsing with tree-sitter WASM grammars, file import edges (`@import`, `require`/`include`), and unique in-workspace call resolution (Zig calls through `std` are never linked)
 - C (`.c`): AST parsing with the tree-sitter C grammar, `#include "..."` import edges and unique in-workspace call resolution; `.h` headers are parsed as C++
@@ -281,7 +293,7 @@ through.
 - Dart: AST parsing with a vendored tree-sitter WASM grammar, `import`/`part` edges (`package:<name>/...` resolves to that package's `lib/`), and unique in-workspace call resolution limited to what the calling file imports, directly or through `export`
 - SQL (`.sql`): each `CREATE` table, view, function, procedure, trigger, index, type, sequence, schema or package is a symbol with its own lines, as is `ALTER VIEW/FUNCTION/PROCEDURE/TRIGGER`, all found by name (`orders`, `dbo.ArchiveOrders`); the rest of the file is searchable text. No call edges between SQL symbols
 - CoffeeScript, Slim, CSS, SCSS, SASS, LESS, and Haml: scanned and chunked via fallback parser
-- HTML, Vue, Svelte, Razor (`.razor`, `.cshtml`), XAML, `.csproj`, XML, Gradle, Protocol Buffers, shell scripts and `Dockerfile`: searchable text in line windows with line numbers, no symbols
+- HTML, Razor (`.razor`, `.cshtml`), XAML, `.csproj`, XML, Gradle, Protocol Buffers, shell scripts and `Dockerfile`: searchable text in line windows with line numbers, no symbols
 - YAML, JSON, and TOML: structure-aware chunks
 - Markdown: section-oriented chunks
 

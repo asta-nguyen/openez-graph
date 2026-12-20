@@ -5,7 +5,7 @@ import type { CodeParser, ParseInput, ParsedDocument } from "./types";
 
 /**
  * Markup, templates, project files and scripts with no grammar here
- * (`.html`, `.vue`, `.razor`, `.xaml`, `.csproj`, `.xml`, `.proto`, `.sh`,
+ * (`.html`, `.razor`, `.xaml`, `.csproj`, `.xml`, `.proto`, `.sh`,
  * `Dockerfile`, …): searchable text in windows of lines, each with its line
  * numbers. No symbols, imports or calls.
  */
