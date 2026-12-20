@@ -122,7 +122,7 @@ These rules apply to ALL agents working in this repository. Violating them waste
 
 ### Token savings tracking
 
-Every `code_query` call logs `tokens_returned`, `tokens_saved`, and `files_scanned` to the `query_logs` table. The dashboard at `/` shows aggregate token savings. Use this data to verify that OpenEZ is reducing context window usage.
+Every MCP `code_query` call logs `tokens_returned`, `tokens_saved`, and `files_scanned` to the `query_logs` table. Web UI and `openez query` searches are not logged. `tokens_saved` is the tokens of the selected files, read whole from disk with the same tokenizer as the response, minus the response; it is 0 when the response is truncated to fit `maxTokens`. The dashboard at `/` shows aggregate token savings. Use this data to verify that OpenEZ is reducing context window usage.
 
 ### Setup
 

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The dashboard's "Context avoided" (tokens saved) no longer overstates savings. Each file in a result is now counted once, read whole from disk with the same tokenizer as the response. Before, it added up the stored chunks, and a class and each of its methods are separate chunks over the same lines, so a file with classes or nested functions could count nearly twice its size; on the OpenEZ repository ten queries logged about 33% more than the files hold. Searches from the web UI and `openez query` are no longer logged either, so the totals count only MCP `code_query` calls from agents. Queries logged before this release keep their old numbers.
+
 ## [1.10.0] - 2026-12-18
 
 ### Added
