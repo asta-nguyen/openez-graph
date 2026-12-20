@@ -1,3 +1,5 @@
+import path from "node:path";
+
 import { exactTokenCounter, type TokenCounter } from "@openez-graph/core";
 
 import { hashContent } from "../hash";
@@ -47,6 +49,17 @@ const SCRIPT_TYPES: Record<string, ScriptLang | null> = {
 /** Same-length copy of `text` with every character but newlines turned into a space. */
 function blank(text: string): string {
   return text.replace(/[^\n]/g, " ");
+}
+
+/** `content` with the given ranges, HTML comments and style blocks blanked. */
+function blankRanges(content: string, ranges: Array<[number, number]>): string {
+  let result = content;
+  for (const [start, end] of ranges) {
+    result = result.slice(0, start) + blank(result.slice(start, end)) + result.slice(end);
+  }
+  return result
+    .replace(/<!--[\s\S]*?-->/g, blank)
+    .replace(/<style\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/style\s*>/gi, blank);
 }
 
 /** Attributes of a start tag as lower-case name → value ("" for a bare attribute). */
@@ -231,6 +244,90 @@ function markupChunks(
   return chunks;
 }
 
+// Words that look like calls in a template expression but are not.
+const TEMPLATE_CALL_IGNORES = new Set(
+  "if for while switch catch function return typeof new await void delete in of".split(" "),
+);
+const TEMPLATE_CALL = /([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\(/g;
+const TEMPLATE_PATH = /^\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*$/;
+
+/** `todo-list` → `TodoList`. */
+function pascalCase(name: string): string {
+  return name.replace(/(?:^|-)([a-z0-9])/g, (_, letter: string) => letter.toUpperCase());
+}
+
+/**
+ * What a component's markup uses from its script: component tags
+ * (`<TodoList />`, `<todo-list>` in Vue), event handlers (`@click="save"`,
+ * `on:click={save}`, `onclick={save}`) and calls in expressions
+ * (`{{ total() }}`, `:title="format(x)"`, `{format(x)}`). Each is returned as
+ * the name the script knows it by, with its offset, only when the script
+ * imports or defines that name.
+ */
+function templateReferences(
+  markup: string,
+  language: string,
+  known: (name: string) => string | null,
+): Array<{ name: string; start: number }> {
+  const references: Array<{ name: string; start: number }> = [];
+  const add = (raw: string, start: number): void => {
+    const root = raw.split(".")[0]!;
+    if (TEMPLATE_CALL_IGNORES.has(root)) return;
+    const name = known(raw);
+    if (name) references.push({ name, start });
+  };
+  const addCalls = (expression: string, offset: number): void => {
+    for (const match of expression.matchAll(TEMPLATE_CALL)) {
+      // `.then(` after a call result, `x?.y(`: not a name the script binds.
+      const before = expression[match.index - 1];
+      if (before === "." || before === "?") continue;
+      add(match[1]!, offset + match.index);
+    }
+  };
+  const addHandler = (expression: string, offset: number): void => {
+    const path = TEMPLATE_PATH.exec(expression);
+    if (path) add(path[1]!, offset + expression.indexOf(path[1]!));
+    else addCalls(expression, offset);
+  };
+
+  for (const tag of markup.matchAll(/<([A-Za-z][\w.-]*)/g)) {
+    const name = tag[1]!;
+    const candidate = /^[A-Z]/.test(name)
+      ? name
+      : language === "vue" && name.includes("-")
+        ? pascalCase(name)
+        : null;
+    if (candidate) add(candidate, tag.index + 1);
+  }
+
+  if (language === "vue") {
+    const attributeRegex =
+      /\s(@[\w:.-]+|v-on:[\w:.-]+|:[\w:.-]+|v-[\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+    for (const attribute of markup.matchAll(attributeRegex)) {
+      const expression = attribute[2] ?? attribute[3] ?? "";
+      const offset = attribute.index + attribute[0].length - expression.length - 1;
+      if (/^(?:@|v-on:)/.test(attribute[1]!)) addHandler(expression, offset);
+      else addCalls(expression, offset);
+    }
+    for (const mustache of markup.matchAll(/\{\{([\s\S]*?)\}\}/g)) {
+      addCalls(mustache[1]!, mustache.index + 2);
+    }
+  } else {
+    const handlerRegex = /\s(on:[\w-]+|on[a-z]+)\s*=\s*\{([^{}]*)\}/g;
+    const handled = new Set<number>();
+    for (const handler of markup.matchAll(handlerRegex)) {
+      const offset = handler.index + handler[0].length - handler[2]!.length - 1;
+      handled.add(offset - 1);
+      addHandler(handler[2]!, offset);
+    }
+    for (const expression of markup.matchAll(/\{([^{}]*)\}/g)) {
+      if (handled.has(expression.index)) continue;
+      addCalls(expression[1]!, expression.index + 1);
+    }
+  }
+  return references;
+}
+
 /**
  * Vue, Svelte and Astro single-file components. Each script block is parsed
  * with oxc on a copy of the file where everything outside that block is
@@ -271,8 +368,10 @@ export class ComponentParser implements CodeParser {
     };
     const calledIdentifiers = new Set<string>();
     const scriptChunks: IndexedChunk[] = [];
+    const scriptRanges: Array<[number, number]> = [];
 
     for (const block of extractScriptBlocks(content, componentLanguage)) {
+      scriptRanges.push([block.start, block.end]);
       // From the line that opens the block (the `<script>` tag or the
       // frontmatter fence) to the line that closes it.
       const firstLine = lineOf(content, Math.max(0, block.start - 1));
@@ -307,6 +406,54 @@ export class ComponentParser implements CodeParser {
       for (const name of parsed.calledIdentifiers) calledIdentifiers.add(name);
       result.importBindings!.push(...(parsed.importBindings ?? []));
       result.exportBindings!.push(...(parsed.exportBindings ?? []));
+    }
+
+    // The component itself: the script's default export (an Options API
+    // object), or a symbol named after the file that the default import of
+    // `TodoList.vue` resolves to. Its markup's references leave from it.
+    const defaultExport = result.exportBindings!.find(
+      (binding) => binding.name === "default" && binding.kind === "local",
+    );
+    let componentName = defaultExport?.local ?? null;
+    if (!componentName) {
+      const stem = path.basename(input.relativePath).replace(/\.[^.]+$/, "");
+      componentName = stem;
+      if (!result.definedSymbols.some((symbol) => symbol.name === stem)) {
+        result.definedSymbols.unshift({
+          name: stem,
+          symbolType: "component",
+          type: "component",
+          exported: true,
+          startLine: 1,
+          endLine: content.endsWith("\n") ? lines.length - 1 : lines.length,
+        });
+      }
+      result.exportBindings!.push({ name: "default", kind: "local", local: stem });
+    }
+
+    const symbolNames = new Set(result.definedSymbols.map((symbol) => symbol.name));
+    const importedNames = new Set(
+      result.importBindings!.filter((b) => b.scopeStart === undefined).map((b) => b.local),
+    );
+    const known = (raw: string): string | null => {
+      const root = raw.split(".")[0]!;
+      // Options API: the template reaches the component's members (`this.x`).
+      const member = `${componentName}.${raw}`;
+      if (componentName !== root && symbolNames.has(member)) return member;
+      if (importedNames.has(root) || symbolNames.has(raw)) return raw;
+      return null;
+    };
+    for (const reference of templateReferences(
+      blankRanges(content, scriptRanges),
+      componentLanguage,
+      known,
+    )) {
+      result.callExpressions.push({
+        callerName: componentName,
+        calleeName: reference.name,
+        start: reference.start,
+      });
+      calledIdentifiers.add(reference.name);
     }
 
     result.calledIdentifiers = [...calledIdentifiers];
