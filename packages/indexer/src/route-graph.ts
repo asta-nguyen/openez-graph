@@ -6,6 +6,7 @@ import { extractWorkspaceRoutes, type RouteDeclaration } from "./routes";
 interface RouteParsedFile {
   language: string | null;
   importPaths: string[];
+  importBindings?: Array<{ local: string; module: string; imported: string; scopeStart?: number }>;
   definedSymbols: Array<{ name: string; startLine?: number; endLine?: number }>;
 }
 
@@ -49,6 +50,9 @@ export async function buildRouteGraph(input: RouteGraphInput): Promise<RouteGrap
     filePath,
     language: parsed.language ?? "",
     importPaths: parsed.importPaths,
+    ...(parsed.language === "python" && parsed.importBindings
+      ? { importBindings: parsed.importBindings }
+      : {}),
   }));
   const declarations = await extractWorkspaceRoutes({
     files,

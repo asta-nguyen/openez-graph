@@ -90,6 +90,8 @@ const FASTAPI_METHODS = new Set([
   "trace",
 ]);
 const JS_ROUTE_EXTENSIONS = /\.(?:[cm]?[jt]sx?)$/;
+/** Files read at once while looking for routes. */
+const READ_BATCH = 32;
 /** Most mount prefixes kept for one router, so a fan-out of mounts stays bounded. */
 const MAX_PREFIXES = 16;
 
@@ -968,15 +970,30 @@ export interface PythonRouteFacts {
   imports: Map<string, { module: string; imported: string }>;
 }
 
-/** Collects FastAPI apps, routers, routes and includes from one Python file. */
-export function extractPythonRouteFacts(source: string): PythonRouteFacts {
+/** One import binding, as the parse cache stores it (`ImportBinding`). */
+export interface RouteImportBinding {
+  local: string;
+  module: string;
+  imported: string;
+  scopeStart?: number;
+}
+
+/**
+ * Collects FastAPI apps, routers, routes and includes from one Python file. `bindings` are the
+ * file's import bindings when the caller already has them (the parse cache does); otherwise
+ * they are read from the source.
+ */
+export function extractPythonRouteFacts(
+  source: string,
+  bindings: RouteImportBinding[] = extractPythonBindings(source),
+): PythonRouteFacts {
   const facts: PythonRouteFacts = {
     routers: new Map(),
     routes: [],
     includes: [],
     imports: new Map(),
   };
-  for (const binding of extractPythonBindings(source)) {
+  for (const binding of bindings) {
     if (binding.local && binding.scopeStart === undefined) {
       facts.imports.set(binding.local, { module: binding.module, imported: binding.imported });
     }
@@ -1132,6 +1149,8 @@ export interface RouteSourceFile {
   language: string;
   /** Module specifiers the parse cache already recorded for the file. */
   importPaths: string[];
+  /** Import bindings from the parse cache, when it has them (Python). */
+  importBindings?: RouteImportBinding[];
 }
 
 export interface ExtractWorkspaceRoutesInput {
@@ -1210,6 +1229,9 @@ export async function extractWorkspaceRoutes(
   const pyFacts = new Map<string, PythonRouteFacts>();
   const nextFiles = new Map<string, NextRouteFile>();
 
+  // Pick the files worth reading from what the parse cache already knows, then read them
+  // in parallel batches.
+  const candidates: Array<{ file: RouteSourceFile; nextFile: NextRouteFile | null }> = [];
   for (const file of input.files) {
     if (JS_LANGUAGES.has(file.language)) {
       const usesFramework = file.importPaths.some(
@@ -1220,19 +1242,29 @@ export async function extractWorkspaceRoutes(
         const project = await findNextProject(file.filePath);
         if (project !== null) nextFile = classifyNextFile(project, file.filePath);
       }
-      if (!usesFramework && !nextFile) continue;
-      const source = await input.readFile(file.filePath);
-      if (source === null) continue;
+      if (usesFramework || nextFile) candidates.push({ file, nextFile });
+    } else if (
+      file.language === "python" &&
+      file.importPaths.some((specifier) => /^fastapi(?:\.|$)/.test(specifier))
+    ) {
+      candidates.push({ file, nextFile: null });
+    }
+  }
+  for (let index = 0; index < candidates.length; index += READ_BATCH) {
+    const batch = candidates.slice(index, index + READ_BATCH);
+    const sources = await Promise.all(batch.map(({ file }) => input.readFile(file.filePath)));
+    batch.forEach(({ file, nextFile }, offset) => {
+      const source = sources[offset];
+      if (source === null || source === undefined) return;
+      if (file.language === "python") {
+        pyFacts.set(file.filePath, extractPythonRouteFacts(source, file.importBindings));
+        return;
+      }
       const facts = extractJsRouteFacts(file.filePath, source);
-      if (!facts) continue;
+      if (!facts) return;
       jsFacts.set(file.filePath, facts);
       if (nextFile) nextFiles.set(file.filePath, nextFile);
-    } else if (file.language === "python") {
-      if (!file.importPaths.some((specifier) => /^fastapi(?:\.|$)/.test(specifier))) continue;
-      const source = await input.readFile(file.filePath);
-      if (source === null) continue;
-      pyFacts.set(file.filePath, extractPythonRouteFacts(source));
-    }
+    });
   }
 
   // A file that only builds a router (`require("express").Router()` inline) may not
