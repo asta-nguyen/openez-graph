@@ -130,7 +130,7 @@ function BenchmarkPage() {
             <p>
               <strong>Context avoided</strong> equals the tokens of the selected files, each read
               whole from disk, minus response tokens, floored at zero. Files that cannot be read
-              count as zero.
+              count as zero, and a response truncated to fit its token budget records zero.
             </p>
             <p>
               <strong>Candidate files</strong> means ranked retrieval candidates; it is not a claim
