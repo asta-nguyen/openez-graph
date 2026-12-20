@@ -45,6 +45,7 @@ import {
 } from "@openez-graph/core";
 
 import { registerMemoryCommands } from "./memory-command";
+import { registerRouteCommands } from "./route-command";
 import { setupProjectRoot } from "./setup-config";
 
 let cliDir: string;
@@ -665,6 +666,7 @@ program
 // ── openez memory list / rm ──
 
 registerMemoryCommands(program);
+registerRouteCommands(program);
 
 // ── openez list ──
 

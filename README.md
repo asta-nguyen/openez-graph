@@ -179,6 +179,7 @@ Coding agents repeatedly spend context reading the same files. OpenEZ creates a 
 | `code_outline`    | Inspect file AST structure, functions, classes, and symbols with line numbers (~50 tokens)                                                                                    |
 | `code_context`    | Get graph-adjacent context for a symbol or file (limit: 50/workspace, max 200, token-budgeted)                                                                                |
 | `diff_context`    | Analyze git diff changes and retrieve affected AST symbols & caller/callee dependencies                                                                                       |
+| `code_routes`     | Which handler serves a web route (`POST /orders/42`), or every route: Express, Next.js, NestJS, FastAPI                                                                       |
 | `graph_neighbors` | Inspect nearby graph nodes and edges                                                                                                                                          |
 | `list_workspaces` | List registered workspaces and index status                                                                                                                                   |
 | `memory_recall`   | Recall stored technical decisions and notes                                                                                                                                   |
@@ -202,6 +203,7 @@ openez watch [path]         # keep an index synchronized (registered workspace o
 openez status [path]        # show workspace and graph counts
 openez query "<question>"   # code_query from the shell: snippets with line numbers, symbol card (--json)
 openez callers <symbol>     # callers of a symbol with call-site lines (--json, --limit)
+openez routes [query]       # which handler serves a web route, e.g. "POST /orders/42" (--json, --method)
 openez diff [ref]           # review git diff with affected AST symbols & callers (--staged, --json)
 openez list                 # list registered workspaces
 openez memory list          # notes agents saved with memory_write (--path, --workspace, --json)

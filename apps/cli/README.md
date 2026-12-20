@@ -19,7 +19,7 @@ This package installs one self-contained `openez` executable for your platform t
 - **SQLite-first**: all data stored locally in `.openez/` per workspace, no Postgres/Redis
 - **FTS5 full-text search**: SQLite FTS5 with BM25 ranking and porter tokenizer
 - **Vector search**: optional OpenAI/Ollama/local embeddings with cosine similarity
-- **MCP-first**: `code_query` first, plus `code_outline`, `code_context`, `diff_context`, `graph_neighbors`, `memory_recall`, `memory_write`, `index_workspace`, `list_workspaces`
+- **MCP-first**: `code_query` first, plus `code_outline`, `code_context`, `code_routes`, `diff_context`, `graph_neighbors`, `memory_recall`, `memory_write`, `index_workspace`, `list_workspaces`
 - **Multi-workspace**: register many codebases; tools reach only the current one unless `mcp.cross_workspace` is on
 - **Code graph**: symbols, files, chunks, and edges (calls, imports, contains)
 - **Web dashboard**: built-in graph explorer and workspace management UI
@@ -152,6 +152,7 @@ openez serve --web --port 8080  # start web dashboard on custom port
 openez status [path]            # show workspace status
 openez query "<question>"   # code_query from the shell: snippets with line numbers, symbol card (--json)
 openez callers <symbol>     # callers of a symbol with call-site lines (--json, --limit)
+openez routes [query]       # which handler serves a web route, e.g. "POST /orders/42" (--json, --method)
 openez diff [ref]               # review git diff with affected AST symbols & callers (--staged, --json)
 openez list                     # list registered workspaces
 openez setup claude             # wire up Claude Code
@@ -196,6 +197,7 @@ Valid config keys: `embedding.provider`, `embedding.openai_api_key`, `embedding.
 | `list_workspaces` | List all registered workspaces                                                                                                                                          |
 | `code_context`    | Get budgeted symbol context with callers, callees, and related files (limit: 50/workspace, max 200)                                                                     |
 | `diff_context`    | Analyze git diff changes and retrieve affected AST symbols & caller/callee dependencies                                                                                 |
+| `code_routes`     | Which handler serves a web route (`POST /orders/42`), or every route: Express, Next.js, NestJS, FastAPI                                                                 |
 | `graph_neighbors` | Traverse graph edges from a node or label                                                                                                                               |
 | `memory_recall`   | Recall active memory entries and technical decisions                                                                                                                    |
 | `memory_write`    | Write a memory entry (notes, decisions, patterns)                                                                                                                       |

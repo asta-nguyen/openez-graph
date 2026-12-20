@@ -22,7 +22,7 @@ export const MAX_GENERATED_LINE_CHARS = 20_000;
 
 // Lazy-load oxc-parser
 let _oxc: any | null | undefined;
-function getOxc(): any | null {
+export function getOxc(): any | null {
   if (_oxc !== undefined) return _oxc;
   // Standalone executable: oxc-parser's loader finds its addon through node_modules, which the
   // binary does not have, so point it at the embedded copy (napi-rs reads this variable).
