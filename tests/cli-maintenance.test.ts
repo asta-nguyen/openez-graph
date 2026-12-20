@@ -246,6 +246,80 @@ describe("openez uninstall", () => {
   });
 });
 
+describe("openez setup --prompt-context", () => {
+  const hookCommands = (file: string, event: string) =>
+    (JSON.parse(fs.readFileSync(file, "utf8")).hooks?.[event] ?? []).flatMap((group: any) =>
+      group.hooks.map((hook: any) => String(hook.command)),
+    );
+  const claudeSettings = () => path.join(project, ".claude", "settings.local.json");
+  const codexHooks = () => path.join(home, ".codex", "hooks.json");
+  const geminiSettings = () => path.join(home, ".gemini", "settings.json");
+  const contextHooks = () => ({
+    claude: hookCommands(claudeSettings(), "UserPromptSubmit").filter((c: string) =>
+      c.includes("hook prompt-context"),
+    ),
+    codex: hookCommands(codexHooks(), "UserPromptSubmit").filter((c: string) =>
+      c.includes("hook prompt-context"),
+    ),
+    gemini: hookCommands(geminiSettings(), "BeforeAgent").filter((c: string) =>
+      c.includes("hook prompt-context"),
+    ),
+  });
+
+  test("is off by default, added on request, kept on rerun and removed on request", () => {
+    for (const agent of ["claude", "codex", "gemini"]) expectOk(cli(["setup", agent]));
+    expect(contextHooks()).toEqual({ claude: [], codex: [], gemini: [] });
+
+    for (const agent of ["claude", "codex", "gemini"]) {
+      const result = expectOk(cli(["setup", agent, "--prompt-context"]));
+      expect(result.stdout).toContain("Context: on");
+    }
+    const on = contextHooks();
+    expect(on.claude).toHaveLength(1);
+    expect(on.claude[0]).toEndWith("hook prompt-context --agent claude");
+    expect(on.codex[0]).toEndWith("hook prompt-context --agent codex");
+    expect(on.gemini[0]).toEndWith("hook prompt-context --agent gemini");
+    // The reminder hook stays next to it.
+    expect(hookCommands(claudeSettings(), "UserPromptSubmit")).toHaveLength(2);
+
+    // A plain rerun keeps the choice.
+    for (const agent of ["claude", "codex", "gemini"]) expectOk(cli(["setup", agent]));
+    expect(contextHooks()).toEqual(on);
+
+    for (const agent of ["claude", "codex", "gemini"]) {
+      const result = expectOk(cli(["setup", agent, "--no-prompt-context"]));
+      expect(result.stdout).toContain("Context: off");
+    }
+    expect(contextHooks()).toEqual({ claude: [], codex: [], gemini: [] });
+    expect(hookCommands(claudeSettings(), "UserPromptSubmit")).toHaveLength(1);
+  });
+
+  test("--dry-run shows the hook and writes nothing", () => {
+    const result = expectOk(cli(["setup", "codex", "--dry-run", "--prompt-context"]));
+    expect(result.stdout).toContain('"UserPromptSubmit"');
+    expect(fs.existsSync(codexHooks())).toBe(false);
+  });
+
+  test("says when an agent has no prompt hook for it", () => {
+    const result = expectOk(cli(["setup", "copilot", "--prompt-context"]));
+    expect(result.stderr).toContain("--prompt-context is for claude, codex and gemini");
+  });
+
+  test("uninstall removes it and doctor checks it", () => {
+    for (const agent of ["claude", "codex", "gemini"])
+      expectOk(cli(["setup", agent, "--prompt-context"]));
+    const doctor = cli(["doctor", "--json"]);
+    expect(doctor.stdout).not.toContain("runs a file that is gone");
+
+    expectOk(cli(["uninstall", "--yes"]));
+    expect(fs.existsSync(claudeSettings())).toBe(false);
+    for (const file of [codexHooks(), geminiSettings()]) {
+      if (fs.existsSync(file))
+        expect(fs.readFileSync(file, "utf8")).not.toContain("prompt-context");
+    }
+  });
+});
+
 describe("openez doctor", () => {
   test("reports a configured agent and fails on a config it cannot read", () => {
     expectOk(cli(["setup", "codex"]));

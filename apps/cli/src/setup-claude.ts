@@ -1,7 +1,12 @@
 import os from "node:os";
 import path from "node:path";
 
-import { getClaudeHookSettingsPath, installClaudeSearchHook } from "./agent-hooks";
+import {
+  getClaudeHookSettingsPath,
+  installClaudeSearchHook,
+  setPromptContextHook,
+  type PromptContextChoice,
+} from "./agent-hooks";
 import { resolveCliInvocation } from "./resolve-cli";
 import {
   MCP_SERVER_LABEL,
@@ -90,7 +95,10 @@ export function getLegacyClaudeSettingsPath(homeDir = os.homedir()): string {
   return path.join(homeDir, ".claude", "settings.json");
 }
 
-export async function setupClaude(rootPath: string): Promise<void> {
+export async function setupClaude(
+  rootPath: string,
+  promptContext?: PromptContextChoice,
+): Promise<void> {
   const resolvedPath = resolveProjectDir(rootPath);
   const { command, args } = resolveCliInvocation();
   const label = MCP_SERVER_LABEL;
@@ -113,6 +121,14 @@ export async function setupClaude(rootPath: string): Promise<void> {
 
   const instructionsPath = installAgentInstructions(resolvedPath, "CLAUDE.md");
   const hookSettingsPath = installClaudeSearchHook(resolvedPath);
+  // Claude Code hook timeouts are in seconds; the hook itself gives up after 3.
+  const contextHook = setPromptContextHook(
+    hookSettingsPath,
+    "claude",
+    promptContext,
+    { command, args },
+    5,
+  );
   const addedRules = allowClaudeTools(userSettingsPath);
 
   if (isPlanningChanges()) return;
@@ -128,6 +144,11 @@ export async function setupClaude(rootPath: string): Promise<void> {
   console.log(`  Rules:   ${instructionsPath}`);
   console.log(
     `  Hooks:   ${hookSettingsPath} (code_query reminder before each prompt and before grep)`,
+  );
+  console.log(
+    contextHook
+      ? "  Context: on, index lookups for the symbols and files a prompt names (--no-prompt-context turns it off)"
+      : "  Context: off (--prompt-context adds index lookups for the names in each prompt)",
   );
   console.log(
     `  Allow:   ${userSettingsPath} (${addedRules.length > 0 ? `added ${addedRules.length} rules` : "rules already present"}: read-only OpenEZ tools, openez query/callers/callees/outline/context)`,

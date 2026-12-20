@@ -1,0 +1,82 @@
+{
+  "repo": "asta-nguyen/openez-graph",
+  "note": "changedFiles: non-test files changed by the commit that fixed the issue (#53-#56 share one commit, so they share its files).",
+  "cases": [
+    {
+      "issue": 43,
+      "changedFiles": [
+        "apps/cli/src/cli.ts",
+        "apps/mcp/src/mcp-core.ts",
+        "apps/web/src/server/index.ts",
+        "apps/web/src/server/sqlite.ts",
+        "packages/db/src/sqlite/index.ts",
+        "packages/db/src/sqlite/local-workspace.ts",
+        "packages/db/src/sqlite/registry-repository.ts",
+        "packages/db/src/sqlite/utils.ts",
+        "packages/db/src/sqlite/workspace-db.ts"
+      ]
+    },
+    {
+      "issue": 44,
+      "changedFiles": [
+        "apps/cli/src/cli.ts",
+        "apps/mcp/src/mcp-core.ts",
+        "packages/indexer/src/scanner.ts"
+      ]
+    },
+    {
+      "issue": 45,
+      "changedFiles": ["packages/indexer/src/index-workspace.ts"]
+    },
+    {
+      "issue": 46,
+      "changedFiles": ["packages/indexer/src/index-workspace.ts"]
+    },
+    {
+      "issue": 47,
+      "changedFiles": ["packages/core/src/retrieval.ts"]
+    },
+    {
+      "issue": 48,
+      "changedFiles": [
+        "packages/core/src/retrieval.ts",
+        "packages/indexer/src/index-workspace.ts",
+        "packages/indexer/src/scanner.ts"
+      ]
+    },
+    {
+      "issue": 53,
+      "changedFiles": [
+        "packages/indexer/src/index-workspace.ts",
+        "packages/indexer/src/parse-worker.ts",
+        "packages/indexer/src/parsers/oxc-parser.ts"
+      ]
+    },
+    {
+      "issue": 54,
+      "changedFiles": [
+        "packages/indexer/src/index-workspace.ts",
+        "packages/indexer/src/parse-worker.ts",
+        "packages/indexer/src/parsers/oxc-parser.ts"
+      ]
+    },
+    {
+      "issue": 55,
+      "changedFiles": [
+        "packages/indexer/src/index-workspace.ts",
+        "packages/indexer/src/parse-worker.ts",
+        "packages/indexer/src/parsers/oxc-parser.ts",
+        "apps/cli/scripts/build-binary.ts",
+        "apps/cli/tsup.config.ts"
+      ]
+    },
+    {
+      "issue": 56,
+      "changedFiles": [
+        "packages/indexer/src/index-workspace.ts",
+        "packages/indexer/src/parse-worker.ts",
+        "packages/indexer/src/parsers/oxc-parser.ts"
+      ]
+    }
+  ]
+}
