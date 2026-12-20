@@ -86,6 +86,31 @@ describe("component script blocks", () => {
     expect(blockTexts(content, "svelte")).toEqual(["const kept = 1;", "const typed: number = 1;"]);
   });
 
+  it("takes only top-level scripts in Vue and Svelte, any script in Astro", () => {
+    const vue = [
+      "<template>",
+      '  <template v-if="a"><p>nested</p></template>',
+      "</template>",
+      "<script>const top = 1;</script>",
+      "<docs>",
+      "<script>function fromDocs() {}</script>",
+      "</docs>",
+    ].join("\n");
+    expect(blockTexts(vue, "vue")).toEqual(["const top = 1;"]);
+
+    const svelte = [
+      "<svelte:head>",
+      "  <script>window.analytics = 1;</script>",
+      "</svelte:head>",
+      "<div>{count<limit ? 'low' : 'high'}</div>",
+      "<script>let count = 0;</script>",
+    ].join("\n");
+    expect(blockTexts(svelte, "svelte")).toEqual(["let count = 0;"]);
+
+    const astro = "<div>\n  <script>const nested = 1;</script>\n</div>\n";
+    expect(blockTexts(astro, "astro")).toEqual(["const nested = 1;"]);
+  });
+
   it("reads Astro frontmatter as TypeScript, then its script tags", () => {
     const content = [
       "---",
@@ -181,6 +206,43 @@ describe("component parsing", () => {
     ).toEqual(["String", "clamp", "slugify"]);
     // The commented-out script is markup text, not a symbol.
     expect(parsed.definedSymbols.some((symbol) => symbol.name === "ghost")).toBe(false);
+  });
+
+  it("keeps broken scripts searchable and line numbers right in CRLF files", async () => {
+    // A syntax error loses that block's symbols but not its text.
+    const broken =
+      "<template>\r\n  <p>😀 héllo</p>\r\n</template>\r\n<script setup>\r\nfunction ok() {}\r\nconst x = ;\r\n</script>\r\n";
+    const parsedBroken = await parse("Broken.vue", broken);
+    expect(parsedBroken.definedSymbols).toEqual([]);
+    expect(
+      parsedBroken.chunks.map((chunk) => [chunk.metadata.startLine, chunk.metadata.endLine]),
+    ).toEqual([
+      [5, 6],
+      [1, 3],
+    ]);
+
+    // An unclosed script stays plain text.
+    const unclosed = await parse(
+      "Unclosed.vue",
+      "<template><p>a</p></template>\n<script>\nfunction lost() {}\n",
+    );
+    expect(unclosed.definedSymbols).toEqual([]);
+    expect(unclosed.chunks.map((chunk) => chunk.content)).toEqual([
+      "<template><p>a</p></template>\n<script>\nfunction lost() {}",
+    ]);
+
+    // Emoji and CRLF before a script do not shift its lines or call offsets.
+    const crlf =
+      "<template>\r\n  <p>😀😀 ünïcode</p>\r\n</template>\r\n<script>\r\nfunction a() {\r\n  b();\r\n}\r\nfunction b() {}\r\n</script>\r\n";
+    const parsedCrlf = await parse("Crlf.vue", crlf);
+    expect(
+      parsedCrlf.definedSymbols.map((symbol) => [symbol.name, symbol.startLine, symbol.endLine]),
+    ).toEqual([
+      ["a", 5, 7],
+      ["b", 8, 8],
+    ]);
+    const call = parsedCrlf.callExpressions.find((entry) => entry.calleeName === "b")!;
+    expect(crlf.slice(call.start, call.start! + 1)).toBe("b");
   });
 
   it("keeps a template-only component as searchable text", async () => {
@@ -322,16 +384,32 @@ describe("component files in a workspace", () => {
 
   it("re-parses unchanged component files once after an upgrade", async () => {
     const { workspace, repo } = await indexFixture();
-    // An index from before the component parser: its marker is missing.
+    // Make the index look like one from 1.10.0: no component marker, an older
+    // graph build, and component files cached as text (same content hash, no
+    // symbols, imports or calls).
     repo.setMeta("component_parser_version", "");
+    repo.setMeta("graph_parser_versions", "old");
+    for (const document of await repo.listDocuments()) {
+      if (!COMPONENT_FILES.includes(document.path)) continue;
+      repo.insertParsedDocument({
+        documentId: document.id,
+        contentHash: document.contentHash,
+        symbols: "[]",
+        imports: "[]",
+        calls: "[]",
+        calledIdentifiers: "[]",
+        parserVersion: "oxc-v9",
+      });
+    }
     const upgraded = await indexWorkspace({ workspaceId: workspace.id });
     expect(upgraded.filesUpdated).toBe(COMPONENT_FILES.length);
     expect(repo.getMeta("component_parser_version")).toBe("component-v1");
     const again = await indexWorkspace({ workspaceId: workspace.id });
     expect(again.filesUpdated).toBe(0);
     await ensureGraphReady(workspace.id);
-    expect(await edges(repo, "calls")).toContain(
-      "src/main.ts#mountApp -> src/components/TodoList.vue#countOpen",
-    );
+    const calls = await edges(repo, "calls");
+    expect(calls).toContain("src/main.ts#mountApp -> src/components/TodoList.vue#countOpen");
+    expect(calls).toContain("src/components/TodoList.vue#addItem -> src/utils.ts#formatTitle");
+    expect(calls).toContain("src/pages/index.astro#pageTitle -> src/utils.ts#slugify");
   });
 });

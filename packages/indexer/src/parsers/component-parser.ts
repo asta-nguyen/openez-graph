@@ -77,6 +77,32 @@ function scriptLang(attributes: Map<string, string>, defaultLang: ScriptLang): S
   return lang;
 }
 
+const VOID_ELEMENTS = new Set(
+  "area base br col embed hr img input link meta param source track wbr".split(" "),
+);
+
+/**
+ * Offset just past the end tag that closes the element whose start tag ends
+ * at `from`, counting nested elements of the same name only (so `{a<b}` in
+ * Svelte markup or a nested `<template>` in Vue cannot unbalance it). An
+ * unclosed element returns `from`, and scanning goes on inside it.
+ */
+function elementEnd(scan: string, name: string, from: number): number {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const tagRegex = new RegExp(`<(/?)${escaped}(?=[\\s/>])((?:[^>"']|"[^"]*"|'[^']*')*)>`, "gi");
+  tagRegex.lastIndex = from;
+  let depth = 1;
+  let match: RegExpExecArray | null;
+  while ((match = tagRegex.exec(scan)) !== null) {
+    if (match[1]) {
+      if (--depth === 0) return tagRegex.lastIndex;
+    } else if (!(match[2] ?? "").trimEnd().endsWith("/")) {
+      depth++;
+    }
+  }
+  return from;
+}
+
 /**
  * Astro frontmatter: the code between a `---` line at the top of the file and
  * the next `---` line. It is always TypeScript.
@@ -96,7 +122,8 @@ function astroFrontmatter(content: string): ScriptBlock | null {
  * frontmatter and its `<script>` tags. `lang="ts"` (or `tsx`, `jsx`) and a
  * TypeScript `type` pick the dialect; a script with `src`, a data `type`
  * (JSON, an import map) or another `lang` is skipped. Tags inside HTML
- * comments and `<style>` blocks are ignored.
+ * comments and `<style>` blocks are ignored, and so, in Vue and Svelte, are
+ * scripts nested in another element or block.
  */
 export function extractScriptBlocks(content: string, language: string): ScriptBlock[] {
   const blocks: ScriptBlock[] = [];
@@ -120,20 +147,32 @@ export function extractScriptBlocks(content: string, language: string): ScriptBl
       .replace(/<!--[\s\S]*?-->/g, blank)
       .replace(/<style\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/style\s*>/gi, blank);
 
-  const openRegex = /<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
+  // Vue and Svelte take only top-level `<script>` blocks: a script inside an
+  // element (`<svelte:head>`) or a custom block (`<docs>`) is markup. Astro
+  // hoists `<script>` tags from anywhere in its template.
+  const topLevelOnly = language !== "astro";
+  const tagRegex = /<([A-Za-z][\w:.-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
   const closeRegex = /<\/script\s*>/gi;
-  openRegex.lastIndex = bodyStart;
-  let open: RegExpExecArray | null;
-  while ((open = openRegex.exec(scan)) !== null) {
-    const attributesSource = open[1] ?? "";
-    const start = open.index + open[0].length;
-    if (attributesSource.trimEnd().endsWith("/")) continue; // `<script ... />`
-    closeRegex.lastIndex = start;
+  tagRegex.lastIndex = bodyStart;
+  let tag: RegExpExecArray | null;
+  while ((tag = tagRegex.exec(scan)) !== null) {
+    const name = tag[1]!.toLowerCase();
+    const attributesSource = tag[2] ?? "";
+    const tagEnd = tag.index + tag[0].length;
+    const selfClosing = attributesSource.trimEnd().endsWith("/");
+    if (name !== "script") {
+      if (topLevelOnly && !selfClosing && !VOID_ELEMENTS.has(name)) {
+        tagRegex.lastIndex = elementEnd(scan, tag[1]!, tagEnd);
+      }
+      continue;
+    }
+    if (selfClosing) continue; // `<script ... />`
+    closeRegex.lastIndex = tagEnd;
     const close = closeRegex.exec(scan);
     if (!close) break;
-    openRegex.lastIndex = close.index + close[0].length;
+    tagRegex.lastIndex = close.index + close[0].length;
     const lang = scriptLang(parseAttributes(attributesSource), defaultLang);
-    if (lang) blocks.push({ start, end: close.index, lang });
+    if (lang) blocks.push({ start: tagEnd, end: close.index, lang });
   }
   return blocks;
 }
