@@ -105,6 +105,15 @@ export async function buildRouteGraph(input: RouteGraphInput): Promise<RouteGrap
         ? { filePath: declaration.filePath, symbolName: handler.name }
         : null;
     }
+    if (handler.kind === "symbol") {
+      const names = handler.member
+        ? [`${handler.name}.${handler.member}`, `${handler.name}::${handler.member}`]
+        : [handler.name];
+      for (const name of names) {
+        if (has(handler.filePath, name)) return { filePath: handler.filePath, symbolName: name };
+      }
+      return null;
+    }
     if (handler.kind === "python") {
       for (const candidate of handler.candidates) {
         const file = input.resolvePythonModule(declaration.filePath, candidate.module);
@@ -213,6 +222,7 @@ export async function buildRouteGraph(input: RouteGraphInput): Promise<RouteGrap
       ...(declaration.handlerText ? { handlerText: declaration.handlerText } : {}),
       ...(declaration.middleware?.length ? { middleware: declaration.middleware } : {}),
       ...(declaration.unmounted ? { unmounted: true } : {}),
+      ...(declaration.note ? { note: declaration.note } : {}),
     });
     entry.files.add(declaration.filePath);
     const nodeId = resolved

@@ -8,7 +8,12 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 import { createMcpServer } from "../apps/mcp/src/mcp-core";
-import { findRoutes, matchRoutePath, parseRouteQuery } from "../packages/core/src/routes";
+import {
+  findRoutes,
+  formatRouteLine,
+  matchRoutePath,
+  parseRouteQuery,
+} from "../packages/core/src/routes";
 import {
   closeAllWorkspaceDbs,
   closeRegistryDb,
@@ -280,9 +285,15 @@ describe("route path matching", () => {
     expect(matchRoutePath("/users/:id(\\d+)", "/users/12")).not.toBeNull();
     expect(matchRoutePath("/orders/:id", "/orders")).toBeNull();
     expect(matchRoutePath("/orders/:id", "/users/42")).toBeNull();
-    // A prefix the code computes stands for one or more segments.
+    // A prefix the code computes stands for any number of segments, none included
+    // (`BASE_PATH = ""`).
     expect(matchRoutePath("/${settings.API_V1_STR}/items/{id}", "/api/v1/items/7")).not.toBeNull();
-    expect(matchRoutePath("/${settings.API_V1_STR}/items/{id}", "/items/7")).toBeNull();
+    expect(matchRoutePath("/${settings.API_V1_STR}/items/{id}", "/items/7")).not.toBeNull();
+    expect(matchRoutePath("/${settings.API_V1_STR}/items/{id}", "/users/7")).toBeNull();
+    // A placeholder that swallows the whole path ranks below the route it prefixes.
+    expect(
+      matchRoutePath("/${settings.BASE_PATH}/api/users/<pk>", "/api/users/7")!,
+    ).toBeGreaterThan(matchRoutePath("/${settings.BASE_PATH}", "/api/users/7")!);
     // A literal segment outranks a parameter.
     expect(matchRoutePath("/orders/new", "/orders/new")!).toBeGreaterThan(
       matchRoutePath("/orders/:id", "/orders/new")!,
@@ -530,7 +541,7 @@ describe("route lookup for agents", () => {
         )[0]!.text,
       ) as { results: Array<{ total: number; hint?: string }> };
       expect(missing.results[0]?.total).toBe(0);
-      expect(missing.results[0]?.hint).toContain("FastAPI, Flask and Django");
+      expect(missing.results[0]?.hint).toContain("Flask, Django and Django REST framework");
     } finally {
       await client.close();
     }
@@ -844,6 +855,258 @@ describe("Flask, Django and Hono routes", () => {
     expect(summary(await findRoutes({ workspaceId, query: "GET /api/books/12" }))).toEqual([
       "GET /api/books/:id{[0-9]+} -> getBook@hono-app/src/handlers.ts",
     ]);
+  });
+
+  it("expands Django REST framework routers into viewset actions", async () => {
+    write("mysite/__init__.py", "");
+    write(
+      "mysite/urls.py",
+      [
+        "from django.urls import include, path",
+        "",
+        "urlpatterns = [",
+        '    path("", include("api.urls")),',
+        '    path("shop/", include("shop.urls")),',
+        "]",
+        "",
+      ].join("\n"),
+    );
+    write("api/__init__.py", "");
+    write(
+      "api/urls.py",
+      [
+        "from django.urls import include, path",
+        "from rest_framework.routers import DefaultRouter",
+        "from external_pkg.views import ExternalViewSet",
+        "from .views import ArticleViewSet, TagViewSet",
+        "from . import views",
+        "",
+        "router = DefaultRouter()",
+        'router.register(r"articles", ArticleViewSet, basename="article")',
+        'router.register("tags", TagViewSet)',
+        'router.register("legacy", views.LegacyViewSet)',
+        'router.register("ext", ExternalViewSet)',
+        "",
+        "urlpatterns = [",
+        '    path("api/", include(router.urls)),',
+        "]",
+        "",
+      ].join("\n"),
+    );
+    write(
+      "api/views.py",
+      [
+        "from rest_framework import mixins, viewsets",
+        "from rest_framework.decorators import action",
+        "from .base import BaseViewSet",
+        "",
+        "",
+        "class ArticleViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, viewsets.GenericViewSet):",
+        '    lookup_field = "slug"',
+        "",
+        "    def list(self, request):",
+        "        return []",
+        "",
+        "    def retrieve(self, request, slug=None):",
+        "        return {}",
+        "",
+        '    @action(detail=True, methods=["post"], url_path="favorite")',
+        "    def favorite(self, request, slug=None):",
+        "        return {}",
+        "",
+        "    @favorite.mapping.delete",
+        "    def unfavorite(self, request, slug=None):",
+        "        return {}",
+        "",
+        "    @action(detail=False)",
+        "    def feed(self, request):",
+        "        return []",
+        "",
+        "",
+        "class TagViewSet(viewsets.ReadOnlyModelViewSet):",
+        "    queryset = None",
+        "",
+        "",
+        "class LegacyViewSet(BaseViewSet):",
+        "    pass",
+        "",
+      ].join("\n"),
+    );
+    write(
+      "api/base.py",
+      [
+        "from rest_framework import viewsets",
+        "",
+        "",
+        "class BaseViewSet(viewsets.ViewSet):",
+        "    def destroy(self, request, pk=None):",
+        "        return None",
+        "",
+      ].join("\n"),
+    );
+    write("shop/__init__.py", "");
+    write(
+      "shop/routers.py",
+      [
+        "from rest_framework import routers",
+        "from .views import JobViewSet, LoopViewSet, OrderViewSet",
+        "",
+        "router = routers.SimpleRouter()",
+        'router.register(r"orders", OrderViewSet)',
+        // Bases that loop back on themselves give no actions, and no hang.
+        'router.register("loops", LoopViewSet)',
+        "",
+        "internal = routers.DefaultRouter()",
+        'internal.register("jobs", JobViewSet)',
+        "",
+      ].join("\n"),
+    );
+    write(
+      "shop/urls.py",
+      [
+        "from django.urls import path",
+        "from .routers import router",
+        "",
+        "urlpatterns = []",
+        "urlpatterns += router.urls",
+        "",
+      ].join("\n"),
+    );
+    write(
+      "shop/views.py",
+      [
+        "from rest_framework import viewsets",
+        "",
+        "",
+        "class OrderViewSet(viewsets.ModelViewSet):",
+        "    queryset = None",
+        "",
+        "",
+        "class JobViewSet(viewsets.ViewSet):",
+        "    def list(self, request):",
+        "        return []",
+        "",
+        "",
+        "class LoopViewSet(LoopBase):",
+        "    pass",
+        "",
+        "",
+        "class LoopBase(LoopViewSet):",
+        "    pass",
+        "",
+      ].join("\n"),
+    );
+    const workspaceId = await indexed();
+    const all = await findRoutes({ workspaceId, limit: 500 });
+    expect(summary(all).sort()).toEqual(
+      [
+        // Own methods, DRF mixins (linked to the viewset class), the lookup_field,
+        // @action routes and an extra method mapped onto one.
+        "GET /api/articles -> ArticleViewSet::list@api/views.py",
+        "POST /api/articles -> ArticleViewSet@api/views.py",
+        "GET /api/articles/<slug> -> ArticleViewSet::retrieve@api/views.py",
+        "POST /api/articles/<slug>/favorite -> ArticleViewSet::favorite@api/views.py",
+        "DELETE /api/articles/<slug>/favorite -> ArticleViewSet::unfavorite@api/views.py",
+        "GET /api/articles/feed -> ArticleViewSet::feed@api/views.py",
+        "GET /api/tags -> TagViewSet@api/views.py",
+        "GET /api/tags/<pk> -> TagViewSet@api/views.py",
+        // A method from a base class in another module.
+        "DELETE /api/legacy/<pk> -> BaseViewSet::destroy@api/base.py",
+        // A viewset outside the workspace: every method, unresolved.
+        "ANY /api/ext -> (ExternalViewSet)",
+        "ANY /api/ext/<pk> -> (ExternalViewSet)",
+        // A router imported into a URLconf and added with `urlpatterns += router.urls`.
+        "GET /shop/orders -> OrderViewSet@shop/views.py",
+        "POST /shop/orders -> OrderViewSet@shop/views.py",
+        "GET /shop/orders/<pk> -> OrderViewSet@shop/views.py",
+        "PUT /shop/orders/<pk> -> OrderViewSet@shop/views.py",
+        "PATCH /shop/orders/<pk> -> OrderViewSet@shop/views.py",
+        "DELETE /shop/orders/<pk> -> OrderViewSet@shop/views.py",
+        // A router no URLconf mounts.
+        "GET /jobs -> JobViewSet::list@shop/views.py",
+      ].sort(),
+    );
+    expect(new Set(all.routes.map((route) => route.framework))).toEqual(new Set(["drf"]));
+    expect(all.routes.filter((route) => route.unmounted).map((route) => route.path)).toEqual([
+      "/jobs",
+    ]);
+
+    const create = await findRoutes({ workspaceId, query: "POST /api/articles/" });
+    expect(create.routes[0]?.note).toBe("create() inherited from CreateModelMixin");
+    expect(formatRouteLine(create.routes[0]!)).toContain(
+      "drf; create() inherited from CreateModelMixin",
+    );
+    expect(
+      summary(
+        await findRoutes({ workspaceId, query: "DELETE /api/articles/hello-world/favorite/" }),
+      ),
+    ).toEqual(["DELETE /api/articles/<slug>/favorite -> ArticleViewSet::unfavorite@api/views.py"]);
+    // A literal list action wins over the detail route, as in DRF.
+    expect(summary(await findRoutes({ workspaceId, query: "GET /api/articles/feed" }))[0]).toBe(
+      "GET /api/articles/feed -> ArticleViewSet::feed@api/views.py",
+    );
+  });
+
+  it("follows named Django pattern lists and URLconfs that import no Django module", async () => {
+    write("proj/__init__.py", "");
+    write(
+      "proj/urls.py",
+      [
+        "from django.conf import settings",
+        "from django.urls import include, path",
+        "from rest_framework.urlpatterns import format_suffix_patterns",
+        "from . import views",
+        "",
+        "_patterns = [",
+        '    path("api/", include("core.api.urls")),',
+        '    path("", views.home),',
+        "]",
+        "",
+        "urlpatterns = format_suffix_patterns([",
+        "    path(settings.BASE_PATH, include(_patterns)),",
+        "])",
+        "",
+      ].join("\n"),
+    );
+    write("proj/views.py", "def home(request):\n    return None\n");
+    write("core/__init__.py", "");
+    write("core/api/__init__.py", "");
+    write(
+      "core/api/urls.py",
+      [
+        "from core.api.routers import CoreRouter",
+        "from . import views",
+        "",
+        "router = CoreRouter()",
+        'router.register("widgets", views.WidgetViewSet)',
+        "urlpatterns = router.urls",
+        "",
+      ].join("\n"),
+    );
+    write(
+      "core/api/routers.py",
+      "from rest_framework.routers import DefaultRouter\n\n\nclass CoreRouter(DefaultRouter):\n    pass\n",
+    );
+    write(
+      "core/api/views.py",
+      "from rest_framework.viewsets import ModelViewSet\n\n\nclass WidgetViewSet(ModelViewSet):\n    pass\n",
+    );
+    const workspaceId = await indexed();
+    expect(summary(await findRoutes({ workspaceId, limit: 500 })).sort()).toEqual(
+      [
+        "ANY /${settings.BASE_PATH} -> home@proj/views.py",
+        "GET /${settings.BASE_PATH}/api/widgets -> WidgetViewSet@core/api/views.py",
+        "POST /${settings.BASE_PATH}/api/widgets -> WidgetViewSet@core/api/views.py",
+        "GET /${settings.BASE_PATH}/api/widgets/<pk> -> WidgetViewSet@core/api/views.py",
+        "PUT /${settings.BASE_PATH}/api/widgets/<pk> -> WidgetViewSet@core/api/views.py",
+        "PATCH /${settings.BASE_PATH}/api/widgets/<pk> -> WidgetViewSet@core/api/views.py",
+        "DELETE /${settings.BASE_PATH}/api/widgets/<pk> -> WidgetViewSet@core/api/views.py",
+      ].sort(),
+    );
+    // The computed base path may be empty, so a request without it still finds the route.
+    const [best] = (await findRoutes({ workspaceId, query: "PATCH /api/widgets/3/" })).routes;
+    expect(best?.path).toBe("/${settings.BASE_PATH}/api/widgets/<pk>");
+    expect(best?.note).toBe("partial_update() inherited from ModelViewSet");
   });
 
   it("follows blueprints that a Flask app factory imports inside create_app()", async () => {

@@ -124,9 +124,10 @@ const PARSER_VERSION_FALLBACK = "fallback-v15";
 const DART_EXPORT_DIRECTIVE = /^\s*export\s+['"]([^'"]+)['"]/gm;
 /** Bumped when building the graph from parsed files changes (graph-v2: each
  *  overload's node points at its own chunk; graph-v6: route nodes linked to
- *  their handlers; graph-v7: Flask, Django and Hono routes), so existing
+ *  their handlers; graph-v7: Flask, Django and Hono routes; graph-v8: Django REST
+ *  framework router routes), so existing
  *  indexes rebuild the graph once without re-parsing anything. */
-const GRAPH_BUILD_VERSION = "graph-v7";
+const GRAPH_BUILD_VERSION = "graph-v8";
 /** Bumped when the parsers change what they read from Vue, Svelte and Astro
  *  files or from Vue component options. An index made before re-parses, once
  *  and even when unchanged, every component file (1.10.0 and earlier kept
