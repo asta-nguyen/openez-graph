@@ -403,7 +403,7 @@ describe("component files in a workspace", () => {
     }
     const upgraded = await indexWorkspace({ workspaceId: workspace.id });
     expect(upgraded.filesUpdated).toBe(COMPONENT_FILES.length);
-    expect(repo.getMeta("component_parser_version")).toBe("component-v1");
+    expect(repo.getMeta("component_parser_version")).toBe("component-v2");
     const again = await indexWorkspace({ workspaceId: workspace.id });
     expect(again.filesUpdated).toBe(0);
     await ensureGraphReady(workspace.id);
