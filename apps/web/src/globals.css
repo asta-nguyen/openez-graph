@@ -169,8 +169,9 @@
 }
 
 @media (max-width: 960px) {
+  /* minmax(0, 1fr), not 1fr: a wide table in one card must not stretch the column past the window. */
   .grid.cols-2 {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .nexus-layout {
