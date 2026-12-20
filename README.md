@@ -307,6 +307,7 @@ through.
 - Dart: AST parsing with a vendored tree-sitter WASM grammar, `import`/`part` edges (`package:<name>/...` resolves to that package's `lib/`), and unique in-workspace call resolution limited to what the calling file imports, directly or through `export`
 - SQL (`.sql`): each `CREATE` table, view, function, procedure, trigger, index, type, sequence, schema or package is a symbol with its own lines, as is `ALTER VIEW/FUNCTION/PROCEDURE/TRIGGER`, all found by name (`orders`, `dbo.ArchiveOrders`); the rest of the file is searchable text. No call edges between SQL symbols
 - CoffeeScript, Slim, CSS, SCSS, SASS, LESS, and Haml: scanned and chunked via fallback parser
+- Angular: `@Component` classes link to their `templateUrl`/style files, template calls (`(click)="save()"`, `{{ total() }}`) link to the component's methods, and `<app-cart>` tags link to the component with that selector; decorators such as `@Injectable` are kept on symbols and found by `code_query "@Injectable"`
 - HTML, Razor (`.razor`, `.cshtml`), XAML, `.csproj`, XML, Gradle, Protocol Buffers, shell scripts and `Dockerfile`: searchable text in line windows with line numbers, no symbols
 - YAML, JSON, and TOML: structure-aware chunks
 - Markdown: section-oriented chunks

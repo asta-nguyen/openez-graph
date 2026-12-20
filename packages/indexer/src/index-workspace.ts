@@ -39,6 +39,7 @@ import {
 import { parseDocument } from "./parsers";
 import type { ExportBinding, ImportBinding } from "./parsers/types";
 import { createTypeScriptModuleResolver } from "./typescript-resolver";
+import { elementSelectors } from "./parsers/angular-template";
 import { createGoResolver, isGoVendorPath, type GoResolver } from "./go-resolver";
 import { addRustMacroCalls, markRustCallShadowing } from "./languages";
 import { createRustResolver, type RustResolver } from "./rust-resolver";
@@ -115,7 +116,7 @@ export function isSyntacticSelfCall(
   return SELF_RECEIVERS.has(receiver) && member === callerMember && caller.includes(".");
 }
 
-const PARSER_VERSION_OXC = "oxc-v11";
+const PARSER_VERSION_OXC = "oxc-v12";
 const PARSER_VERSION_NATIVE = "native-v14";
 const PARSER_VERSION_FALLBACK = "fallback-v15";
 /** Dart `export 'src/client.dart' show Client;` → the exported library. */
@@ -1769,6 +1770,8 @@ export async function buildGraphGeneration(
       heritage?: Array<{ kind: "extends" | "implements"; target: string }>;
       /** Decorator names as written (`Component`, `Injectable`); TS/JS and Python. */
       decorators?: string[];
+      /** Angular `@Component` classes: the element selector and template file. */
+      component?: { selector?: string; templateUrl?: string };
       /** Java, C# and C++ callables: parameters a call must / may pass (-1 = any). */
       paramMin?: number;
       paramMax?: number;
@@ -2331,6 +2334,8 @@ export async function buildGraphGeneration(
       language === "cpp" ||
       language === "java" ||
       language === "sql" ||
+      // An Angular template's calls are kept whole (see resolveAngularTemplateCall).
+      language === "html" ||
       UNIQUE_RESOLVER_LANGUAGES.has(language);
     const symbols = uncapped ? parsed.definedSymbols : parsed.definedSymbols.slice(0, 30);
     const symNodeStart = allNodeInputs.length;
@@ -2985,6 +2990,66 @@ export async function buildGraphGeneration(
     }
     return best?.index;
   };
+  // ── Angular components ──
+  // Element selectors (`app-cart`) name a component class; a component's
+  // `templateUrl` file belongs to it. Both come from `@Component({...})`.
+  const angularSelectors = new Map<string, string | null>();
+  const angularTemplateOwners = new Map<string, Array<{ filePath: string; className: string }>>();
+  for (const [filePath, parsed] of parsedFiles) {
+    if (!OXC_GRAPH_LANGUAGES.has(parsed.language ?? "")) continue;
+    for (const symbol of parsed.definedSymbols) {
+      const component = (symbol as { component?: { selector?: string; templateUrl?: string } })
+        .component;
+      if (!component) continue;
+      const nodeId = symbolNodeIdsByFileAndName.get(`${filePath}\0${symbol.name}`);
+      if (nodeId && component.selector) {
+        for (const selector of elementSelectors(component.selector)) {
+          // A selector two components declare names neither.
+          angularSelectors.set(selector, angularSelectors.has(selector) ? null : nodeId);
+        }
+      }
+      if (component.templateUrl) {
+        const specifier = component.templateUrl.startsWith(".")
+          ? component.templateUrl
+          : `./${component.templateUrl}`;
+        const templatePath = resolveModuleSpecifier(filePath, specifier);
+        if (templatePath) {
+          const owners = angularTemplateOwners.get(templatePath) ?? [];
+          owners.push({ filePath, className: symbol.name });
+          angularTemplateOwners.set(templatePath, owners);
+        }
+      }
+    }
+  }
+  /**
+   * A call from an Angular template: `<app-cart>` (callee `<app-cart>`) links
+   * to the component with that selector; in a `templateUrl` file, `addItem()`
+   * links to the owning component's `addItem` method and both leave from
+   * that component. An HTML file no single component owns links nothing.
+   */
+  const resolveAngularTemplateCall = (
+    call: { calleeName: string; filePath: string },
+    callerNodeId: string,
+  ): { from: string; to: string } | null => {
+    const isTemplateFile = parsedFiles.get(call.filePath)?.language === "html";
+    let from = callerNodeId;
+    let owner: { filePath: string; className: string } | undefined;
+    if (isTemplateFile) {
+      const owners = angularTemplateOwners.get(call.filePath);
+      if (owners?.length !== 1) return null;
+      owner = owners[0]!;
+      const ownerNodeId = symbolNodeIdsByFileAndName.get(`${owner.filePath}\0${owner.className}`);
+      if (!ownerNodeId) return null;
+      from = ownerNodeId;
+    }
+    const to = call.calleeName.startsWith("<")
+      ? angularSelectors.get(call.calleeName.slice(1, -1))
+      : owner
+        ? symbolNodeIdsByFileAndName.get(`${owner.filePath}\0${owner.className}.${call.calleeName}`)
+        : undefined;
+    return to && to !== from ? { from, to } : null;
+  };
+
   for (const call of pendingCallEdges) {
     // An empty caller name is module-scope code (top-level statements, test
     // callbacks): the file node is the caller.
@@ -2996,6 +3061,18 @@ export async function buildGraphGeneration(
           ? symbolNodeIdsByFileAndIndex.get(`${call.filePath}\0${callerIndex}`)
           : symbolNodeIdsByFileAndName.get(`${call.filePath}\0${call.callerName}`);
     if (!callerNodeId) continue;
+    if (call.calleeName.startsWith("<") || parsedFiles.get(call.filePath)?.language === "html") {
+      const edge = resolveAngularTemplateCall(call, callerNodeId);
+      if (edge) {
+        allEdges.push({
+          fromNodeId: edge.from,
+          toNodeId: edge.to,
+          type: "calls",
+          metadata: _callMeta,
+        });
+      }
+      continue;
+    }
     // Resolve call targets with lexical scope awareness:
     // 1. Try qualified name (callerName.calleeName) — handles nested functions
     //    that shadow top-level symbols (e.g. `two.helper` called from `two`)
