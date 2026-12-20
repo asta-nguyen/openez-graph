@@ -44,4 +44,10 @@ export type {
   WorkspaceSettings,
 } from "./types";
 export type { LocalWorkspaceConfig } from "./local-workspace";
+export type {
+  ArchitectureGraph,
+  ArchitectureGraphEdge,
+  ArchitectureGraphFile,
+  ArchitectureGraphSymbol,
+} from "./graph-report-ops";
 export * as schema from "./schema";

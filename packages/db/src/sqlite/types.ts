@@ -1,3 +1,5 @@
+import type { ArchitectureGraph } from "./graph-report-ops";
+
 export interface RegistryWorkspace {
   id: string;
   name: string;
@@ -440,6 +442,12 @@ export interface WorkspaceRepository {
     total: number;
     edges: Array<{ edge: Record<string, unknown>; node: Record<string, unknown> }>;
   };
+
+  /** Files, symbols and dependency edges for the architecture report (read-only). */
+  loadArchitectureGraph(): ArchitectureGraph;
+
+  /** Start line of each listed symbol's chunk; symbols without one are left out. */
+  symbolStartLines(ids: string[]): Map<string, number>;
 
   insertMemory(input: {
     title: string;
