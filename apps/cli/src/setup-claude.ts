@@ -10,6 +10,7 @@ import {
   resolveProjectDir,
   updateJsonConfig,
   upsertJsonMcpServer,
+  isPlanningChanges,
 } from "./setup-config";
 import { installAgentInstructions } from "./setup-instructions";
 
@@ -110,6 +111,8 @@ export async function setupClaude(rootPath: string): Promise<void> {
   const instructionsPath = installAgentInstructions(resolvedPath, "CLAUDE.md");
   const hookSettingsPath = installClaudeSearchHook(resolvedPath);
   const addedRules = allowClaudeTools(userSettingsPath);
+
+  if (isPlanningChanges()) return;
 
   console.log(`Claude Code MCP server configured: '${label}'`);
   console.log("  Mode:    shared multi-workspace MCP (user scope)");

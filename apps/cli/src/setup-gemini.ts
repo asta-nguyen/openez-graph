@@ -3,7 +3,12 @@ import path from "node:path";
 
 import { installSessionStartHook } from "./agent-hooks";
 import { resolveCliInvocation } from "./resolve-cli";
-import { MCP_SERVER_LABEL, resolveProjectDir, upsertJsonMcpServer } from "./setup-config";
+import {
+  MCP_SERVER_LABEL,
+  resolveProjectDir,
+  upsertJsonMcpServer,
+  isPlanningChanges,
+} from "./setup-config";
 import { installAgentInstructions } from "./setup-instructions";
 
 /**
@@ -26,6 +31,8 @@ export async function setupGemini(rootPath: string): Promise<void> {
   const instructionsPath = installAgentInstructions(resolvedPath, "GEMINI.md");
   // Gemini CLI hook timeouts are in milliseconds.
   installSessionStartHook(settingsPath, os.homedir(), process.execPath, 5000);
+
+  if (isPlanningChanges()) return;
 
   console.log(`Gemini CLI MCP server configured: '${label}'`);
   console.log("  Mode:    shared multi-workspace MCP (user scope)");

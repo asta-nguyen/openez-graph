@@ -2,7 +2,12 @@ import os from "node:os";
 import path from "node:path";
 
 import { resolveCliInvocation } from "./resolve-cli";
-import { MCP_SERVER_LABEL, resolveProjectDir, upsertJsonMcpServer } from "./setup-config";
+import {
+  MCP_SERVER_LABEL,
+  resolveProjectDir,
+  upsertJsonMcpServer,
+  isPlanningChanges,
+} from "./setup-config";
 import { installAgentInstructions } from "./setup-instructions";
 
 /** Kiro CLI (`kiro-cli`) reads user-level MCP servers from `~/.kiro/settings/mcp.json`; the Kiro IDE shares it. */
@@ -21,6 +26,8 @@ export async function setupKiro(rootPath: string): Promise<void> {
   upsertJsonMcpServer(configPath, "mcpServers", { command, args, timeout: 120000 }, label);
   // Kiro picks up AGENTS.md in the workspace root as an always-included steering file.
   const instructionsPath = installAgentInstructions(resolvedPath, "AGENTS.md");
+
+  if (isPlanningChanges()) return;
 
   console.log(`Kiro MCP server configured: '${label}'`);
   console.log("  Mode:    shared multi-workspace MCP (user level)");

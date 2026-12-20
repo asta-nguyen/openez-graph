@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -8,7 +7,10 @@ import { resolveCliInvocation } from "./resolve-cli";
 import {
   assertJsonConfigsReadable,
   ConfigFileError,
+  isPlanningChanges,
   MCP_SERVER_LABEL,
+  readPlannedText,
+  recordPlannedMcpEntry,
   resolveProjectDir,
   writeFileAtomic,
 } from "./setup-config";
@@ -73,19 +75,8 @@ function isCommentOrBlank(line: string): boolean {
   return trimmed === "" || trimmed.startsWith("#");
 }
 
-/**
- * Sets `[mcp_servers.<label>]` in a Codex config.toml by editing the text, so the user's comments
- * and layout stay as they were. The old `[mcp_servers.<label>]` tables (and their sub-tables) are
- * cut out, keeping the comments that lead into the next table, and the new table is appended.
- * Returns undefined when the result does not parse back to the expected config, for example when
- * the server is written inline or with dotted keys; the caller then rewrites the whole file.
- */
-export function upsertCodexMcpServerText(
-  text: string,
-  label: string,
-  entry: Record<string, unknown>,
-): string | undefined {
-  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+/** The lines of a config.toml without its `[mcp_servers.<label>]` tables and their sub-tables. */
+function withoutCodexServerTables(text: string, label: string): string[] {
   const lines = text.split(/\r?\n/);
   const kept: string[] = [];
   let skipping = false;
@@ -114,6 +105,23 @@ export function upsertCodexMcpServerText(
   if (skipping) flushSkipped();
 
   while (kept.length > 0 && kept[kept.length - 1].trim() === "") kept.pop();
+  return kept;
+}
+
+/**
+ * Sets `[mcp_servers.<label>]` in a Codex config.toml by editing the text, so the user's comments
+ * and layout stay as they were. The old `[mcp_servers.<label>]` tables (and their sub-tables) are
+ * cut out, keeping the comments that lead into the next table, and the new table is appended.
+ * Returns undefined when the result does not parse back to the expected config, for example when
+ * the server is written inline or with dotted keys; the caller then rewrites the whole file.
+ */
+export function upsertCodexMcpServerText(
+  text: string,
+  label: string,
+  entry: Record<string, unknown>,
+): string | undefined {
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const kept = withoutCodexServerTables(text, label);
   const table = stringify({ mcp_servers: { [label]: entry } })
     .trimEnd()
     .split("\n");
@@ -135,6 +143,52 @@ export function upsertCodexMcpServerText(
   return isDeepStrictEqual(toComparable(actual), toComparable(expected)) ? result : undefined;
 }
 
+/**
+ * Removes `[mcp_servers.<label>]` from a Codex config.toml by editing the text, keeping comments
+ * and layout. Drops an `[mcp_servers]` table that is left empty. Returns the text unchanged when
+ * there is no such server, and undefined when the result does not parse back to the config minus
+ * that server (an inline or dotted-key entry); the caller then leaves the file alone.
+ */
+export function removeCodexMcpServerText(text: string, label: string): string | undefined {
+  let expected: Record<string, unknown>;
+  try {
+    expected = parse(text) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+  const servers = expected.mcp_servers;
+  if (!servers || typeof servers !== "object" || Array.isArray(servers) || !(label in servers)) {
+    return text;
+  }
+  const rest = { ...(servers as Record<string, unknown>) };
+  delete rest[label];
+  if (Object.keys(rest).length > 0) expected.mcp_servers = rest;
+  else delete expected.mcp_servers;
+
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  let kept = withoutCodexServerTables(text, label);
+  // An `[mcp_servers]` header with nothing under it but blank lines and comments.
+  if (!("mcp_servers" in expected)) {
+    const header = kept.findIndex((line) => {
+      const keys = headerKeys(line);
+      return keys?.length === 1 && keys[0] === "mcp_servers";
+    });
+    if (header >= 0) {
+      let next = header + 1;
+      while (next < kept.length && kept[next].trim() === "") next++;
+      if (next >= kept.length || headerKeys(kept[next])) kept.splice(header, next - header);
+    }
+    while (kept.length > 0 && kept[kept.length - 1].trim() === "") kept.pop();
+  }
+  const result = kept.length > 0 ? [...kept, ""].join(eol) : "";
+  try {
+    const actual = parse(result) as Record<string, unknown>;
+    return isDeepStrictEqual(toComparable(actual), toComparable(expected)) ? result : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function setupCodex(rootPath: string): Promise<void> {
   const resolvedPath = resolveProjectDir(rootPath);
   const { command, args } = resolveCliInvocation();
@@ -145,7 +199,7 @@ export async function setupCodex(rootPath: string): Promise<void> {
   const hooksJsonPath = path.join(codexHome, "hooks.json");
 
   // Check every file setup will edit before changing any of them.
-  const text = fs.existsSync(configPath) ? fs.readFileSync(configPath, "utf-8") : "";
+  const text = readPlannedText(configPath) ?? "";
   const config = parseCodexConfig(configPath, text);
   assertJsonConfigsReadable(hooksJsonPath);
 
@@ -161,14 +215,22 @@ export async function setupCodex(rootPath: string): Promise<void> {
     config.mcp_servers = { ...servers, [label]: entry };
     updated = stringify(config).trimEnd() + "\n";
     console.warn(
-      `Note: could not update ${configPath} in place, so it was rewritten and its comments were dropped.`,
+      isPlanningChanges()
+        ? `Note: ${configPath} cannot be updated in place, so setup would rewrite it and drop its comments.`
+        : `Note: could not update ${configPath} in place, so it was rewritten and its comments were dropped.`,
     );
   }
 
   // Owner-only when created; an existing file keeps the permissions its owner chose.
   writeFileAtomic(configPath, updated);
+  recordPlannedMcpEntry({
+    path: configPath,
+    format: "toml",
+    snippet: { mcp_servers: { [label]: entry } },
+  });
   const instructionsPath = installAgentInstructions(resolvedPath, "AGENTS.md");
   const hooksPath = installSessionStartHook(hooksJsonPath);
+  if (isPlanningChanges()) return;
 
   console.log(`Codex MCP server configured: '${label}'`);
   console.log("  Mode:    shared multi-workspace MCP");

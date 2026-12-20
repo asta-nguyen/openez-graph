@@ -172,10 +172,13 @@ const features = [
 const tiers = [
   {
     title: "Rich AST",
-    desc: "Symbols and binding-resolved call edges via oxc-parser.",
+    desc: "Symbols and binding-resolved call edges via oxc-parser, for Vue, Svelte and Astro through their script blocks.",
     langs: [
       { name: "TypeScript", color: "text-blue-400" },
       { name: "JavaScript", color: "text-yellow-400" },
+      { name: "Vue", color: "text-emerald-400" },
+      { name: "Svelte", color: "text-orange-500" },
+      { name: "Astro", color: "text-fuchsia-300" },
     ],
   },
   {
@@ -209,8 +212,6 @@ const tiers = [
       { name: "LESS", color: "text-indigo-300" },
       { name: "Haml", color: "text-violet-400" },
       { name: "HTML", color: "text-orange-400" },
-      { name: "Vue", color: "text-emerald-400" },
-      { name: "Svelte", color: "text-orange-500" },
       { name: "Razor", color: "text-violet-300" },
       { name: "XAML", color: "text-sky-400" },
       { name: "MSBuild", color: "text-indigo-400" },
