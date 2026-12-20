@@ -10,9 +10,11 @@ import type { FileToIndex } from "./types";
 import { loadNativeBinding } from "./native-binding";
 import {
   createIgnoreMatcher,
-  loadIgnoreRules,
   parseIgnoreLines,
   pruneGlobsFromIgnoreFile,
+  pruneGlobsFromIgnoreText,
+  readOpenezIgnore,
+  splitOpenezIgnore,
   type IgnoreRule,
 } from "./ignore-rules";
 import {
@@ -244,6 +246,8 @@ const DEFAULT_OPENEZIGNORE = `# Paths OpenEZ should not index. Same syntax as .g
 # node_modules, dist, build, coverage, target, lock files, and common secret
 # files (.env, keys, credentials). Re-include one with a ! line, e.g.
 # !docker-compose.yml
+# Keep files indexed but rank them lower in results with a ~ line, e.g.
+# ~tests/fixtures/
 
 # Vendored dependencies
 vendor/
@@ -369,10 +373,12 @@ export async function scanWorkspaceFiles(input: {
   const rootPath = path.resolve(input.rootPath);
   // .gitignore files (root and nested) and the defaults plus .openezignore, see
   // createIgnoreMatcher. Applied the same way to both scan paths.
+  // `~` lines rank a path lower at query time and do not skip it.
+  const openezIgnore = splitOpenezIgnore(readOpenezIgnore(rootPath)).ignore;
   const isIgnoredByRules = createIgnoreMatcher({
     rootPath,
     defaults: DEFAULT_EXCLUDE_RULES,
-    openez: loadIgnoreRules(path.join(rootPath, ".openezignore")),
+    openez: parseIgnoreLines(openezIgnore),
   });
   // Workspace exclude globs (picomatch) and the always-skipped directories.
   const userExcludes = splitPatterns(input.exclude);
@@ -440,7 +446,7 @@ export async function scanWorkspaceFiles(input: {
     ignore: [
       ...hardExcludes,
       ...pruneGlobsFromIgnoreFile(path.join(rootPath, ".gitignore")),
-      ...pruneGlobsFromIgnoreFile(path.join(rootPath, ".openezignore")),
+      ...pruneGlobsFromIgnoreText(openezIgnore),
     ],
     onlyFiles: true,
     absolute: true,

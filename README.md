@@ -436,6 +436,21 @@ Indexing never creates vectors. Full reindex replaces chunks and removes their v
 
 Indexing skips hidden directories, `.gitignore` matches (the root file and nested ones, each relative to its own directory), and paths listed in a root `.openezignore` (same syntax as `.gitignore`). `openez init` and `openez setup <agent>` create one with common patterns (vendored dependencies, minified and generated files, archived agent plans) when the project has none; edit it to skip anything else that stays in Git but should not be searched. The next `openez index` removes newly ignored files from the index.
 
+### Ranking files lower
+
+To keep files searchable but out of the way, such as test fixtures, examples or old docs, start their line in `.openezignore` with `~`:
+
+```gitignore
+~tests/fixtures/
+~docs/archive/
+~*.snap
+~!tests/fixtures/README.md
+```
+
+Matching files stay in the index, and every result list puts them after the files that do not match: `code_query` and `openez query`, the dashboard search, `code_context` and `openez context` (callers, callees and related files), and the definition shown when several symbols share a name, in the prompt hook too. They still appear when nothing else matches. The pattern after `~` uses `.gitignore` syntax; a directory pattern covers everything under it, and a `~!` line puts one path back at its normal rank. The lines are read at query time, so a change needs no reindex. Start a skip pattern with `\~` when the file name itself begins with `~`. Older versions read a `~` line as a skip pattern for names that begin with `~`, so the file still works for them and nothing else is skipped.
+
+`.openezignore` is only a list of patterns and is never executed. OpenEZ reads it only when it is a file inside the project: a symlink that points outside the project, or a file over 256 KB, is treated as missing, for indexing and for ranking.
+
 Files that usually hold credentials are skipped by default, so their contents cannot reach an agent:
 
 - `.env`, `.env.*`, `*.env`, and `.envrc` (`.env.example`, `.env.sample`, and `.env.template` are left off this list)

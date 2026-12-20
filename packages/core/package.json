@@ -15,6 +15,7 @@
     "gpt-tokenizer": "^4.1.0",
     "ollama": "^0.5.0",
     "openai": "^5.0.0",
+    "picomatch": "^4.0.5",
     "zod": "^4.6.6"
   }
 }

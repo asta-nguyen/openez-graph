@@ -1,5 +1,6 @@
 import { createRegistryRepository, createWorkspaceRepository } from "@openez-graph/db";
 
+import { loadRankRules, sinkLowered } from "./rank-rules";
 import { countTokens, truncateToTokenLimit } from "./tokenizer";
 import type {
   CodeContextResult,
@@ -122,13 +123,16 @@ export async function codeContext(input: {
   const limit = input.limit ?? 50;
 
   // Pick the target symbol. A label shared by several symbols resolves to
-  // the most-called one (non-test paths first); the rest are listed in
-  // `otherDefinitions` so the caller can ask again with `path#symbol`.
+  // the most-called one (paths lowered by `~` lines in .openezignore last,
+  // then test paths); the rest are listed in `otherDefinitions` so the caller
+  // can ask again with `path#symbol`.
+  const rankRules = loadRankRules(workspace.rootPath);
   const matches = repo.findGraphNodes(input.symbolOrPath, 200);
   const symbolMatches = matches.filter((node) => node.type === "symbol");
   const rankedSymbols = symbolMatches
     .map((node) => ({
       node,
+      lowered: rankRules.isLowered(String(metadata(node).filePath ?? "")),
       // Constructions and calls, plus subclasses: how much the symbol is used.
       callers:
         repo.symbolEdges([String(node.id)], "calls", "in", 0).total +
@@ -138,6 +142,7 @@ export async function codeContext(input: {
     }))
     .sort(
       (a, b) =>
+        Number(a.lowered) - Number(b.lowered) ||
         Number(a.test) - Number(b.test) ||
         b.callers - a.callers ||
         String(metadata(a.node).filePath ?? "").localeCompare(
@@ -232,6 +237,7 @@ export async function codeContext(input: {
     scope: "module",
   });
 
+  const pathOf = (entry: { path?: string }) => entry.path;
   const raw: CodeContextResult = {
     symbol: symbol ? describeSymbol(symbol) : undefined,
     callers: callerEdges.edges
@@ -268,6 +274,12 @@ export async function codeContext(input: {
         ];
       }),
   };
+  // Lowered paths come after the others in every list (each list keeps its order otherwise), so
+  // the token budget below drops them first.
+  raw.callers = sinkLowered(raw.callers, rankRules, pathOf);
+  raw.callees = sinkLowered(raw.callees, rankRules, pathOf);
+  raw.files = sinkLowered(raw.files, rankRules, pathOf);
+  raw.relatedChunks = sinkLowered(raw.relatedChunks, rankRules, pathOf);
   const otherDefinitions = rankedSymbols.slice(1).map(({ node }) => {
     const described = describeSymbol(node, false);
     return {
@@ -523,7 +535,7 @@ export async function symbolCard(input: {
   );
   if (others.length > 0) {
     head.push(
-      `Ambiguous: ${definitionCount} symbols match "${input.reference}". Shown: the first by non-test file, most callers, then path. Others (ask for path:line):`,
+      `Ambiguous: ${definitionCount} symbols match "${input.reference}". Shown: the first by file not lowered in .openezignore, non-test file, most callers, then path. Others (ask for path:line):`,
     );
     for (const entry of others) {
       const span =
