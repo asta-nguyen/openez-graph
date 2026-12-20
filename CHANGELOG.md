@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- `openez setup claude` and `openez uninstall` no longer follow a symlink out of the project when they edit `<project>/.claude/settings.local.json`. A cloned repository could ship that file, or the `.claude` folder, as a link to another JSON file of yours, and setup added its hooks there. Setup now stops with an error before changing anything, and uninstall leaves such a file alone; a link that stays inside the project still works. The `.git/info/exclude` entry setup adds is no longer written through a symlink either.
+
 ### Changed
 
 - The dashboard's graph page opens on a file-level view: each indexed file and the imports between them, without symbols. On the OpenEZ repository that is 390 nodes instead of 2,433, so large projects no longer end up as one tangled ball. When a project has more files than the page can draw, the most connected ones are kept. **Full graph** in the page header switches back to every node type.

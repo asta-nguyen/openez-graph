@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 
+import { removeHooks } from "../apps/cli/src/agents";
 import {
   installClaudeSearchHook,
   installCopilotSessionStartHook,
@@ -110,6 +111,80 @@ describe("Claude search reminder hook", () => {
       "Bash(grep *)",
       "Bash(rg *)",
     ]);
+  });
+});
+
+describe("Claude project settings and symlinks", () => {
+  const outside = () => path.join(root, "outside.json");
+
+  it("refuses a settings.local.json that links out of the project", () => {
+    fs.writeFileSync(outside(), '{"keep": true}\n');
+    fs.mkdirSync(path.join(project, ".claude"));
+    fs.symlinkSync(outside(), path.join(project, ".claude", "settings.local.json"));
+
+    expect(() => installClaudeSearchHook(project, home)).toThrow(/outside the project/);
+    expect(fs.readFileSync(outside(), "utf8")).toBe('{"keep": true}\n');
+    expect(fs.existsSync(path.join(home, ".openez"))).toBe(false);
+  });
+
+  it("refuses a .claude directory that links out of the project, also when the file is missing", () => {
+    const elsewhere = path.join(root, "elsewhere");
+    fs.mkdirSync(elsewhere);
+    fs.symlinkSync(elsewhere, path.join(project, ".claude"));
+
+    expect(() => installClaudeSearchHook(project, home)).toThrow(/outside the project/);
+    expect(fs.readdirSync(elsewhere)).toEqual([]);
+  });
+
+  it("refuses a dangling link that points out of the project", () => {
+    fs.mkdirSync(path.join(project, ".claude"));
+    fs.symlinkSync(outside(), path.join(project, ".claude", "settings.local.json"));
+
+    expect(() => installClaudeSearchHook(project, home)).toThrow(/outside the project/);
+    expect(fs.existsSync(outside())).toBe(false);
+  });
+
+  it("follows a link that stays inside the project", () => {
+    fs.mkdirSync(path.join(project, "config", "claude"), { recursive: true });
+    fs.symlinkSync(path.join(project, "config", "claude"), path.join(project, ".claude"));
+
+    installClaudeSearchHook(project, home);
+    const saved = JSON.parse(
+      fs.readFileSync(path.join(project, "config", "claude", "settings.local.json"), "utf8"),
+    );
+    expect(saved.hooks.PreToolUse).toHaveLength(2);
+  });
+
+  it("writes .git/info/exclude only when no part of it is a symlink", () => {
+    fs.mkdirSync(path.join(project, ".git", "info"), { recursive: true });
+    installClaudeSearchHook(project, home);
+    installClaudeSearchHook(project, home);
+    expect(fs.readFileSync(path.join(project, ".git", "info", "exclude"), "utf8")).toBe(
+      ".claude/settings.local.json\n",
+    );
+
+    const other = path.join(root, "other-project");
+    fs.mkdirSync(path.join(other, ".openez"), { recursive: true });
+    fs.mkdirSync(path.join(other, ".git", "info"), { recursive: true });
+    const target = path.join(root, "not-an-exclude-file");
+    fs.writeFileSync(target, "keep\n");
+    fs.symlinkSync(target, path.join(other, ".git", "info", "exclude"));
+    installClaudeSearchHook(other, home);
+    expect(fs.readFileSync(target, "utf8")).toBe("keep\n");
+  });
+
+  it("uninstall leaves a linked file outside the project alone", () => {
+    const command = `node ${path.join(home, ".openez", "hooks", "claude-search-reminder.mjs")}`;
+    const text = JSON.stringify({
+      hooks: { PreToolUse: [{ hooks: [{ type: "command", command }] }] },
+    });
+    fs.writeFileSync(outside(), text);
+    fs.mkdirSync(path.join(project, ".claude"));
+    const link = path.join(project, ".claude", "settings.local.json");
+    fs.symlinkSync(outside(), link);
+
+    expect(removeHooks({ path: link, kind: "claude-project" })).toBe(false);
+    expect(fs.readFileSync(outside(), "utf8")).toBe(text);
   });
 });
 

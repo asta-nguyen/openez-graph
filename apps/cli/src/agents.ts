@@ -23,6 +23,7 @@ import {
 } from "./setup-claude";
 import { getCodexHome, removeCodexMcpServerText } from "./setup-codex";
 import {
+  assertInsideProject,
   ConfigFileError,
   MCP_SERVER_LABEL,
   readJsonConfig,
@@ -332,6 +333,14 @@ export function readOurHookCommands(location: HookLocation): string[] {
 /** Removes the hooks OpenEZ wrote at one location. Returns true when something changed. */
 export function removeHooks(location: HookLocation): boolean {
   if (readPlannedText(location.path) === undefined) return false;
+  if (location.kind === "claude-project") {
+    // <project>/.claude/settings.local.json: never follow a link out of the project.
+    try {
+      assertInsideProject(path.dirname(path.dirname(location.path)), location.path);
+    } catch {
+      return false;
+    }
+  }
   if (location.kind === "copilot-file") {
     if (readOurHookCommands(location).length === 0) return false;
     // OpenEZ owns this file (setup rewrites it whole), so it goes.

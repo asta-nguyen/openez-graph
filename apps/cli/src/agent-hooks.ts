@@ -3,6 +3,8 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  appendGitExcludeLine,
+  assertInsideProject,
   readJsonConfig,
   readPlannedText,
   recordPlannedChange,
@@ -149,9 +151,10 @@ export function installClaudeSearchHook(
   homeDir = os.homedir(),
   runtime = process.execPath,
 ): string {
+  const settingsPath = getClaudeHookSettingsPath(projectPath);
+  assertInsideProject(projectPath, settingsPath);
   const scriptPath = writeHookScript(homeDir, SEARCH_HOOK_FILE, SEARCH_HOOK_SCRIPT);
   const promptScriptPath = writeHookScript(homeDir, PROMPT_HOOK_FILE, PROMPT_HOOK_SCRIPT);
-  const settingsPath = getClaudeHookSettingsPath(projectPath);
   const handler = { type: "command", command: `"${runtime}" "${scriptPath}"`, timeout: 5 };
   updateJsonConfig(settingsPath, (settings) => {
     const hooks = hooksObject(settings);
@@ -176,15 +179,7 @@ export function installClaudeSearchHook(
   });
 
   // Keep the machine-specific file out of commits without editing the tracked .gitignore.
-  const exclude = path.join(projectPath, ".git", "info", "exclude");
-  const entry = ".claude/settings.local.json";
-  if (fs.existsSync(path.dirname(exclude))) {
-    const current = readPlannedText(exclude) ?? "";
-    if (!current.split("\n").includes(entry)) {
-      const line = `${current && !current.endsWith("\n") ? "\n" : ""}${entry}\n`;
-      if (!recordPlannedChange(exclude, current + line)) fs.appendFileSync(exclude, line);
-    }
-  }
+  appendGitExcludeLine(projectPath, ".claude/settings.local.json");
   return settingsPath;
 }
 

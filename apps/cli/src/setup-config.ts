@@ -158,6 +158,94 @@ export function resolveProjectDir(rootPath: string): string {
 }
 
 /**
+ * Refuses a project file that resolves outside the project. `writeFileAtomic` follows symlinks on
+ * purpose (a user-level config kept in a dotfiles repo stays a link), but a cloned repository
+ * can ship `.claude` or `.claude/settings.local.json` as a symlink to a file elsewhere, and setup
+ * or uninstall would then edit that file. The nearest existing part of `filePath` must resolve
+ * inside the project's real directory; a link that stays inside the project is fine.
+ */
+export function assertInsideProject(projectDir: string, filePath: string): void {
+  let root: string;
+  try {
+    root = fs.realpathSync.native(projectDir);
+  } catch {
+    return;
+  }
+  let existing = path.resolve(filePath);
+  let rest = "";
+  for (;;) {
+    let real: string | undefined;
+    try {
+      fs.lstatSync(existing);
+      real = fs.realpathSync.native(existing);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      // A dangling link has an lstat but no realpath: it points at a path that does not exist.
+      if (code !== "ENOENT") throw error;
+      try {
+        if (fs.lstatSync(existing).isSymbolicLink())
+          real = path.resolve(path.dirname(existing), fs.readlinkSync(existing));
+      } catch {
+        // Missing: look at its parent.
+      }
+    }
+    if (real !== undefined) {
+      const resolved = path.join(real, rest);
+      if (resolved !== root && !resolved.startsWith(root + path.sep)) {
+        throw new ConfigFileError(
+          `Refusing to write ${filePath}: it resolves to ${resolved}, outside the project ${root}. Remove the symlink and rerun.`,
+        );
+      }
+      return;
+    }
+    const parent = path.dirname(existing);
+    if (parent === existing) return;
+    rest = path.join(path.basename(existing), rest);
+    existing = parent;
+  }
+}
+
+/**
+ * Appends `entry` as a line of `<projectDir>/.git/info/exclude` when `.git` and `info` are real directories
+ * and `exclude` is missing or a regular file. A symlink anywhere on that path is left alone, and
+ * the file is opened with O_NOFOLLOW so it cannot be swapped for one after the check.
+ */
+export function appendGitExcludeLine(projectDir: string, entry: string): void {
+  const gitDir = path.join(projectDir, ".git");
+  const infoDir = path.join(gitDir, "info");
+  const exclude = path.join(infoDir, "exclude");
+  const kind = (target: string) => {
+    try {
+      const stat = fs.lstatSync(target);
+      if (stat.isSymbolicLink()) return "symlink";
+      return stat.isDirectory() ? "directory" : stat.isFile() ? "file" : "other";
+    } catch {
+      return "missing";
+    }
+  };
+  if (kind(gitDir) !== "directory" || kind(infoDir) !== "directory") return;
+  const excludeKind = kind(exclude);
+  if (excludeKind !== "missing" && excludeKind !== "file") return;
+  const current = readPlannedText(exclude) ?? "";
+  if (current.split("\n").includes(entry)) return;
+  const line = `${current && !current.endsWith("\n") ? "\n" : ""}${entry}\n`;
+  if (recordPlannedChange(exclude, current + line)) return;
+  const fd = fs.openSync(
+    exclude,
+    fs.constants.O_WRONLY |
+      fs.constants.O_APPEND |
+      fs.constants.O_CREAT |
+      (fs.constants.O_NOFOLLOW ?? 0),
+    0o644,
+  );
+  try {
+    fs.writeSync(fd, line);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
  * Writes `content` to `filePath` through a temporary file in the same directory and a rename, so
  * an agent that reads the file at the same moment sees either the old or the new version, never a
  * half-written one. A symlinked config is updated at its target, so the link stays. A new file is
