@@ -33,6 +33,7 @@ import {
   SidebarMenuItem,
   SidebarSeparator,
   SidebarTrigger,
+  useSidebar,
 } from "@openez-graph/ui";
 import { ThemeToggle } from "./theme-toggle";
 
@@ -99,6 +100,7 @@ function NavLink({
 }) {
   const queryClient = useQueryClient();
   const match = useMatchRoute();
+  const { isMobile, setOpenMobile } = useSidebar();
   const isActive = match({ to: href, fuzzy: href !== "/" });
 
   const handleMouseEnter = () => {
@@ -110,7 +112,14 @@ function NavLink({
   return (
     <SidebarMenuItem>
       <SidebarMenuButton asChild isActive={!!isActive} tooltip={label}>
-        <Link to={href} onMouseEnter={handleMouseEnter}>
+        <Link
+          to={href}
+          onMouseEnter={handleMouseEnter}
+          // On a narrow window the sidebar is a drawer over the page: close it once a page is picked.
+          onClick={() => {
+            if (isMobile) setOpenMobile(false);
+          }}
+        >
           <Icon className="h-4 w-4" />
           <span>{label}</span>
         </Link>
@@ -134,6 +143,31 @@ function UpdateNoticeLine() {
         <code className="font-mono">{notice.command}</code>
       </p>
     </div>
+  );
+}
+
+/**
+ * On a narrow window (under 768px) the sidebar turns into a drawer that starts closed, and the
+ * button that toggles it sits inside the sidebar. This bar keeps a button that opens it, so the
+ * pages (and the new-version line in the sidebar footer) stay reachable.
+ */
+export function MobileNavBar() {
+  return (
+    <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-background px-3 md:hidden">
+      <SidebarTrigger />
+      <Link to="/" className="flex items-center gap-2">
+        <img src="/logo.png" alt="" className="h-6 w-6 rounded" />
+        <span
+          className="text-sm font-black tracking-tight"
+          style={{ fontFamily: "'Archivo Black', sans-serif" }}
+        >
+          OPEN<span className="text-accent-foreground">EZ</span>
+        </span>
+      </Link>
+      <div className="ml-auto">
+        <ThemeToggle />
+      </div>
+    </header>
   );
 }
 
