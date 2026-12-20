@@ -53,6 +53,7 @@ export const CLAUDE_ALLOWED_TOOLS = [
     "code_impact",
     "affected_tests",
     "call_path",
+    "architecture_report",
     "memory_recall",
     "list_workspaces",
   ].map((tool) => `mcp__${MCP_SERVER_LABEL}__${tool}`),
@@ -64,6 +65,8 @@ export const CLAUDE_ALLOWED_TOOLS = [
   "Bash(openez impact *)",
   "Bash(openez tests *)",
   "Bash(openez path *)",
+  "Bash(openez report)",
+  "Bash(openez report *)",
   "Bash(openez routes *)",
 ];
 

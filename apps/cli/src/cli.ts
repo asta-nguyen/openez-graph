@@ -51,6 +51,7 @@ import { describeIndexVersion, indexVersionStatus } from "./index-version";
 import { registerMemoryCommands } from "./memory-command";
 import { registerGraphAnalysisCommands } from "./graph-analysis-commands";
 import { formatMcpEntries, formatPlannedChanges } from "./plan-output";
+import { registerReportCommand } from "./report-command";
 import {
   failQuery,
   otherDefinitionLines,
@@ -697,6 +698,7 @@ registerMemoryCommands(program);
 registerDoctorCommand(program, pkg.version);
 registerUninstallCommand(program);
 registerUpgradeCommand(program, pkg.version);
+registerReportCommand(program);
 registerRouteCommands(program);
 
 // ── openez list ──
