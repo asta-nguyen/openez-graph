@@ -847,7 +847,10 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
   if (!input.skipGraphExpand) {
     const graphResults = await graphExpand(
       workspace.rootPath,
-      fused.slice(0, Math.min(finalLimit, 5)).map((entry) => entry.item.id),
+      fused
+        .filter((entry) => !rankRules.isLowered(entry.item.path))
+        .slice(0, Math.min(finalLimit, 5))
+        .map((entry) => entry.item.id),
       retrieval.graphHops,
       retrieval.maxGraphNeighbors,
     );
@@ -956,7 +959,10 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
     seenPaths.add(entry.item.path);
   }
 
-  const sources = selected.map((chunk) => sourceFromChunk(chunk, "retrieved-context"));
+  const sources = selected.map((chunk) => {
+    const source = sourceFromChunk(chunk, "retrieved-context");
+    return rankRules.isLowered(chunk.path) ? { ...source, lowered: true } : source;
+  });
   if (card) {
     const definition = {
       path: card.definition.path,

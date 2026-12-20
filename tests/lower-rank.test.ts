@@ -109,6 +109,12 @@ describe("loadRankRules", () => {
     fs.writeFileSync(path.join(root, ".openezignore"), "vendor/\n~docs/old/\n# longer now\n");
     expect(loadRankRules(root).isLowered("fixtures/a.ts")).toBe(false);
     expect(loadRankRules(root).isLowered("docs/old/a.md")).toBe(true);
+    // Same size, written at once: the content decides, not the size or time.
+    fs.writeFileSync(path.join(root, ".openezignore"), "~aa/\n");
+    expect(loadRankRules(root).isLowered("aa/x.ts")).toBe(true);
+    fs.writeFileSync(path.join(root, ".openezignore"), "~bb/\n");
+    expect(loadRankRules(root).isLowered("aa/x.ts")).toBe(false);
+    expect(loadRankRules(root).isLowered("bb/x.ts")).toBe(true);
     fs.rmSync(path.join(root, ".openezignore"));
     expect(loadRankRules(root).empty).toBe(true);
   });
@@ -204,8 +210,10 @@ describe("lowered paths in results", () => {
     expect(after[0]).toBe("src/invoice.ts");
     expect(firstLowered).toBeGreaterThan(0);
     expect(after.slice(firstLowered).every((p) => p.startsWith("examples/"))).toBe(true);
-    // Still in the results, and their scores sit below every other file's.
+    // Still in the results, marked, and their scores sit below every other file's.
     expect(after.filter((p) => p.startsWith("examples/")).length).toBeGreaterThan(0);
+    for (const source of result.sources)
+      expect(source.lowered === true).toBe(source.path.startsWith("examples/"));
     const scores = result.sources.map((source) => source.score);
     expect([...scores].sort((a, b) => b - a)).toEqual(scores);
 
@@ -274,5 +282,24 @@ describe("lowered paths in results", () => {
       "src/use.ts",
       "a-fixture/use.ts",
     ]);
+  });
+
+  it("keeps normal callers that come after many lowered ones", async () => {
+    write("src/core.ts", "export function sharedCore() { return 1; }\n");
+    for (const n of [1, 2, 3, 4, 5])
+      write(
+        `a-fixture/use${n}.ts`,
+        `import { sharedCore } from "../src/core";\nexport function fixtureUse${n}() { return sharedCore(); }\n`,
+      );
+    write(
+      "z-src/use.ts",
+      'import { sharedCore } from "../src/core";\nexport function realUse() { return sharedCore(); }\n',
+    );
+    write(".openezignore", "~a-fixture/\n");
+    await index();
+    await ensureGraphReady(workspaceId);
+    const context = await codeContext({ workspaceId, symbolOrPath: "sharedCore", limit: 3 });
+    expect(context.totalCallers).toBe(6);
+    expect(context.callers[0]?.path).toBe("z-src/use.ts");
   });
 });

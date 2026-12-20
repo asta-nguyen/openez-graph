@@ -132,7 +132,7 @@ export async function codeContext(input: {
   const rankedSymbols = symbolMatches
     .map((node) => ({
       node,
-      lowered: rankRules.isLowered(String(metadata(node).filePath ?? "")),
+      lowered: rankRules.isLowered(String(metadata(node).filePath ?? metadata(node).path ?? "")),
       // Constructions and calls, plus subclasses: how much the symbol is used.
       callers:
         repo.symbolEdges([String(node.id)], "calls", "in", 0).total +
@@ -155,11 +155,14 @@ export async function codeContext(input: {
     ? await repo.graphNeighbors(seedId, input.hops ?? 1, Math.min(limit * 3, 200))
     : { nodes: [], edges: [] };
 
+  // With lowered paths, read more edges than `limit`, so lowered callers sunk to the end leave
+  // room for normal ones past the first `limit` rows.
+  const edgeLimit = rankRules.empty ? limit : Math.min(limit * 4, 1000);
   const callerEdges = symbol
-    ? repo.symbolEdges([String(symbol.id)], "calls", "in", limit)
+    ? repo.symbolEdges([String(symbol.id)], "calls", "in", edgeLimit)
     : { total: 0, edges: [] };
   const calleeEdges = symbol
-    ? repo.symbolEdges([String(symbol.id)], "calls", "out", limit)
+    ? repo.symbolEdges([String(symbol.id)], "calls", "out", edgeLimit)
     : { total: 0, edges: [] };
   // Inheritance: what the symbol extends/implements, and what extends or
   // implements it.

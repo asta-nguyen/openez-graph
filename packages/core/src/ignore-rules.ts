@@ -34,7 +34,7 @@ export function parseIgnoreLines(
     if (line.startsWith("!")) {
       negate = true;
       line = line.slice(1);
-    } else if (line.startsWith("\\!") || line.startsWith("\\#")) {
+    } else if (line.startsWith("\\!") || line.startsWith("\\#") || line.startsWith("\\~")) {
       line = line.slice(1);
     }
     const dirOnly = line.endsWith("/");

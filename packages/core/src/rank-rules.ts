@@ -1,5 +1,4 @@
 import path from "node:path";
-import { statSync } from "node:fs";
 
 import {
   lastMatch,
@@ -12,7 +11,8 @@ import {
 /**
  * Lower-rank rules: `~pattern` lines in `<root>/.openezignore`. A matching path stays in the
  * index but every result list puts it after the paths that do not match. Read at query time, so
- * editing the lines needs no reindex.
+ * editing the lines needs no reindex. The most specific path decides: a match on the file
+ * itself beats one on a folder above it, and a deeper folder beats a shallower one.
  */
 export interface RankRules {
   /** True when the path (relative to the root, "/" separators) is ranked lower. */
@@ -52,26 +52,25 @@ export function parseRankRules(lowerLines: string): RankRules {
   };
 }
 
-const cache = new Map<string, { key: string; rules: RankRules }>();
+const cache = new Map<string, { content: string; rules: RankRules }>();
 
 /**
- * The lower-rank rules of a workspace root, re-read when `.openezignore` changes. Reading goes
- * through {@link readOpenezIgnore}: only a regular file inside the root, never executed.
+ * The lower-rank rules of a workspace root. The file (at most 256 KB) is read on every call and
+ * parsed again only when its content changed, so an edit counts at once even when it keeps the
+ * size and modification time. Reading goes through {@link readOpenezIgnore}: only a regular file
+ * inside the root, never executed.
  */
 export function loadRankRules(rootPath: string): RankRules {
   const root = path.resolve(rootPath);
-  let key = "none";
-  try {
-    const stat = statSync(path.join(root, ".openezignore"));
-    key = `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
-  } catch {
+  const content = readOpenezIgnore(root);
+  if (!content) {
     cache.delete(root);
     return NO_RULES;
   }
   const cached = cache.get(root);
-  if (cached && cached.key === key) return cached.rules;
-  const rules = parseRankRules(splitOpenezIgnore(readOpenezIgnore(root)).lower);
-  cache.set(root, { key, rules });
+  if (cached && cached.content === content) return cached.rules;
+  const rules = parseRankRules(splitOpenezIgnore(content).lower);
+  cache.set(root, { content, rules });
   return rules;
 }
 

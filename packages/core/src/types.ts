@@ -4,6 +4,8 @@ export interface QuerySource {
   endLine?: number;
   score: number;
   reason: string;
+  /** Matched a `~` line in .openezignore: ranked after every other source. */
+  lowered?: boolean;
 }
 
 export interface CodeQueryResult {
