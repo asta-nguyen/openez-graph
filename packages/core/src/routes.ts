@@ -2,7 +2,7 @@ import { createRegistryRepository, createWorkspaceRepository } from "@openez-gra
 
 /**
  * Lookup over the `route` nodes the graph builder writes for web frameworks (Express,
- * Next.js, NestJS, FastAPI): which handler serves `POST /orders/42`, or every route whose
+ * Hono, Next.js, NestJS, FastAPI, Flask, Django): which handler serves `POST /orders/42`, or every route whose
  * path mentions `orders`.
  */
 
@@ -48,10 +48,11 @@ export interface RouteLookupResult {
   ambiguous: boolean;
 }
 
-/** A path segment that matches any one segment (`:id`, `{id}`, `[id]`). */
+/** A path segment that matches any one segment (`:id`, `{id}`, `[id]`, `<int:id>`). */
 function isParamSegment(segment: string): boolean {
   return (
-    /^:[A-Za-z_$][\w$]*(?:\(.*\))?\??$/.test(segment) ||
+    /^<(?:[A-Za-z_]\w*:)?[A-Za-z_]\w*>$/.test(segment) ||
+    /^:[A-Za-z_$][\w$]*(?:\(.*\)|\{.*\})?\??$/.test(segment) ||
     /^\{[^{}*]+\}$/.test(segment) ||
     /^\[[^[\].]+\]$/.test(segment)
   );
@@ -59,10 +60,12 @@ function isParamSegment(segment: string): boolean {
 
 /**
  * A segment that matches the rest of the path: `[...slug]`, `[[...slug]]` (optional), `*`,
- * Express 5 `*splat` and `{*splat}` (optional), `:path*`, FastAPI `{p:path}`.
+ * Express 5 `*splat` and `{*splat}` (optional), `:path*`, FastAPI `{p:path}`, Flask and
+ * Django `<path:p>`.
  */
 function isCatchAllSegment(segment: string): boolean {
   return (
+    /^<path:[A-Za-z_]\w*>$/.test(segment) ||
     /^\[\[?\.\.\.[^\]]+\]\]?$/.test(segment) ||
     /^\*[\w$]*$/.test(segment) ||
     /^\{\*[\w$]+\}$/.test(segment) ||
@@ -71,9 +74,9 @@ function isCatchAllSegment(segment: string): boolean {
   );
 }
 
-/** A placeholder for a prefix the code computes (`<settings.API_V1_STR>`): one or more segments. */
+/** A placeholder for a prefix the code computes (`${settings.API_V1_STR}`): one or more segments. */
 function isCodeSegment(segment: string): boolean {
-  return /^<[^<>]+>$/.test(segment);
+  return /^\$\{[^{}]+\}$/.test(segment);
 }
 
 /**
@@ -256,7 +259,7 @@ export function formatRouteLine(route: RouteMatch): string {
     route.framework,
     route.middleware?.length ? `middleware: ${route.middleware.join(", ")}` : null,
     route.unmounted ? "router not mounted anywhere; path may lack a prefix" : null,
-    /<[^<>]+>/.test(route.path) ? "<...> is a prefix computed in code" : null,
+    /\$\{[^{}]+\}/.test(route.path) ? "${...} is a prefix computed in code" : null,
   ].filter(Boolean);
   return `${route.method} ${route.path} -> ${target} [${notes.join("; ")}]`;
 }

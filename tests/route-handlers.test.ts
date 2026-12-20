@@ -17,7 +17,12 @@ import {
 } from "../packages/db/src/sqlite";
 import { ensureGraphReady } from "../packages/indexer/src/graph-service";
 import { indexWorkspace } from "../packages/indexer/src/index-workspace";
-import { classifyNextFile, extractPythonRouteFacts } from "../packages/indexer/src/routes";
+import {
+  classifyNextFile,
+  djangoRegexRoute,
+  extractDjangoUrlFacts,
+  extractPythonRouteFacts,
+} from "../packages/indexer/src/routes";
 
 let registryRoot: string;
 let workspaceRoot: string;
@@ -276,8 +281,8 @@ describe("route path matching", () => {
     expect(matchRoutePath("/orders/:id", "/orders")).toBeNull();
     expect(matchRoutePath("/orders/:id", "/users/42")).toBeNull();
     // A prefix the code computes stands for one or more segments.
-    expect(matchRoutePath("/<settings.API_V1_STR>/items/{id}", "/api/v1/items/7")).not.toBeNull();
-    expect(matchRoutePath("/<settings.API_V1_STR>/items/{id}", "/items/7")).toBeNull();
+    expect(matchRoutePath("/${settings.API_V1_STR}/items/{id}", "/api/v1/items/7")).not.toBeNull();
+    expect(matchRoutePath("/${settings.API_V1_STR}/items/{id}", "/items/7")).toBeNull();
     // A literal segment outranks a parameter.
     expect(matchRoutePath("/orders/new", "/orders/new")!).toBeGreaterThan(
       matchRoutePath("/orders/:id", "/orders/new")!,
@@ -319,7 +324,7 @@ describe("route path matching", () => {
       ].join("\n"),
     );
     expect(facts.routes.map((route) => `${route.method} ${route.path} ${route.className}`)).toEqual(
-      ["GET <base>/dynamic undefined", "PUT /views/{id} Views"],
+      ["GET ${base}/dynamic undefined", "PUT /views/{id} Views"],
     );
   });
 });
@@ -461,12 +466,12 @@ describe("route nodes linked to handlers", () => {
     );
     const workspaceId = await indexed();
     expect(summary(await findRoutes({ workspaceId })).sort()).toEqual([
-      "GET /<settings.API_V1_STR>/items/{item_id} -> read_item@py/items.py",
+      "GET /${settings.API_V1_STR}/items/{item_id} -> read_item@py/items.py",
       "GET /api/tags -> listTags@server/tags.ts",
-      "POST /api/<API>/v1/login -> login@server/auth.ts",
+      "POST /api/${API}/v1/login -> login@server/auth.ts",
     ]);
     expect(summary(await findRoutes({ workspaceId, query: "GET /api/v1/items/3" }))).toEqual([
-      "GET /<settings.API_V1_STR>/items/{item_id} -> read_item@py/items.py",
+      "GET /${settings.API_V1_STR}/items/{item_id} -> read_item@py/items.py",
     ]);
     expect((await findRoutes({ workspaceId })).routes.some((route) => route.unmounted)).toBe(false);
   });
@@ -525,7 +530,7 @@ describe("route lookup for agents", () => {
         )[0]!.text,
       ) as { results: Array<{ total: number; hint?: string }> };
       expect(missing.results[0]?.total).toBe(0);
-      expect(missing.results[0]?.hint).toContain("Express, Next.js, NestJS and FastAPI");
+      expect(missing.results[0]?.hint).toContain("FastAPI, Flask and Django");
     } finally {
       await client.close();
     }
@@ -607,5 +612,267 @@ describe("route lookup for agents", () => {
     expect(filtered.stdout).toContain("DELETE /api/orders/:id/items");
     expect(filtered.stdout).toContain("DELETE /users/{user_id} -> user (api/routers/users.py:");
     expect(filtered.stdout).not.toContain("GET ");
+  });
+});
+
+function writeFlaskApp() {
+  write("shop/__init__.py", "");
+  write(
+    "shop/app.py",
+    [
+      "from flask import Flask",
+      "from .orders import orders_bp",
+      "from .admin import admin",
+      "from .views import ReportView",
+      "",
+      "app = Flask(__name__)",
+      "app.register_blueprint(orders_bp)",
+      'app.register_blueprint(admin, url_prefix="/backoffice")',
+      'app.add_url_rule("/reports/<int:report_id>", view_func=ReportView.as_view("report"))',
+      "",
+      "",
+      '@app.route("/status")',
+      "def status():",
+      '    return "ok"',
+      "",
+      "",
+      '@app.get("/items/<int:item_id>")',
+      "def get_item(item_id):",
+      "    return {}",
+      "",
+    ].join("\n"),
+  );
+  write(
+    "shop/orders.py",
+    [
+      "from flask import Blueprint",
+      "",
+      'orders_bp = Blueprint("orders", __name__, url_prefix="/orders")',
+      "",
+      "",
+      '@orders_bp.route("/", methods=["GET", "POST"])',
+      "def orders():",
+      "    return []",
+      "",
+      "",
+      '@orders_bp.route("/<int:order_id>", methods=["DELETE"])',
+      "def delete_order(order_id):",
+      '    return ""',
+      "",
+    ].join("\n"),
+  );
+  write(
+    "shop/admin.py",
+    'from flask import Blueprint\n\nadmin = Blueprint("admin", __name__, url_prefix="/admin")\n\n\n@admin.get("/stats")\ndef stats():\n    return {}\n',
+  );
+  write(
+    "shop/views.py",
+    [
+      "from flask.views import MethodView",
+      "",
+      "",
+      "class ReportView(MethodView):",
+      "    def get(self, report_id):",
+      "        return {}",
+      "",
+      "    def delete(self, report_id):",
+      '        return ""',
+      "",
+    ].join("\n"),
+  );
+}
+
+function writeDjangoApp() {
+  write("mysite/__init__.py", "");
+  write(
+    "mysite/urls.py",
+    [
+      "from django.urls import include, path",
+      "from . import views",
+      "",
+      "urlpatterns = [",
+      '    path("api/", include("polls.urls")),',
+      '    path("ping/", views.ping, name="ping"),',
+      "]",
+      "",
+    ].join("\n"),
+  );
+  write("mysite/views.py", 'def ping(request):\n    return "pong"\n');
+  write("polls/__init__.py", "");
+  write(
+    "polls/urls.py",
+    [
+      "from django.urls import path, re_path",
+      "from . import views",
+      "from .views import QuestionView",
+      "",
+      "urlpatterns = [",
+      '    path("questions/", views.index, name="index"),',
+      '    path("questions/<int:pk>/", QuestionView.as_view(), name="detail"),',
+      '    re_path(r"^archive/(?P<year>[0-9]{4})/$", views.archive),',
+      "]",
+      "",
+    ].join("\n"),
+  );
+  write(
+    "polls/views.py",
+    [
+      "from django.views import View",
+      "",
+      "",
+      "def index(request):",
+      "    return []",
+      "",
+      "",
+      "def archive(request, year):",
+      "    return []",
+      "",
+      "",
+      "class QuestionView(View):",
+      "    def get(self, request, pk):",
+      "        return {}",
+      "",
+      "    def post(self, request, pk):",
+      "        return {}",
+      "",
+    ].join("\n"),
+  );
+}
+
+function writeHonoApp() {
+  write("hono-app/package.json", JSON.stringify({ dependencies: { hono: "^4.0.0" } }));
+  write(
+    "hono-app/src/index.ts",
+    [
+      'import { Hono } from "hono";',
+      'import books from "./books";',
+      'import { authors } from "./authors";',
+      "",
+      'const app = new Hono().basePath("/api");',
+      'app.route("/books", books);',
+      'app.route("/authors", authors);',
+      'app.get("/", (c) => c.text("ok"));',
+      'app.on(["PUT", "DELETE"], "/cache", purge);',
+      "function purge(c) {",
+      "  return c.text('purged');",
+      "}",
+      "export default app;",
+      "",
+    ].join("\n"),
+  );
+  write(
+    "hono-app/src/books.ts",
+    [
+      'import { Hono } from "hono";',
+      'import { listBooks, getBook } from "./handlers";',
+      "const books = new Hono();",
+      'books.get("/", listBooks).get("/:id{[0-9]+}", getBook).post("/", (c) => c.json({}));',
+      "export default books;",
+      "",
+    ].join("\n"),
+  );
+  write(
+    "hono-app/src/authors.ts",
+    [
+      'import { Hono } from "hono";',
+      "export const authors = new Hono();",
+      'const v2 = authors.basePath("/v2");',
+      'v2.get("/:name", showAuthor);',
+      "function showAuthor(c) {",
+      "  return c.text('author');",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  write(
+    "hono-app/src/handlers.ts",
+    "export function listBooks(c) { return c.json([]); }\nexport function getBook(c) { return c.json({}); }\n",
+  );
+}
+
+describe("Flask, Django and Hono routes", () => {
+  it("links each route to its handler", async () => {
+    writeFlaskApp();
+    writeDjangoApp();
+    writeHonoApp();
+    const workspaceId = await indexed();
+    const all = await findRoutes({ workspaceId, limit: 500 });
+    expect(summary(all).sort()).toEqual(
+      [
+        // Flask: blueprints with their own url_prefix, one replaced at registration,
+        // shortcut decorators and a MethodView registered with add_url_rule.
+        "GET /orders -> orders@shop/orders.py",
+        "POST /orders -> orders@shop/orders.py",
+        "DELETE /orders/<int:order_id> -> delete_order@shop/orders.py",
+        "GET /backoffice/stats -> stats@shop/admin.py",
+        "GET /status -> status@shop/app.py",
+        "GET /items/<int:item_id> -> get_item@shop/app.py",
+        "GET /reports/<int:report_id> -> ReportView::get@shop/views.py",
+        "DELETE /reports/<int:report_id> -> ReportView::delete@shop/views.py",
+        // Django: include() prefixes, function views through `from . import views`,
+        // a class-based view split per method, and a re_path regex.
+        "ANY /api/questions -> index@polls/views.py",
+        "GET /api/questions/<int:pk> -> QuestionView::get@polls/views.py",
+        "POST /api/questions/<int:pk> -> QuestionView::post@polls/views.py",
+        "ANY /api/archive/<year> -> archive@polls/views.py",
+        "ANY /ping -> ping@mysite/views.py",
+        // Hono: basePath, app.route sub-apps, chained routes, app.on and a sub-app's basePath.
+        'GET /api -> ((c) => c.text("ok"))',
+        "PUT /api/cache -> purge@hono-app/src/index.ts",
+        "DELETE /api/cache -> purge@hono-app/src/index.ts",
+        "GET /api/books -> listBooks@hono-app/src/handlers.ts",
+        "GET /api/books/:id{[0-9]+} -> getBook@hono-app/src/handlers.ts",
+        "POST /api/books -> ((c) => c.json({}))",
+        "GET /api/authors/v2/:name -> showAuthor@hono-app/src/authors.ts",
+      ].sort(),
+    );
+    expect(new Set(all.routes.map((route) => route.framework))).toEqual(
+      new Set(["flask", "django", "hono"]),
+    );
+    expect(all.routes.some((route) => route.unmounted)).toBe(false);
+
+    expect(summary(await findRoutes({ workspaceId, query: "DELETE /orders/31" }))).toEqual([
+      "DELETE /orders/<int:order_id> -> delete_order@shop/orders.py",
+    ]);
+    expect(summary(await findRoutes({ workspaceId, query: "POST /api/questions/7/" }))).toEqual([
+      "POST /api/questions/<int:pk> -> QuestionView::post@polls/views.py",
+    ]);
+    // A Django view serves every method unless its class says otherwise.
+    expect(summary(await findRoutes({ workspaceId, query: "PATCH /api/archive/2024" }))).toEqual([
+      "ANY /api/archive/<year> -> archive@polls/views.py",
+    ]);
+    expect(summary(await findRoutes({ workspaceId, query: "GET /api/books/12" }))).toEqual([
+      "GET /api/books/:id{[0-9]+} -> getBook@hono-app/src/handlers.ts",
+    ]);
+  });
+
+  it("follows blueprints that a Flask app factory imports inside create_app()", async () => {
+    write(
+      "factory/__init__.py",
+      "from flask import Flask\n\n\ndef create_app():\n    app = Flask(__name__)\n    from . import auth\n    app.register_blueprint(auth.bp)\n    return app\n",
+    );
+    write(
+      "factory/auth.py",
+      'from flask import Blueprint\n\nbp = Blueprint("auth", __name__, url_prefix="/auth")\n\n\n@bp.route("/login", methods=("GET", "POST"))\ndef login():\n    return ""\n',
+    );
+    const workspaceId = await indexed();
+    const result = await findRoutes({ workspaceId, query: "POST /auth/login" });
+    expect(summary(result)).toEqual(["POST /auth/login -> login@factory/auth.py"]);
+    expect(result.routes[0]?.unmounted).toBeUndefined();
+  });
+
+  it("turns re_path regexes into routes", () => {
+    const facts = extractDjangoUrlFacts(
+      "from django.conf.urls import url\nfrom .views import ProfileView\nurlpatterns = [\n    url(r'^profiles/(?P<username>\\w+)/?$',\n        ProfileView.as_view()),\n    url(r'^admin/', admin.site.urls),\n]\n",
+    );
+    expect(facts.patterns.map((pattern) => `${pattern.route} ${pattern.handlerText}`)).toEqual([
+      "profiles/<username>/ ProfileView.as_view()",
+    ]);
+    expect(djangoRegexRoute("^archive/(?P<year>[0-9]{4})/(?P<slug>[-\\w]+)/$")).toBe(
+      "archive/<year>/<slug>/",
+    );
+    expect(djangoRegexRoute("^page/([0-9]+)/$")).toBe("page/<param>/");
+    expect(matchRoutePath("/files/<path:name>", "/files/a/b.txt")).not.toBeNull();
+    expect(matchRoutePath("/items/<int:item_id>", "/items/4")).not.toBeNull();
   });
 });
