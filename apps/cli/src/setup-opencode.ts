@@ -3,7 +3,13 @@ import os from "node:os";
 import path from "node:path";
 
 import { resolveCliInvocation } from "./resolve-cli";
-import { MCP_SERVER_LABEL, resolveProjectDir, updateJsonConfig } from "./setup-config";
+import {
+  MCP_SERVER_LABEL,
+  resolveProjectDir,
+  updateJsonConfig,
+  isPlanningChanges,
+  recordPlannedMcpEntry,
+} from "./setup-config";
 import { installAgentInstructions } from "./setup-instructions";
 
 /**
@@ -55,10 +61,19 @@ export async function setupOpenCode(rootPath: string): Promise<void> {
 
   const configPath = getOpenCodeConfigPath();
   let layout = "v1" as "v1" | "v2";
+  let snippet: Record<string, unknown> = {};
   updateJsonConfig(configPath, (config) => {
     layout = addOpenCodeServer(config, [command, ...args], label);
+    const mcp = config.mcp as Record<string, any>;
+    snippet =
+      layout === "v2"
+        ? { mcp: { servers: { [label]: mcp.servers[label] } } }
+        : { mcp: { [label]: mcp[label] } };
   });
+  recordPlannedMcpEntry({ path: configPath, format: "json", snippet });
   const instructionsPath = installAgentInstructions(resolvedPath, "AGENTS.md");
+
+  if (isPlanningChanges()) return;
 
   console.log(`OpenCode MCP server configured: '${label}'`);
   console.log("  Mode:    shared multi-workspace MCP");

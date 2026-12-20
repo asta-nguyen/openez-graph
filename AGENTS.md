@@ -55,7 +55,10 @@ openez list
 openez remove [path]        remove workspace from registry and delete its .openez data dir (--id, -y; alias: rm)
 openez prune                list registry entries whose directory is gone (e.g. deleted worktrees); -y removes them
 openez serve --mcp
-openez setup codex
+openez setup codex          (--dry-run / --print-config write nothing)
+openez doctor               check install, index and agent setup
+openez uninstall [agents]   remove what setup wrote (--dry-run, --yes)
+openez upgrade              update through the install channel (--check)
 ```
 
 Do not bias new work toward `--workspace`, `main-project`, or pinned single-workspace assumptions.

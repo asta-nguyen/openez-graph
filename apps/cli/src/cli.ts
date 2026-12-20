@@ -5,7 +5,7 @@ import readline from "node:readline";
 import chokidar from "chokidar";
 import { Command } from "commander";
 
-import { getEmbeddedAssets } from "@openez-graph/config";
+import { getEmbeddedAssets, setOpenezVersion } from "@openez-graph/config";
 
 import {
   assertSafeLocalDataDir,
@@ -18,6 +18,7 @@ import {
   isSensitiveKey,
   registryWorkspaceMatchesRoot,
   removeWorkspace,
+  resolveRegistryDbPath,
   writeLocalWorkspaceConfig,
   isSameRealPath,
 } from "@openez-graph/db";
@@ -44,8 +45,18 @@ import {
   LOCAL_EMBEDDING_MODELS,
 } from "@openez-graph/core";
 
+import { registerDoctorCommand } from "./doctor-command";
+import { describeIndexVersion, indexVersionStatus } from "./index-version";
 import { registerMemoryCommands } from "./memory-command";
-import { setupProjectRoot } from "./setup-config";
+import { formatMcpEntries, formatPlannedChanges } from "./plan-output";
+import {
+  finishChangePlan,
+  isPlanningChanges,
+  setupProjectRoot,
+  startChangePlan,
+} from "./setup-config";
+import { registerUninstallCommand } from "./uninstall-command";
+import { registerUpgradeCommand } from "./upgrade-command";
 
 let cliDir: string;
 try {
@@ -63,6 +74,7 @@ try {
 } catch {
   pkg = { version: "0.0.0-compiled" };
 }
+setOpenezVersion(pkg.version);
 
 const program = new Command();
 
@@ -123,6 +135,27 @@ async function registerSetupProject(targetPath: string): Promise<void> {
     `Registered workspace '${workspace.name}' (${workspace.id}) at ${projectRoot}. ` +
       "The agent indexes it on first start, or run 'openez index' now.",
   );
+}
+
+/** What `registerSetupProject` and the .openezignore seeding would do, for `setup --dry-run`. */
+async function describeSetupProject(targetPath: string): Promise<void> {
+  const projectRoot = setupProjectRoot(targetPath);
+  const ignoreRoot = projectRoot ?? targetPath;
+  if (!isFilesystemRoot(ignoreRoot) && !fs.existsSync(path.join(ignoreRoot, ".openezignore"))) {
+    console.log(`Would create ${path.join(ignoreRoot, ".openezignore")}`);
+  }
+  if (!projectRoot) {
+    console.log(`${targetPath} is not inside a Git repository, so no project would be registered.`);
+    return;
+  }
+  // Read the registry only when it exists, so a dry run creates nothing.
+  const existing = fs.existsSync(resolveRegistryDbPath())
+    ? ((await createRegistryRepository().getWorkspaceByPath(projectRoot)) ??
+      (await findRegisteredWorkspace(projectRoot)))
+    : null;
+  if (!registryWorkspaceMatchesRoot(existing, projectRoot)) {
+    console.log(`Would register ${projectRoot} as an OpenEZ project.`);
+  }
 }
 
 // ── openez init [path] ──
@@ -455,6 +488,15 @@ program
     if (workspace.lastIndexedAt) {
       console.log(`  Last indexed: ${workspace.lastIndexedAt}`);
     }
+    const indexVersion = indexVersionStatus(workspace.rootPath, pkg.version);
+    if (indexVersion.indexed) {
+      console.log(`  Indexed by:   ${describeIndexVersion(indexVersion)}`);
+      if (indexVersion.stale) {
+        console.log(
+          `  Note: this index was last updated by an older release; 'openez reindex ${workspace.rootPath}' rebuilds it with ${pkg.version}.`,
+        );
+      }
+    }
     if (workspace.lastError) {
       console.log(`  Last error: ${workspace.lastError}`);
     }
@@ -665,6 +707,9 @@ program
 // ── openez memory list / rm ──
 
 registerMemoryCommands(program);
+registerDoctorCommand(program, pkg.version);
+registerUninstallCommand(program);
+registerUpgradeCommand(program, pkg.version);
 
 // ── openez list ──
 
@@ -965,11 +1010,46 @@ const setup = program
   .description(
     "Configure terminal agent integrations (codex, claude, opencode, devin, gemini, antigravity, cursor, kiro, copilot)",
   )
-  .hook("preAction", async (_setup, action) => {
+  .option("--dry-run", "show the changes setup would make, and write nothing")
+  .option("--print-config", "print the MCP server entry for the agent's config, and write nothing")
+  .hook("preAction", async (setupCommand, action) => {
     const targetPath = path.resolve(String(action.processedArgs[0] ?? process.cwd()));
+    const { dryRun, printConfig } = setupCommand.opts<{
+      dryRun?: boolean;
+      printConfig?: boolean;
+    }>();
+    if (dryRun || printConfig) {
+      // Record every write instead of making it; postAction prints the result.
+      startChangePlan();
+      if (dryRun) await describeSetupProject(targetPath);
+      return;
+    }
     // Seed .openezignore where the indexer reads it: the registered project root.
     createOpenezIgnore(setupProjectRoot(targetPath) ?? targetPath);
     await registerSetupProject(targetPath);
+  })
+  .hook("postAction", (setupCommand, action) => {
+    if (!isPlanningChanges()) return;
+    const { printConfig } = setupCommand.opts<{ printConfig?: boolean }>();
+    const { changes, entries } = finishChangePlan();
+    if (printConfig) {
+      for (const line of formatMcpEntries(entries)) console.log(line);
+      console.log(
+        `'openez setup ${action.name()}' also adds the OpenEZ block to the project's instruction file` +
+          " and, for some agents, hooks; --dry-run shows every change.",
+      );
+      return;
+    }
+    console.log("");
+    if (changes.length === 0) {
+      console.log(`Dry run: openez setup ${action.name()} would change nothing.`);
+      return;
+    }
+    console.log(
+      `Dry run: openez setup ${action.name()} would make these changes (nothing was written).`,
+    );
+    console.log("");
+    for (const line of formatPlannedChanges(changes)) console.log(line);
   });
 
 setup
