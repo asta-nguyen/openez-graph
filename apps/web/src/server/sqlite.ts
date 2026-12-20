@@ -904,3 +904,82 @@ export function getWorkspaceGraphOptimized(
     })),
   };
 }
+
+// File-level graph for the default graph page: file nodes and the `imports` edges between
+// them. Symbols stay out, so even a large workspace fits the canvas renderer. When the file
+// count exceeds `maxNodes`, the most connected files are kept.
+export function getWorkspaceFileGraph(
+  rootPath: string,
+  maxNodes: number,
+  maxEdges: number,
+): {
+  nodes: WebGraphNode[];
+  edges: WebGraphEdge[];
+  totalNodeCount: number;
+  totalEdgeCount: number;
+} {
+  const db = getWorkspaceDb(rootPath);
+
+  const totalNodeCount = (
+    db.prepare("SELECT COUNT(*) AS count FROM graph_nodes WHERE type = 'file'").get() as {
+      count: number;
+    }
+  ).count;
+  const totalEdgeCount = (
+    db.prepare("SELECT COUNT(*) AS count FROM graph_edges WHERE type = 'imports'").get() as {
+      count: number;
+    }
+  ).count;
+
+  const nodeRows = db
+    .prepare(
+      `WITH degree AS (
+         SELECT node_id, COUNT(*) AS count FROM (
+           SELECT from_node_id AS node_id FROM graph_edges WHERE type = 'imports'
+           UNION ALL
+           SELECT to_node_id AS node_id FROM graph_edges WHERE type = 'imports'
+         ) GROUP BY node_id
+       )
+       SELECT graph_nodes.* FROM graph_nodes
+         LEFT JOIN degree ON degree.node_id = graph_nodes.id
+        WHERE graph_nodes.type = 'file'
+        ORDER BY coalesce(degree.count, 0) DESC, graph_nodes.label
+        LIMIT ?`,
+    )
+    .all(maxNodes) as Array<Record<string, unknown>>;
+
+  const nodeIds = new Set(nodeRows.map((row) => String(row.id)));
+  const edges: WebGraphEdge[] = [];
+  const edgeRows = db
+    .prepare(
+      `SELECT id, from_node_id, to_node_id, type, weight FROM graph_edges
+        WHERE type = 'imports' ORDER BY rowid`,
+    )
+    .all() as Array<Record<string, unknown>>;
+  for (const row of edgeRows) {
+    if (edges.length >= maxEdges) break;
+    const source = String(row.from_node_id);
+    const target = String(row.to_node_id);
+    if (source === target || !nodeIds.has(source) || !nodeIds.has(target)) continue;
+    edges.push({
+      id: String(row.id),
+      source,
+      target,
+      type: String(row.type),
+      weight: Number(row.weight ?? 1),
+    });
+  }
+
+  return {
+    totalNodeCount,
+    totalEdgeCount,
+    nodes: nodeRows.map((row) => ({
+      id: String(row.id),
+      label: String(row.label),
+      type: String(row.type),
+      refId: row.ref_id ? String(row.ref_id) : null,
+      metadata: safeParseJson(String(row.metadata ?? "{}"), {}),
+    })),
+    edges,
+  };
+}

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The dashboard's graph page opens on a file-level view: each indexed file and the imports between them, without symbols. On the OpenEZ repository that is 390 nodes instead of 2,433, so large projects no longer end up as one tangled ball. When a project has more files than the page can draw, the most connected ones are kept. **Full graph** in the page header switches back to every node type.
+
+### Added
+
+- A focus view on the graph page. Type a file path or symbol name in the search box and press Enter, or choose **Show neighbours** on a selected node, to see that node with its direct neighbours; **2 hops** widens it. The view's address can be bookmarked or shared (`?focus=...&depth=2`).
+
 ### Fixed
 
 - The dashboard's "Context avoided" (tokens saved) no longer overstates savings. Each file in a result is now counted once, read whole from disk with the same tokenizer as the response. Before, it added up the stored chunks, and a class and each of its methods are separate chunks over the same lines, so a file with classes or nested functions could count nearly twice its size; on the OpenEZ repository ten queries logged about 33% more than the files hold. Searches from the web UI and `openez query` are no longer logged either, so the totals count only MCP `code_query` calls from agents. Queries logged before this release keep their old numbers.
