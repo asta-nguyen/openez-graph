@@ -959,18 +959,16 @@ app.get("/api/metrics", (c) => {
       return c.json({ error: "Workspace not found" }, 404);
     }
     const metrics = getWorkspaceQueryMetrics(ws.rootPath, 10);
-    return c.json({ ...metrics, workspaceId: ws.id });
-  } catch {
-    return c.json({
-      metricMethod: "selected-full-files-minus-serialized-response",
-      totalQueries: 0,
-      totalTokensReturned: 0,
-      totalTokensSaved: 0,
-      totalFilesScanned: 0,
-      avgTokensPerQuery: 0,
-      recentQueries: [],
-      workspaceId: null,
-    });
+    return c.json({ ...metrics, workspaceId: ws.id, workspaceName: ws.name });
+  } catch (error) {
+    // A failed read is an error, not a workspace with no queries: the Benchmark page and the
+    // overview show it instead of zeros that would read as "no savings".
+    return c.json(
+      {
+        error: `Could not read query metrics: ${error instanceof Error ? error.message : String(error)}`,
+      },
+      500,
+    );
   }
 });
 
