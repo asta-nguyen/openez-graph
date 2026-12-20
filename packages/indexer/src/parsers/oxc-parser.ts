@@ -200,9 +200,10 @@ function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
             : FUNCTION_NODE_TYPES.has(decl.type)
               ? "function"
               : "variable";
-          const startLine = lineAt(source, decl.start);
+          const startLine = lineAt(source, startWithDecorators(decl));
           const endLine = lineAt(source, decl.end);
           const heritage = isClass ? extractHeritage(decl) : [];
+          const decorators = isClass ? decoratorNames(decl) : [];
           results.push({
             symbol: {
               name: "default",
@@ -212,6 +213,7 @@ function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
               startLine,
               endLine,
               ...(heritage.length > 0 ? { heritage } : {}),
+              ...(decorators.length > 0 ? { decorators } : {}),
             },
             node: decl,
             defaultExport: true,
@@ -318,9 +320,10 @@ function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
         continue;
     }
 
-    const startLine = lineAt(source, node.start);
+    const startLine = lineAt(source, startWithDecorators(node));
     const endLine = lineAt(source, node.end);
     const heritage = extractHeritage(node);
+    const decorators = decoratorNames(node);
     results.push({
       symbol: {
         name,
@@ -330,6 +333,7 @@ function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
         startLine,
         endLine,
         ...(heritage.length > 0 ? { heritage } : {}),
+        ...(decorators.length > 0 ? { decorators } : {}),
       },
       node,
     });
@@ -345,6 +349,32 @@ function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
   }
 
   return results;
+}
+
+/**
+ * Names of the decorators on a class or member, as written: `Component` for
+ * `@Component({...})`, `Injectable`, `customElement`, `ng.Input`.
+ */
+function decoratorNames(node: OxcNode): string[] {
+  const names: string[] = [];
+  for (const decorator of (node.decorators ?? []) as OxcNode[]) {
+    const expression = decorator.expression as OxcNode | undefined;
+    if (!expression) continue;
+    const target =
+      expression.type === "CallExpression" ? (expression.callee as OxcNode) : expression;
+    const name = target ? calleeName(target) : null;
+    if (name) names.push(name);
+  }
+  return names;
+}
+
+/** Start offset of a declaration, counting decorators written before it. */
+function startWithDecorators(node: OxcNode): number {
+  let start = node.start;
+  for (const decorator of (node.decorators ?? []) as OxcNode[]) {
+    start = Math.min(start, decorator.start);
+  }
+  return start;
 }
 
 /**
@@ -375,7 +405,11 @@ function extractClassMethods(classNode: OxcNode, className: string, source: stri
         : `${staticPrefix}${methodName}`;
       if (addedNames.has(qualifiedName)) continue;
       addedNames.add(qualifiedName);
-      const startLine = lineAt(source, value.start);
+      const decorators = decoratorNames(member);
+      const startLine = lineAt(
+        source,
+        decorators.length > 0 ? Math.min(value.start, startWithDecorators(member)) : value.start,
+      );
       const endLine = lineAt(source, value.end);
       methods.push({
         symbol: {
@@ -385,6 +419,7 @@ function extractClassMethods(classNode: OxcNode, className: string, source: stri
           exported: false,
           startLine,
           endLine,
+          ...(decorators.length > 0 ? { decorators } : {}),
         },
         node: value,
       });
@@ -404,7 +439,11 @@ function extractClassMethods(classNode: OxcNode, className: string, source: stri
         member.static === true ? `${className}.static.${propName}` : `${className}.${propName}`;
       if (addedNames.has(qualifiedName)) continue;
       addedNames.add(qualifiedName);
-      const startLine = lineAt(source, init.start);
+      const decorators = decoratorNames(member);
+      const startLine = lineAt(
+        source,
+        decorators.length > 0 ? Math.min(init.start, startWithDecorators(member)) : init.start,
+      );
       const endLine = lineAt(source, init.end);
       methods.push({
         symbol: {
@@ -414,6 +453,7 @@ function extractClassMethods(classNode: OxcNode, className: string, source: stri
           exported: false,
           startLine,
           endLine,
+          ...(decorators.length > 0 ? { decorators } : {}),
         },
         node: init,
       });

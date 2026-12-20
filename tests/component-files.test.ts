@@ -412,7 +412,7 @@ describe("component files in a workspace", () => {
         imports: "[]",
         calls: "[]",
         calledIdentifiers: "[]",
-        parserVersion: "oxc-v10",
+        parserVersion: "oxc-v11",
       });
     }
     const upgraded = await indexWorkspace({ workspaceId: workspace.id });
