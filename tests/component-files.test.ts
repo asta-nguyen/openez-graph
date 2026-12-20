@@ -157,12 +157,15 @@ describe("component parsing", () => {
         endLine,
       })),
     ).toEqual([
+      // The component itself, which the default import of TodoList.vue names.
+      { name: "TodoList", exported: true, startLine: 1, endLine: 30 },
       { name: "countOpen", exported: true, startLine: 9, endLine: 11 },
       { name: "addItem", exported: false, startLine: 20, endLine: 23 },
     ]);
     expect(parsed.importPaths).toEqual(["vue", "@/utils"]);
     expect(parsed.exportBindings).toEqual([
       { name: "countOpen", kind: "local", local: "countOpen" },
+      { name: "default", kind: "local", local: "TodoList" },
     ]);
     const addItemCalls = parsed.callExpressions
       .filter((call) => call.callerName === "addItem")
@@ -195,6 +198,7 @@ describe("component parsing", () => {
     );
     const parsed = await parse("src/components/Counter.svelte", content);
     expect(parsed.definedSymbols.map((symbol) => [symbol.name, symbol.startLine])).toEqual([
+      ["Counter", 1],
       ["clamp", 2],
       ["increment", 12],
     ]);
@@ -213,7 +217,7 @@ describe("component parsing", () => {
     const broken =
       "<template>\r\n  <p>😀 héllo</p>\r\n</template>\r\n<script setup>\r\nfunction ok() {}\r\nconst x = ;\r\n</script>\r\n";
     const parsedBroken = await parse("Broken.vue", broken);
-    expect(parsedBroken.definedSymbols).toEqual([]);
+    expect(parsedBroken.definedSymbols.map((symbol) => symbol.name)).toEqual(["Broken"]);
     expect(
       parsedBroken.chunks.map((chunk) => [chunk.metadata.startLine, chunk.metadata.endLine]),
     ).toEqual([
@@ -226,7 +230,7 @@ describe("component parsing", () => {
       "Unclosed.vue",
       "<template><p>a</p></template>\n<script>\nfunction lost() {}\n",
     );
-    expect(unclosed.definedSymbols).toEqual([]);
+    expect(unclosed.definedSymbols.map((symbol) => symbol.name)).toEqual(["Unclosed"]);
     expect(unclosed.chunks.map((chunk) => chunk.content)).toEqual([
       "<template><p>a</p></template>\n<script>\nfunction lost() {}",
     ]);
@@ -236,7 +240,9 @@ describe("component parsing", () => {
       "<template>\r\n  <p>😀😀 ünïcode</p>\r\n</template>\r\n<script>\r\nfunction a() {\r\n  b();\r\n}\r\nfunction b() {}\r\n</script>\r\n";
     const parsedCrlf = await parse("Crlf.vue", crlf);
     expect(
-      parsedCrlf.definedSymbols.map((symbol) => [symbol.name, symbol.startLine, symbol.endLine]),
+      parsedCrlf.definedSymbols
+        .filter((symbol) => symbol.name !== "Crlf")
+        .map((symbol) => [symbol.name, symbol.startLine, symbol.endLine]),
     ).toEqual([
       ["a", 5, 7],
       ["b", 8, 8],
@@ -248,7 +254,7 @@ describe("component parsing", () => {
   it("keeps a template-only component as searchable text", async () => {
     const parsed = await parse("Banner.vue", "<template>\n  <p>chibanner</p>\n</template>\n");
     expect(parsed.parser).toBe("component");
-    expect(parsed.definedSymbols).toEqual([]);
+    expect(parsed.definedSymbols.map((symbol) => symbol.name)).toEqual(["Banner"]);
     expect(parsed.chunks.map((chunk) => chunk.content)).toEqual([
       "<template>\n  <p>chibanner</p>\n</template>",
     ]);
@@ -326,6 +332,10 @@ describe("component files in a workspace", () => {
     const { repo } = await indexFixture();
     expect(await edges(repo, "calls")).toEqual(
       [
+        // Markup: `on:click={increment}`, `@click="addItem"`, `<Layout>`.
+        "src/components/Counter.svelte#Counter -> src/components/Counter.svelte#increment",
+        "src/components/TodoList.vue#TodoList -> src/components/TodoList.vue#addItem",
+        "src/pages/index.astro#index -> src/layouts/Layout.astro#Layout",
         "src/components/Counter.svelte#increment -> src/components/Counter.svelte#clamp",
         "src/components/Counter.svelte#increment -> src/utils.ts#slugify",
         "src/components/TodoList.vue#addItem -> src/components/TodoList.vue#countOpen",
@@ -356,7 +366,11 @@ describe("component files in a workspace", () => {
   it("outline their symbols and keep markup searchable with line numbers", async () => {
     const { workspace, repo } = await indexFixture();
     const outline = await repo.getFileOutline("src/components/TodoList.vue");
-    expect(outline?.symbols.map((symbol) => symbol.name)).toEqual(["countOpen", "addItem"]);
+    expect(outline?.symbols.map((symbol) => symbol.name)).toEqual([
+      "TodoList",
+      "countOpen",
+      "addItem",
+    ]);
 
     const search = async (text: string) =>
       (
@@ -398,12 +412,12 @@ describe("component files in a workspace", () => {
         imports: "[]",
         calls: "[]",
         calledIdentifiers: "[]",
-        parserVersion: "oxc-v9",
+        parserVersion: "oxc-v12",
       });
     }
     const upgraded = await indexWorkspace({ workspaceId: workspace.id });
     expect(upgraded.filesUpdated).toBe(COMPONENT_FILES.length);
-    expect(repo.getMeta("component_parser_version")).toBe("component-v1");
+    expect(repo.getMeta("component_parser_version")).toBe("component-v2");
     const again = await indexWorkspace({ workspaceId: workspace.id });
     expect(again.filesUpdated).toBe(0);
     await ensureGraphReady(workspace.id);

@@ -301,8 +301,35 @@ async function findSymbolNodes(
   );
 }
 
-// Chunks whose symbol label equals a query identifier, in query-token order. Reads the
-// already-built graph; an unbuilt graph yields no hits.
+// `@Injectable`, `@Component`, `@customElement` in a query: symbols carrying that decorator.
+const DECORATOR_TOKEN = /@([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)/g;
+const MAX_DECORATED_SYMBOLS = 20;
+
+// Symbol nodes whose decorators include `name`, written bare or qualified (`ng.Input`).
+async function findDecoratedSymbols(
+  repo: ReturnType<typeof createWorkspaceRepository>,
+  name: string,
+): Promise<Array<Record<string, unknown>>> {
+  return repo.queryRaw(
+    `SELECT graph_nodes.id AS node_id, graph_nodes.label, chunks.id, chunks.content,
+            chunks.heading, chunks.metadata, documents.path
+       FROM graph_nodes
+       INNER JOIN chunks ON chunks.id = graph_nodes.ref_id
+       INNER JOIN documents ON documents.id = chunks.document_id
+      WHERE graph_nodes.type = 'symbol'
+        AND EXISTS (
+          SELECT 1 FROM json_each(graph_nodes.metadata, '$.decorators')
+           WHERE json_each.value = ? OR json_each.value GLOB ?
+        )
+      ORDER BY documents.path, chunks.id
+      LIMIT ?`,
+    [name, `*.${name}`, MAX_DECORATED_SYMBOLS],
+  );
+}
+
+// Chunks whose symbol label equals a query identifier, in query-token order, after symbols
+// carrying a decorator the query names (`@Injectable`). Reads the already-built graph; an
+// unbuilt graph yields no hits.
 async function exactSymbolSearch(rootPath: string, query: string): Promise<ChunkHit[]> {
   const whole = query.trim();
   const tokens = [...new Set(query.match(IDENTIFIER_TOKEN) ?? [])].filter(
@@ -311,6 +338,22 @@ async function exactSymbolSearch(rootPath: string, query: string): Promise<Chunk
   const repo = createWorkspaceRepository(rootPath);
   const seenPaths = new Set<string>();
   const hits: ChunkHit[] = [];
+
+  for (const [, decorator] of query.matchAll(DECORATOR_TOKEN)) {
+    for (const row of await findDecoratedSymbols(repo, decorator!)) {
+      const path = String(row.path);
+      if (seenPaths.has(path)) continue;
+      seenPaths.add(path);
+      hits.push({
+        id: String(row.id),
+        path,
+        content: String(row.content),
+        score: 1,
+        heading: row.heading ? String(row.heading) : null,
+        metadata: safeParseJson(String(row.metadata ?? "{}"), {}),
+      });
+    }
+  }
 
   for (const token of tokens) {
     const rows = await findSymbolNodes(repo, token);
