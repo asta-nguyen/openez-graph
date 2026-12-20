@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { embeddingConfigQueryOptions, settingsEnvQueryOptions } from "../lib/queries";
 import { api } from "../lib/api";
+import { MCP_SETUP_GUIDES, type McpSetupGuide } from "../lib/mcp-setup";
 import {
   Badge,
   Button,
@@ -19,44 +20,6 @@ import {
 export const Route = createFileRoute("/settings")({
   component: SettingsPage,
 });
-
-const claudeCodeConfig = `{
-  "mcpServers": {
-    "openez-graph": {
-      "command": "pnpm",
-      "args": ["--dir", "/path/to/openez", "mcp"]
-    }
-  }
-}`;
-
-const claudeDesktopConfig = `{
-  "mcpServers": {
-    "openez-graph": {
-      "command": "pnpm",
-      "args": ["--dir", "/path/to/openez", "mcp"]
-    }
-  }
-}`;
-
-const clineConfig = `{
-  "mcpServers": {
-    "openez-graph": {
-      "command": "pnpm",
-      "args": ["--dir", "/path/to/openez", "mcp"]
-    }
-  }
-}`;
-
-const openCodeConfig = `{
-  "mcp": {
-    "servers": {
-      "openez-graph": {
-        "type": "local",
-        "command": ["pnpm", "--dir", "/path/to/openez", "mcp"]
-      }
-    }
-  }
-}`;
 
 function ConfigRow({ label, value }: { label: string; value: string | undefined }) {
   return (
@@ -77,27 +40,28 @@ function InlineCode({ children }: { children: string }) {
   );
 }
 
-function McpProviderCard({
-  name,
-  configPath,
-  config,
-}: {
-  name: string;
-  configPath: string;
-  config: string;
-}) {
+function McpProviderCard({ guide }: { guide: McpSetupGuide }) {
   return (
     <div className="rounded-lg border border-border bg-card p-4">
       <div className="flex items-center gap-2 mb-2">
-        <h3 className="text-sm font-semibold text-foreground">{name}</h3>
+        <h3 className="text-sm font-semibold text-foreground">{guide.name}</h3>
         <Badge variant="secondary" className="text-xs px-1.5 py-0 h-4">
           stdio
         </Badge>
       </div>
       <p className="text-xs text-muted-foreground mb-3">
-        Add to <InlineCode>{configPath}</InlineCode>
+        {guide.setupCommand ? (
+          <>
+            Run <InlineCode>{guide.setupCommand}</InlineCode> in your project, or add to{" "}
+            <InlineCode>{guide.configPath}</InlineCode>
+          </>
+        ) : (
+          <>
+            Add to <InlineCode>{guide.configPath}</InlineCode>
+          </>
+        )}
       </p>
-      <CodeBlock>{config}</CodeBlock>
+      <CodeBlock data-language={guide.language}>{guide.config}</CodeBlock>
     </div>
   );
 }
@@ -347,26 +311,14 @@ function SettingsPage() {
           <CardTitle>MCP Server Setup</CardTitle>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
-          <McpProviderCard
-            name="Claude Code"
-            configPath="~/.claude/settings.json"
-            config={claudeCodeConfig}
-          />
-          <McpProviderCard
-            name="Claude Desktop"
-            configPath="claude_desktop_config.json"
-            config={claudeDesktopConfig}
-          />
-          <McpProviderCard
-            name="Cline / VS Code"
-            configPath="VS Code settings or Cline MCP config"
-            config={clineConfig}
-          />
-          <McpProviderCard
-            name="OpenCode"
-            configPath="~/.config/opencode/opencode.json"
-            config={openCodeConfig}
-          />
+          <p className="text-xs text-muted-foreground">
+            <InlineCode>openez setup &lt;agent&gt;</InlineCode> writes the entry for you. To add it
+            by hand, use the full path from <InlineCode>which openez</InlineCode> if the agent does
+            not see your shell&apos;s PATH.
+          </p>
+          {MCP_SETUP_GUIDES.map((guide) => (
+            <McpProviderCard key={guide.name} guide={guide} />
+          ))}
         </CardContent>
       </Card>
     </div>
