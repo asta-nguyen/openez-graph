@@ -4,6 +4,7 @@ import { exactTokenCounter, type TokenCounter } from "@openez-graph/core";
 import { hashContent } from "../hash";
 import { codeSearchText, createSymbolChunks, type ExtractedSymbol } from "../languages";
 import type { IndexedChunk } from "../types";
+import { angularTemplateReferences } from "./angular-template";
 import type { CodeParser, ExportBinding, ImportBinding, ParseInput, ParsedDocument } from "./types";
 
 const TS_LANGUAGES = new Set(["typescript", "tsx", "javascript", "jsx"]);
@@ -69,7 +70,18 @@ type SymbolAst = {
   /** Set when extracted via `export default <decl>` — the symbol's own name
    *  is not a named export (only "default" is). */
   defaultExport?: boolean;
+  /** Angular `@Component`: its inline template and the files it names. */
+  angular?: AngularComponent;
 };
+
+interface AngularComponent {
+  selector?: string;
+  templateUrl?: string;
+  /** `templateUrl`, `styleUrl` and `styleUrls`, as written. */
+  files: string[];
+  /** `template: "..."` text and the offset of its first character. */
+  template?: { text: string; start: number };
+}
 
 /**
  * Extract top-level (and exported) symbols from the program body.
@@ -324,6 +336,7 @@ function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
     const endLine = lineAt(source, node.end);
     const heritage = extractHeritage(node);
     const decorators = decoratorNames(node);
+    const angular = node.type === "ClassDeclaration" ? angularComponent(node) : null;
     results.push({
       symbol: {
         name,
@@ -334,8 +347,17 @@ function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
         endLine,
         ...(heritage.length > 0 ? { heritage } : {}),
         ...(decorators.length > 0 ? { decorators } : {}),
+        ...(angular && (angular.selector || angular.templateUrl)
+          ? {
+              component: {
+                ...(angular.selector ? { selector: angular.selector } : {}),
+                ...(angular.templateUrl ? { templateUrl: angular.templateUrl } : {}),
+              },
+            }
+          : {}),
       },
       node,
+      ...(angular ? { angular } : {}),
     });
 
     // For class declarations, also extract methods as first-class symbols
@@ -366,6 +388,57 @@ function decoratorNames(node: OxcNode): string[] {
     if (name) names.push(name);
   }
   return names;
+}
+
+/** A string literal's value, or a template literal's without `${}` parts. */
+function staticString(node: OxcNode | undefined): { text: string; start: number } | null {
+  if (node?.type === "Literal" && typeof node.value === "string") {
+    return { text: node.value, start: node.start + 1 };
+  }
+  if (node?.type === "TemplateLiteral" && (node.expressions ?? []).length === 0) {
+    const quasi = (node.quasis ?? [])[0] as OxcNode | undefined;
+    const text = quasi?.value?.raw ?? quasi?.value?.cooked;
+    if (typeof text === "string") return { text, start: node.start + 1 };
+  }
+  return null;
+}
+
+/**
+ * The metadata of an Angular `@Component({ ... })` class: its selector, its
+ * `templateUrl`/`styleUrl(s)` files and its inline `template`. Null for a
+ * class without that decorator.
+ */
+function angularComponent(classNode: OxcNode): AngularComponent | null {
+  for (const decorator of (classNode.decorators ?? []) as OxcNode[]) {
+    const call = decorator.expression as OxcNode | undefined;
+    if (call?.type !== "CallExpression") continue;
+    const name = calleeName(call.callee as OxcNode);
+    if (name !== "Component" && !name?.endsWith(".Component")) continue;
+    const options = (call.arguments ?? [])[0] as OxcNode | undefined;
+    if (options?.type !== "ObjectExpression") return { files: [] };
+    const component: AngularComponent = { files: [] };
+    for (const property of (options.properties ?? []) as OxcNode[]) {
+      const key = propertyKeyName(property);
+      const value = property.value as OxcNode | undefined;
+      if (key === "selector") component.selector = staticString(value)?.text;
+      else if (key === "templateUrl" || key === "styleUrl") {
+        const file = staticString(value)?.text;
+        if (file) {
+          component.files.push(file);
+          if (key === "templateUrl") component.templateUrl = file;
+        }
+      } else if (key === "styleUrls" && value?.type === "ArrayExpression") {
+        for (const element of (value.elements ?? []) as OxcNode[]) {
+          const file = staticString(element)?.text;
+          if (file) component.files.push(file);
+        }
+      } else if (key === "template") {
+        component.template = staticString(value) ?? undefined;
+      }
+    }
+    return component;
+  }
+  return null;
 }
 
 /** Start offset of a declaration, counting decorators written before it. */
@@ -2085,6 +2158,30 @@ export class OxcParser implements CodeParser {
     for (const binding of scopedRequireBindings) bindings.importBindings.push(binding);
     for (const specifier of scopedRequirePaths) {
       if (!importPaths.includes(specifier)) importPaths.push(specifier);
+    }
+    // Angular components: their template and style files are file
+    // dependencies, and an inline template's calls and tags leave from the
+    // class (`addItem()` names `CartComponent.addItem`; `<app-cart>` a
+    // selector, resolved when the graph is built).
+    const symbolNames = new Set(allSymbols.map((symbol) => symbol.name));
+    for (const { symbol, angular } of allSymbolAsts) {
+      if (!angular) continue;
+      for (const file of angular.files) {
+        const specifier = file.startsWith(".") ? file : `./${file}`;
+        if (!importPaths.includes(specifier)) importPaths.push(specifier);
+      }
+      if (!angular.template) continue;
+      for (const reference of angularTemplateReferences(angular.template.text)) {
+        const calleeName =
+          reference.kind === "tag" ? `<${reference.name}>` : `${symbol.name}.${reference.name}`;
+        if (reference.kind === "call" && !symbolNames.has(calleeName)) continue;
+        callExpressions.push({
+          callerName: symbol.name,
+          calleeName,
+          start: angular.template.start + reference.start,
+        });
+        calledIdentifiers.add(calleeName);
+      }
     }
 
     const chunks = createSymbolChunks(allSymbols, lines, language ?? "typescript", counter);

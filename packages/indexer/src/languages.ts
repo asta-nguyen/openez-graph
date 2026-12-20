@@ -187,6 +187,8 @@ export interface ExtractedSymbol {
   decorators?: string[];
   receiver?: string;
   heritage?: Array<{ kind: "extends" | "implements"; target: string }>;
+  /** Angular `@Component` classes: the element selector and template file. */
+  component?: { selector?: string; templateUrl?: string };
   /** Callables only (Java, C#, C++): arguments a caller must pass. */
   paramMin?: number;
   /** Callables only (Java, C#, C++): arguments a caller may pass; -1 = unbounded. */

@@ -19,6 +19,8 @@ export interface ParsedSymbol {
   /** Classes and interfaces: the names after `extends` / `implements`, as
    *  written (`Base`, `ns.Base`). Resolved to graph edges at build time. */
   heritage?: Array<{ kind: "extends" | "implements"; target: string }>;
+  /** Angular `@Component` classes: the element selector and template file. */
+  component?: { selector?: string; templateUrl?: string };
 }
 
 /**
