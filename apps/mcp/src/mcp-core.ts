@@ -16,6 +16,7 @@ import {
   codeContext,
   codeQuery,
   countTokens,
+  findRoutes,
   graphNeighbors,
   isValidGitRef,
   MEMORY_LIMITS,
@@ -50,6 +51,9 @@ import { CHANGE_TARGET_PROPERTIES, runGraphAnalysisTool } from "./graph-analysis
 import { SERVER_INSTRUCTIONS } from "./server-instructions";
 
 const MIN_RESPONSE_TOKENS = 32;
+
+const ROUTES_NOT_FOUND_HINT =
+  "No matching route. Route detection covers Express, Next.js, NestJS and FastAPI; for other frameworks, or paths built at runtime, use code_query.";
 
 const codeQuerySchema = z.object({
   workspaceIds: z.array(z.string()).optional(),
@@ -151,6 +155,17 @@ const diffContextSchema = z.object({
   ref: z.string().optional(),
   staged: z.boolean().optional(),
   limit: z.number().int().positive().max(50).optional(),
+  maxTokens: z.number().int().min(MIN_RESPONSE_TOKENS).max(100_000).optional(),
+});
+
+const codeRoutesSchema = z.object({
+  workspaceIds: z.array(z.string()).optional(),
+  workspaceId: z.string().optional(),
+  paths: z.array(z.string()).optional(),
+  path: z.string().optional(),
+  query: z.string().trim().optional(),
+  method: z.string().trim().min(1).optional(),
+  limit: z.number().int().positive().max(500).optional(),
   maxTokens: z.number().int().min(MIN_RESPONSE_TOKENS).max(100_000).optional(),
 });
 
@@ -893,6 +908,36 @@ export function createMcpServer(options?: McpServerOptions) {
         },
       },
       {
+        name: "code_routes",
+        description:
+          "Find which handler serves a web route: pass 'POST /orders/42' (a real request path matches patterns like /orders/:id, /orders/{id} and /orders/[id]), '/orders', a bare method, or a word from a path or handler name; leave query empty to list every route. Returns method, full path (router mount prefixes and global prefixes applied), the declaring file and line, middleware, and the handler symbol with its location. Covers Express, Next.js (App and Pages Router), NestJS and FastAPI. Supports one or many workspaces.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            workspaceIds: { type: "array", items: { type: "string" } },
+            workspaceId: { type: "string" },
+            paths: { type: "array", items: { type: "string" } },
+            path: { type: "string" },
+            query: {
+              type: "string",
+              description:
+                "'METHOD /path', '/path', a method, or free text; empty lists all routes",
+            },
+            method: { type: "string", description: "HTTP method filter, e.g. GET" },
+            limit: {
+              type: "number",
+              description: "Maximum routes per workspace (default 50, max 500)",
+            },
+            maxTokens: {
+              type: "number",
+              minimum: MIN_RESPONSE_TOKENS,
+              description: "Maximum tokens for the complete serialized tool response",
+            },
+          },
+          required: [],
+        },
+      },
+      {
         name: "graph_neighbors",
         description:
           "Low-level: raw graph nodes and edges around a label or node id. Use only when code_query does not answer a relationship question. Supports one or many workspaces.",
@@ -909,7 +954,7 @@ export function createMcpServer(options?: McpServerOptions) {
               type: "array",
               items: { type: "string" },
               description:
-                "Only follow these edge types: calls, imports, defines, extends, implements, contains, mentions",
+                "Only follow these edge types: calls, imports, defines, extends, implements, contains, mentions, handled_by (route -> handler), declares_route (file -> route)",
             },
             depth: { type: "number" },
             limit: { type: "number", description: "Maximum nodes and edges per workspace" },
@@ -1299,6 +1344,36 @@ export function createMcpServer(options?: McpServerOptions) {
           );
           return [];
         });
+        return jsonResponse({ results }, input.maxTokens ?? 4000);
+      }
+      case "code_routes": {
+        const input = codeRoutesSchema.parse(request.params.arguments ?? {});
+        const workspaces = await resolver.resolveReadWorkspaces(input);
+        await catchUpReadWorkspaces(workspaces);
+        const results = [];
+        for (const workspace of workspaces) {
+          try {
+            await ensureGraphReady(workspace.id);
+            const found = await findRoutes({
+              workspaceId: workspace.id,
+              query: input.query,
+              method: input.method,
+              limit: input.limit,
+            });
+            results.push({
+              workspaceId: workspace.id,
+              workspaceName: workspace.name,
+              ...found,
+              ...(found.total === 0 ? { hint: ROUTES_NOT_FOUND_HINT } : {}),
+            });
+          } catch (err) {
+            results.push({
+              workspaceId: workspace.id,
+              workspaceName: workspace.name,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }
         return jsonResponse({ results }, input.maxTokens ?? 4000);
       }
       case "graph_neighbors": {

@@ -19,7 +19,7 @@ This package installs one self-contained `openez` executable for your platform t
 - **SQLite-first**: all data stored locally in `.openez/` per workspace, no Postgres/Redis
 - **FTS5 full-text search**: SQLite FTS5 with BM25 ranking and porter tokenizer
 - **Vector search**: optional OpenAI/Ollama/local embeddings with cosine similarity
-- **MCP-first**: `code_query` first, plus `code_outline`, `code_context`, `diff_context`, `graph_neighbors`, `memory_recall`, `memory_write`, `index_workspace`, `list_workspaces`
+- **MCP-first**: `code_query` first, plus `code_outline`, `code_context`, `code_routes`, `diff_context`, `graph_neighbors`, `memory_recall`, `memory_write`, `index_workspace`, `list_workspaces`
 - **Multi-workspace**: register many codebases; tools reach only the current one unless `mcp.cross_workspace` is on
 - **Code graph**: symbols, files, chunks, and edges (calls, imports, contains)
 - **Web dashboard**: built-in graph explorer and workspace management UI
@@ -164,6 +164,7 @@ openez callers <symbol>         # callers of a symbol with call-site lines (--js
 openez callees <symbol>         # symbols a symbol calls, with where each is defined (--json, --limit)
 openez outline <file>           # code_outline from the shell: a file's functions, classes, exports (--json)
 openez context <symbol>         # code_context from the shell: callers, callees, related files (--json for snippets)
+openez routes [query]           # which handler serves a web route, e.g. "POST /orders/42" (--json, --method)
 openez diff [ref]               # review git diff with affected AST symbols & callers (--staged, --json)
 openez impact <symbol|file...>  # what a change reaches, by depth (--diff, --ref, --staged, --depth, --json)
 openez tests <symbol|file...>   # test files to run for a change (--diff, --stdin, --list, --json)
@@ -221,6 +222,7 @@ Valid config keys: `embedding.provider`, `embedding.openai_api_key`, `embedding.
 | `list_workspaces` | List all registered workspaces                                                                                                                                          |
 | `code_context`    | Get budgeted symbol context with callers, callees, and related files (limit: 50/workspace, max 200)                                                                     |
 | `diff_context`    | Analyze git diff changes and retrieve affected AST symbols & caller/callee dependencies                                                                                 |
+| `code_routes`     | Which handler serves a web route (`POST /orders/42`), or every route: Express, Next.js, NestJS, FastAPI                                                                 |
 | `graph_neighbors` | Traverse graph edges from a node or label                                                                                                                               |
 | `code_impact`     | What a change reaches: callers of callers and subtypes of the given symbols, files or git diff, each once at its shortest distance                                      |
 | `affected_tests`  | Test files to run for a change: tests that call into it, import a changed file, or changed themselves                                                                   |

@@ -358,6 +358,11 @@ export interface WorkspaceRepository {
     Array<{ id: string; type: string; label: string; refId: string | null; metadata: string }>
   >;
 
+  /** All graph nodes of one type (for example `route`), ordered by label. */
+  listGraphNodesByType(
+    type: string,
+  ): Array<{ id: string; type: string; label: string; refId: string | null; metadata: string }>;
+
   /** Delete outgoing edges from a specific node, optionally filtered by edge types. */
   deleteOutgoingEdges(nodeId: string, types?: string[]): void;
 

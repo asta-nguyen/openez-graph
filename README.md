@@ -188,6 +188,7 @@ Coding agents repeatedly spend context reading the same files. OpenEZ creates a 
 | `code_outline`        | Inspect file AST structure, functions, classes, and symbols with line numbers (~50 tokens)                                                                                    |
 | `code_context`        | Get graph-adjacent context for a symbol or file (limit: 50/workspace, max 200, token-budgeted)                                                                                |
 | `diff_context`        | Analyze git diff changes and retrieve affected AST symbols & caller/callee dependencies                                                                                       |
+| `code_routes`         | Which handler serves a web route (`POST /orders/42`), or every route: Express, Next.js, NestJS, FastAPI                                                                       |
 | `graph_neighbors`     | Inspect nearby graph nodes and edges                                                                                                                                          |
 | `code_impact`         | What a change reaches: callers of callers and subtypes of the given symbols, files or git diff, each once at its shortest distance                                            |
 | `affected_tests`      | Test files to run for a change: tests that call into it, import a changed file, or changed themselves                                                                         |
@@ -218,6 +219,7 @@ openez callers <symbol>     # callers of a symbol with call-site lines (--json, 
 openez callees <symbol>     # symbols a symbol calls, with where each is defined (--json, --limit)
 openez outline <file>       # code_outline from the shell: a file's functions, classes, exports (--json)
 openez context <symbol>     # code_context from the shell: callers, callees, related files (--json for snippets)
+openez routes [query]       # which handler serves a web route, e.g. "POST /orders/42" (--json, --method)
 openez diff [ref]           # review git diff with affected AST symbols & callers (--staged, --json)
 openez impact <symbol|file...>  # what a change reaches, by depth (--diff, --ref, --staged, --depth, --json)
 openez tests <symbol|file...>   # test files to run for a change (--diff, --stdin, --list, --json)

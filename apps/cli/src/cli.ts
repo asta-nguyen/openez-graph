@@ -67,6 +67,7 @@ import {
   setupProjectRoot,
   startChangePlan,
 } from "./setup-config";
+import { registerRouteCommands } from "./route-command";
 import { registerUninstallCommand } from "./uninstall-command";
 import { registerUpgradeCommand } from "./upgrade-command";
 
@@ -698,6 +699,7 @@ registerDoctorCommand(program, pkg.version);
 registerUninstallCommand(program);
 registerUpgradeCommand(program, pkg.version);
 registerReportCommand(program);
+registerRouteCommands(program);
 
 // ── openez list ──
 

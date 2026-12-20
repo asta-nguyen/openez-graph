@@ -60,6 +60,7 @@ openez impact <symbol|file...>   what a change reaches (--diff/--ref/--staged in
 openez tests <symbol|file...>    test files to run for a change (--stdin, --list)
 openez path <from> <to>          shortest call chains between two symbols
 openez list
+openez routes [query]       which handler serves a web route ("POST /orders/42"); --json, --method; exit 2 none, 3 several handlers
 openez remove [path]        remove workspace from registry and delete its .openez data dir (--id, -y; alias: rm)
 openez prune                list registry entries whose directory is gone (e.g. deleted worktrees); -y removes them
 openez serve --mcp
@@ -102,11 +103,12 @@ For questions about a codebase that has been indexed:
 1. Use MCP tools before reading files directly.
 2. Start with `code_query` for broad code/documentation questions.
 3. Use `code_outline` for a cheap AST-level outline of a single file (functions, classes, exports with line numbers) before reading the full file.
-4. Ask `code_query` for a symbol name, `path#symbol` or `what calls X` to get the definition with numbered source, callers with call-site lines, and callees in one call. `code_context` returns the same graph data as structured JSON.
-5. Use `graph_neighbors` when relationship inspection is needed.
-6. Use `architecture_report` once when starting in an unfamiliar repository: file clusters named by directory, the most connected and bridge symbols, hub files, entry points and the heaviest dependencies between clusters, in one bounded answer (`openez report` from the shell).
-7. Use `memory_recall` for previously stored technical decisions and agent notes.
-8. Only fall back to direct file reads when MCP results are insufficient or need verification.
+4. Use `code_routes` to find which handler serves a web route (`POST /orders/42`) or to list routes.
+5. Ask `code_query` for a symbol name, `path#symbol` or `what calls X` to get the definition with numbered source, callers with call-site lines, and callees in one call. `code_context` returns the same graph data as structured JSON.
+6. Use `graph_neighbors` when relationship inspection is needed.
+7. Use `architecture_report` once when starting in an unfamiliar repository: file clusters named by directory, the most connected and bridge symbols, hub files, entry points and the heaviest dependencies between clusters, in one bounded answer (`openez report` from the shell).
+8. Use `memory_recall` for previously stored technical decisions and agent notes.
+9. Only fall back to direct file reads when MCP results are insufficient or need verification.
 
 When no explicit workspace scope is provided, MCP defaults to the project found through `.openez/workspace.json` in the current directory or one of its parents. That file is only a hint: it counts only when `.openez` is a real directory (not a symlink), the file's `rootPath` is the project folder that holds `.openez`, and the registry entry for its `workspaceId` has that root. Otherwise MCP falls back to a registry entry at exactly the current directory.
 
@@ -147,13 +149,13 @@ Every MCP `code_query` call logs `tokens_returned`, `tokens_saved`, and `files_s
 openez setup codex    # or claude, opencode, devin, gemini, antigravity, cursor, kiro, copilot
 ```
 
-This configures MCP server access. After setup, the agent automatically sees `code_query`, `code_context`, `code_outline`, `graph_neighbors`, `diff_context`, `code_impact`, `affected_tests`, `call_path`, `architecture_report`, `memory_recall`, `memory_write`, `list_workspaces`, and `index_workspace` as available tools, with `code_query` listed first as the primary tool. The server's MCP instructions (`apps/mcp/src/server-instructions.ts`) tell agents to call `code_query` before grep or whole-file reads and when to use each other tool; keep them in sync with the tool list (tests check this). `remove_workspace` is an admin tool: it is destructive (deletes the registry entry and `<root>/.openez/`), requires `confirm: true`, and is hidden and refused unless the server runs with `OPENEZ_MCP_ADMIN_TOOLS=1`.
+This configures MCP server access. After setup, the agent automatically sees `code_query`, `code_context`, `code_outline`, `code_routes`, `graph_neighbors`, `diff_context`, `code_impact`, `affected_tests`, `call_path`, `architecture_report`, `memory_recall`, `memory_write`, `list_workspaces`, and `index_workspace` as available tools, with `code_query` listed first as the primary tool. The server's MCP instructions (`apps/mcp/src/server-instructions.ts`) tell agents to call `code_query` before grep or whole-file reads and when to use each other tool; keep them in sync with the tool list (tests check this). `remove_workspace` is an admin tool: it is destructive (deletes the registry entry and `<root>/.openez/`), requires `confirm: true`, and is hidden and refused unless the server runs with `OPENEZ_MCP_ADMIN_TOOLS=1`.
 
 ## MCP Expectations
 
 MCP should be multi-workspace aware, with the current project as the only one reachable by default.
 
-- `code_query`, `code_context`, `graph_neighbors`, `architecture_report`, and `memory_recall` should support one or many workspaces; workspaces other than the current project are refused unless `mcp.cross_workspace` (or `OPENEZ_MCP_CROSS_WORKSPACE=1`) is on
+- `code_query`, `code_context`, `code_routes`, `graph_neighbors`, `architecture_report`, and `memory_recall` should support one or many workspaces; workspaces other than the current project are refused unless `mcp.cross_workspace` (or `OPENEZ_MCP_CROSS_WORKSPACE=1`) is on
 - `code_outline`, `code_impact`, `affected_tests`, `call_path`, `memory_write`, `index_workspace`, and `remove_workspace` remain single-workspace operations
 - `code_impact` and `affected_tests` take `targets` (symbol names, `Class.method`, `path#symbol`, `path:line`, or file paths, which seed every symbol the file defines) or the git diff (`diff`, `ref`, `staged`), never both. They walk `calls`, `extends` and `implements` edges against their direction, keep each node once at its shortest depth with the node it was reached through (`via`), and seed every symbol an ambiguous name matches (listed in `ambiguous`). Symbols the diff deletes have no graph node, so their former callers are not traced; the result says so. In diff mode, symbols count as changed only where `git diff -U0` lines touch them (context lines do not), and a change to top-level code outside every symbol, like a file target, also lists the files that import that file (`relation: "imports"`, one hop). A name that matches more than 20 symbols seeds the first 20 and says so in `warnings`. `affected_tests` adds test files that import a changed file and changed test files. `call_path` returns all shortest directed paths (up to `limit`) over `calls` edges, and reports when only the reverse direction exists. The CLI commands `openez impact`, `openez tests` and `openez path` print the same results (`--json`); exit codes are 0 found, 1 error, 2 nothing matched (or no path), 3 ambiguous name.
 - `list_workspaces` shows only the current project by default, and the registered workspace inventory when cross-workspace access is on
@@ -184,6 +186,8 @@ MCP should be multi-workspace aware, with the current project as the only one re
 - CoffeeScript/Slim/CSS/SCSS/SASS/LESS/Haml: scanner inclusion + fallback chunking only (no symbol extraction).
 - YAML/JSON/TOML: structure-aware chunking
 - Markdown: section-oriented chunking
+
+- Web routes: the graph build adds a `route` node per method and path (`GET /orders/:id`) with `handled_by` edges to the handler symbol and `declares_route` edges from the declaring file (`packages/indexer/src/routes.ts`, `route-graph.ts`). Covered: Express (`app.get`/`router.post`, `router.route().get()`, routers mounted with `app.use("/prefix", router)` across files through ESM imports or `require`), Next.js inside a package whose `package.json` depends on `next` or that has `next.config.*` (App Router `route.*` exports `GET`/`POST`/..., `page.*` as `GET` pages, route groups and `@slots` dropped, private `_folders` and intercepting routes skipped; Pages Router `pages/api/**` as `ANY`, other pages as `GET`), NestJS (`@Controller` prefix + `@Get(...)` etc., one distinct `setGlobalPrefix` per package applied) and FastAPI (`@app.get`, `api_route(methods=...)`, `APIRouter(prefix=...)`, `include_router(..., prefix=...)` and `mount` across modules). Paths come from string literals; a prefix the code computes (a template-literal expression, an f-string part, FastAPI `prefix=settings.API_V1_STR`, `setGlobalPrefix(config.prefix)`) becomes a `<expr>` placeholder segment (`/<settings.API_V1_STR>/items`) that matches one or more request segments. An inline handler keeps its file and line but has no `handled_by` edge; routes on an Express or FastAPI router that nothing mounts are marked `unmounted`. Same method and path in several files share one node that lists each definition. Lookups go through `findRoutes` (`packages/core/src/routes.ts`), `code_routes` and `openez routes`. Detection reads only files that import express or `@nestjs/*`, Python files that import fastapi, files under a Next.js `app/` or `pages/`, and modules an Express mount points to; it runs at graph build (`GRAPH_BUILD_VERSION` graph-v6), so no reparse is needed after upgrading.
 
 Retrieval defaults to FTS + exact symbol-name lookup + graph expansion. Embeddings are optional and should not be assumed to exist.
 

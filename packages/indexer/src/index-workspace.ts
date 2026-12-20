@@ -57,6 +57,7 @@ import {
 import { createRubyImportResolver, createRubyResolver, type RubyResolver } from "./ruby-resolver";
 import { createUniqueResolver, UNIQUE_RESOLVER_LANGUAGES } from "./unique-resolver";
 import { createJavaResolver, type JavaResolver } from "./java-resolver";
+import { buildRouteGraph } from "./route-graph";
 import { scanWorkspaceFiles } from "./scanner";
 import type { IndexedChunk, IndexWorkspaceSummary } from "./types";
 
@@ -122,9 +123,10 @@ const PARSER_VERSION_FALLBACK = "fallback-v15";
 /** Dart `export 'src/client.dart' show Client;` → the exported library. */
 const DART_EXPORT_DIRECTIVE = /^\s*export\s+['"]([^'"]+)['"]/gm;
 /** Bumped when building the graph from parsed files changes (graph-v2: each
- *  overload's node points at its own chunk), so existing indexes rebuild the
- *  graph once without re-parsing anything. */
-const GRAPH_BUILD_VERSION = "graph-v5";
+ *  overload's node points at its own chunk; graph-v6: route nodes linked to
+ *  their handlers), so existing indexes rebuild the graph once without
+ *  re-parsing anything. */
+const GRAPH_BUILD_VERSION = "graph-v6";
 /** Bumped when the parsers change what they read from Vue, Svelte and Astro
  *  files or from Vue component options. An index made before re-parses, once
  *  and even when unchanged, every component file (1.10.0 and earlier kept
@@ -2383,7 +2385,7 @@ export async function buildGraphGeneration(
 
   // Generate IDs in memory so nodes and edges can be atomically swapped into
   // the live graph only after the complete snapshot has been assembled.
-  const nodeIds = allNodeInputs.map(() => crypto.randomUUID());
+  const nodeIds: string[] = allNodeInputs.map(() => crypto.randomUUID());
 
   // ── Build edges ──
   // Maps for node lookup
@@ -3302,6 +3304,47 @@ export async function buildGraphGeneration(
           allEdges.push({ fromNodeId, toNodeId, type: kind });
       }
     }
+  }
+
+  // Route nodes: web routes (Express, Next.js, NestJS, FastAPI) linked to the
+  // symbols that handle them. A failure here never costs the rest of the graph.
+  try {
+    const routeStart = Date.now();
+    const documentsByPath = new Map(documents.map((doc) => [doc.path, doc]));
+    const routeGraph = await buildRouteGraph({
+      documentPaths: documentsByPath.keys(),
+      parsedFiles,
+      readDocument: async (relativePath) => {
+        const doc = documentsByPath.get(relativePath);
+        if (!doc) return null;
+        try {
+          return await readFileWithinLimit(
+            doc.absolutePath,
+            fileSizeLimitFor(relativePath, sizeLimits),
+          );
+        } catch {
+          return null;
+        }
+      },
+      resolveModuleSpecifier,
+      resolvePythonModule: (fromFile, modulePath) =>
+        pythonResolver?.resolveModule(fromFile, modulePath) ?? null,
+      resolveUniqueModuleExport,
+      symbolNodeIdsByFileAndName,
+      fileNodeIdsByPath,
+    });
+    for (const node of routeGraph.nodes) {
+      allNodeInputs.push(node.input);
+      nodeIds.push(node.id);
+    }
+    allEdges.push(...routeGraph.edges);
+    process.stderr.write(
+      `[t] routes: ${Date.now() - routeStart}ms (${routeGraph.nodes.length} route nodes)\n`,
+    );
+  } catch (error) {
+    process.stderr.write(
+      `[openez] route detection skipped: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
   }
 
   // One edge per (from, to, type), the last one winning — except that a call

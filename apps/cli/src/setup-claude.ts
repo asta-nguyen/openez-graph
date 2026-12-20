@@ -47,6 +47,7 @@ export const CLAUDE_ALLOWED_TOOLS = [
     "code_query",
     "code_outline",
     "code_context",
+    "code_routes",
     "graph_neighbors",
     "diff_context",
     "code_impact",
@@ -66,6 +67,7 @@ export const CLAUDE_ALLOWED_TOOLS = [
   "Bash(openez path *)",
   "Bash(openez report)",
   "Bash(openez report *)",
+  "Bash(openez routes *)",
 ];
 
 /** Adds the OpenEZ allow rules to `permissions.allow`, keeping every other rule. */
