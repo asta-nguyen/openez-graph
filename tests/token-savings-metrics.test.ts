@@ -36,22 +36,25 @@ afterEach(() => {
 });
 
 // A class is indexed as one chunk for the class and one for each method, so
-// the method bodies sit in two chunks.
+// the method bodies sit in two chunks. The class has enough methods that the
+// file is larger than the response, so the saving is positive.
 const LEDGER = [
   "export class Ledger {",
   "  private entries: number[] = [];",
-  "",
-  "  addEntry(amount: number) {",
-  "    const rounded = Math.round(amount * 100) / 100;",
-  "    this.entries.push(rounded);",
-  "    return rounded;",
-  "  }",
   "",
   "  balance() {",
   "    let total = 0;",
   "    for (const entry of this.entries) total += entry;",
   "    return Math.round(total * 100) / 100;",
   "  }",
+  ...Array.from({ length: 40 }, (_, index) => [
+    "",
+    `  addEntry${index}(amount: number, note: string) {`,
+    `    const rounded = Math.round(amount * ${index + 2}) / ${index + 2};`,
+    "    if (note.length > 0) this.entries.push(rounded);",
+    `    return { rounded, note, slot: ${index} };`,
+    "  }",
+  ]).flat(),
   "}",
   "",
 ].join("\n");
@@ -87,9 +90,8 @@ describe("code_query token-savings metrics", () => {
     });
     expect(result.sources.map((source) => source.path)).toContain("ledger.ts");
     expect(result.metrics.selectedFullFileTokens).toBe(fileTokens);
-    expect(result.metrics.estimatedTokensSaved).toBe(
-      Math.max(0, fileTokens - result.metrics.retrievalTokens),
-    );
+    expect(result.metrics.estimatedTokensSaved).toBe(fileTokens - result.metrics.retrievalTokens);
+    expect(result.metrics.estimatedTokensSaved).toBeGreaterThan(0);
   });
 
   it("counts a selected file that was deleted after indexing as nothing", async () => {
