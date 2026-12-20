@@ -51,17 +51,21 @@ export interface RouteLookupResult {
 /** A path segment that matches any one segment (`:id`, `{id}`, `[id]`). */
 function isParamSegment(segment: string): boolean {
   return (
-    /^:[A-Za-z_$][\w$]*\??$/.test(segment) ||
-    /^\{[^{}]+\}$/.test(segment) ||
+    /^:[A-Za-z_$][\w$]*(?:\(.*\))?\??$/.test(segment) ||
+    /^\{[^{}*]+\}$/.test(segment) ||
     /^\[[^[\].]+\]$/.test(segment)
   );
 }
 
-/** A segment that matches the rest of the path (`[...slug]`, `[[...slug]]`, `*`, `{p:path}`). */
+/**
+ * A segment that matches the rest of the path: `[...slug]`, `[[...slug]]` (optional), `*`,
+ * Express 5 `*splat` and `{*splat}` (optional), `:path*`, FastAPI `{p:path}`.
+ */
 function isCatchAllSegment(segment: string): boolean {
   return (
     /^\[\[?\.\.\.[^\]]+\]\]?$/.test(segment) ||
-    segment === "*" ||
+    /^\*[\w$]*$/.test(segment) ||
+    /^\{\*[\w$]+\}$/.test(segment) ||
     /^:[A-Za-z_$][\w$]*[*+]$/.test(segment) ||
     /^\{[^{}:]+:path\}$/.test(segment)
   );
@@ -83,7 +87,7 @@ export function matchRoutePath(routePath: string, requestPath: string): number |
     if (i === route.length) return j === request.length ? 0 : null;
     const segment = route[i]!;
     if (isCatchAllSegment(segment)) {
-      const optional = segment.startsWith("[[");
+      const optional = segment.startsWith("[[") || segment.startsWith("{*");
       return request.length > j || optional ? 1 : null;
     }
     const wanted = request[j];

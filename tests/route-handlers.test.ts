@@ -264,6 +264,10 @@ describe("route path matching", () => {
     expect(matchRoutePath("/docs/[...slug]", "/docs/a/b")).not.toBeNull();
     expect(matchRoutePath("/docs/[[...slug]]", "/docs")).not.toBeNull();
     expect(matchRoutePath("/docs/[...slug]", "/docs")).toBeNull();
+    expect(matchRoutePath("/files/*splat", "/files/a/b.txt")).not.toBeNull();
+    expect(matchRoutePath("/files/{*splat}", "/files")).not.toBeNull();
+    expect(matchRoutePath("/static/{file_path:path}", "/static/css/site.css")).not.toBeNull();
+    expect(matchRoutePath("/users/:id(\\d+)", "/users/12")).not.toBeNull();
     expect(matchRoutePath("/orders/:id", "/orders")).toBeNull();
     expect(matchRoutePath("/orders/:id", "/users/42")).toBeNull();
     // A prefix the code computes stands for one or more segments.
