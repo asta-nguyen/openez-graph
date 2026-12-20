@@ -1747,15 +1747,33 @@ export class OxcParser implements CodeParser {
     return kind === "code" && language !== null && TS_LANGUAGES.has(language);
   }
 
-  parse(input: ParseInput, language: string | null, kind: string): ParsedDocument {
+  parse(input: ParseInput, language: string | null, _kind: string): ParsedDocument {
+    return this.parseScript(input, language);
+  }
+
+  /**
+   * Parse TS/JS source; `input.relativePath` picks the oxc dialect by its
+   * extension. The component parser passes `checkGenerated: false` with a
+   * masked copy of a component file: its blanked markup lines keep their
+   * length and must not mark the script as minified.
+   */
+  parseScript(
+    input: ParseInput,
+    language: string | null,
+    options: { checkGenerated?: boolean } = {},
+  ): ParsedDocument {
     try {
-      return this.parseSource(input, language, kind);
+      return this.parseSource(input, language, options.checkGenerated ?? true);
     } finally {
       clearLineIndex();
     }
   }
 
-  private parseSource(input: ParseInput, language: string | null, _kind: string): ParsedDocument {
+  private parseSource(
+    input: ParseInput,
+    language: string | null,
+    checkGenerated: boolean,
+  ): ParsedDocument {
     const counter = input.counter ?? exactTokenCounter;
     const oxc = getOxc();
     if (!oxc) {
@@ -1785,7 +1803,7 @@ export class OxcParser implements CodeParser {
 
     const lines = input.content.split("\n");
     // Generated/minified content has no useful AST symbols; skip the parse.
-    if (lines.some((line) => line.length > MAX_GENERATED_LINE_CHARS)) {
+    if (checkGenerated && lines.some((line) => line.length > MAX_GENERATED_LINE_CHARS)) {
       return {
         parser: "fallback",
         language,

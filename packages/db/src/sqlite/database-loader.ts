@@ -47,3 +47,12 @@ export function createNativeDatabase(dbPath: string): NativeDatabase {
 
   return db as unknown as NativeDatabase;
 }
+
+/** Opens an existing database without creating it and without write access. */
+export function openNativeDatabaseReadonly(dbPath: string): NativeDatabase {
+  const Database = _require("bun:sqlite").Database as new (
+    filename: string,
+    options?: { readonly?: boolean },
+  ) => NativeDatabase;
+  return new Database(dbPath, { readonly: true });
+}

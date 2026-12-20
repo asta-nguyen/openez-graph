@@ -74,11 +74,19 @@ created when the server first starts in a project; `openez status .` shows it.
 Setup records the full path of the `openez` executable. If you move or reinstall openez somewhere
 else, run setup again.
 
+`openez setup <agent> --dry-run` shows every change setup would make, file by file, and writes
+nothing; `--print-config` prints only the MCP server entry, for adding it by hand. `openez doctor`
+checks the install, the current project's index and each agent's entry, hooks and instructions
+block, and says what to run for anything wrong. `openez uninstall [agent...]` removes what setup
+wrote (all agents when none is named) after showing the list; it keeps an `AGENTS.md` block that
+another configured agent still uses, and like setup it changes nothing when a config file does not
+parse. The program and the indexes stay: `openez remove <path>` deletes a project's index.
+
 ### What each setup adds besides the MCP server
 
 - **Claude Code**: a UserPromptSubmit hook and a once-per-session PreToolUse reminder (before grep)
   in the project's `.claude/settings.local.json`, and allow rules for the read-only OpenEZ tools and
-  `openez query`/`openez callers` in `~/.claude/settings.json`. `memory_write`, `index_workspace`
+  `openez query`/`callers`/`callees`/`outline`/`context` in `~/.claude/settings.json`. `memory_write`, `index_workspace`
   and `remove_workspace` still ask for permission.
 - **Codex**: a SessionStart reminder in `~/.codex/hooks.json`. Codex runs it only after you trust it:
   open Codex and run `/hooks`.
@@ -150,9 +158,12 @@ openez serve --mcp              # start MCP server (auto-index; auto-sync opt-in
 openez serve --web              # start web dashboard (default port 11368)
 openez serve --web --port 8080  # start web dashboard on custom port
 openez status [path]            # show workspace status
-openez query "<question>"   # code_query from the shell: snippets with line numbers, symbol card (--json)
-openez callers <symbol>     # callers of a symbol with call-site lines (--json, --limit)
-openez routes [query]       # which handler serves a web route, e.g. "POST /orders/42" (--json, --method)
+openez query "<question>"       # code_query from the shell: snippets with line numbers, symbol card (--json)
+openez callers <symbol>         # callers of a symbol with call-site lines (--json, --limit)
+openez callees <symbol>         # symbols a symbol calls, with where each is defined (--json, --limit)
+openez outline <file>           # code_outline from the shell: a file's functions, classes, exports (--json)
+openez context <symbol>         # code_context from the shell: callers, callees, related files (--json for snippets)
+openez routes [query]           # which handler serves a web route, e.g. "POST /orders/42" (--json, --method)
 openez diff [ref]               # review git diff with affected AST symbols & callers (--staged, --json)
 openez list                     # list registered workspaces
 openez setup claude             # wire up Claude Code
@@ -164,10 +175,20 @@ openez setup antigravity        # wire up Antigravity CLI (agy)
 openez setup cursor             # wire up Grok Build CLI (grok), formerly Cursor
 openez setup kiro               # wire up Kiro CLI (kiro-cli)
 openez setup copilot            # wire up GitHub Copilot CLI
+openez setup <agent> --dry-run  # show what setup would change, write nothing (--print-config: entry only)
+openez doctor                   # check the install, the project's index and agent setup (--json)
+openez uninstall [agent...]     # remove what setup wrote (--dry-run, --all-projects, --yes)
+openez upgrade                  # update openez through npm, Scoop or the install script (--check, --to)
 openez config get [key]         # show embedding config (all if no key)
 openez config set <key> <value> # set embedding config value
 openez config list              # list all DB-stored config overrides
 ```
+
+The read-only query commands (`query`, `callers`, `callees`, `outline`, `context`) are the shell
+fallback for agents and subagents without the MCP tools. With `--json` they print one JSON document
+on stdout, errors included (`{"error": {"code": ..., "message": ...}}`). Exit codes: `0` answered,
+`1` bad argument or no workspace, `2` nothing matched, `3` several symbols matched (the most-called
+one is shown and the others are listed; pass `path:line` to pick one).
 
 ### Diff scopes
 

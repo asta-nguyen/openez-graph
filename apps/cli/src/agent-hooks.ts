@@ -2,11 +2,23 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { updateJsonConfig, writeJsonConfig } from "./setup-config";
+import {
+  readPlannedText,
+  recordPlannedChange,
+  updateJsonConfig,
+  writeJsonConfig,
+} from "./setup-config";
 
-const SEARCH_HOOK_FILE = "claude-search-reminder.mjs";
-const SESSION_HOOK_FILE = "session-start-reminder.mjs";
-const PROMPT_HOOK_FILE = "claude-prompt-reminder.mjs";
+export const SEARCH_HOOK_FILE = "claude-search-reminder.mjs";
+export const SESSION_HOOK_FILE = "session-start-reminder.mjs";
+export const PROMPT_HOOK_FILE = "claude-prompt-reminder.mjs";
+/** Every hook script setup writes under ~/.openez/hooks. */
+export const HOOK_SCRIPT_FILES = [SEARCH_HOOK_FILE, SESSION_HOOK_FILE, PROMPT_HOOK_FILE];
+
+/** The directory that holds the hook scripts: `~/.openez/hooks`. */
+export function getHookScriptDir(homeDir = os.homedir()): string {
+  return path.join(homeDir, ".openez", "hooks");
+}
 
 // Shared by both hook scripts. They run inside the agent's tool loop, so they use Node built-ins
 // only and start fast, and they never block: unindexed projects and bad input print nothing.
@@ -60,7 +72,7 @@ try {
       "UserPromptSubmit",
       "[OpenEZ] Indexed project: for code questions call the openez code_query MCP tool first " +
         "(a symbol name or 'what calls X' returns definition, callers and callees). Without the " +
-        "MCP tools, run: openez query \\"<question>\\" or openez callers <symbol>.",
+        "MCP tools, run: openez query \\"<question>\\", openez callers|callees <symbol> or openez outline <file>.",
     );
   }
 } catch {}
@@ -88,7 +100,8 @@ try {
 `;
 
 function writeHookScript(homeDir: string, fileName: string, script: string): string {
-  const scriptPath = path.join(homeDir, ".openez", "hooks", fileName);
+  const scriptPath = path.join(getHookScriptDir(homeDir), fileName);
+  if (recordPlannedChange(scriptPath, script)) return scriptPath;
   fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
   fs.writeFileSync(scriptPath, script, "utf-8");
   return scriptPath;
@@ -103,7 +116,7 @@ function hooksObject(config: Record<string, any>): Record<string, unknown> {
 }
 
 // The event's hook groups without the ones OpenEZ wrote before, so re-running setup replaces them.
-function withoutOurs(groups: unknown, fileName: string): unknown[] {
+export function withoutOurs(groups: unknown, fileName: string): unknown[] {
   return (Array.isArray(groups) ? groups : []).filter(
     (group: any) =>
       !(
@@ -159,9 +172,10 @@ export function installClaudeSearchHook(
   const exclude = path.join(projectPath, ".git", "info", "exclude");
   const entry = ".claude/settings.local.json";
   if (fs.existsSync(path.dirname(exclude))) {
-    const current = fs.existsSync(exclude) ? fs.readFileSync(exclude, "utf-8") : "";
+    const current = readPlannedText(exclude) ?? "";
     if (!current.split("\n").includes(entry)) {
-      fs.appendFileSync(exclude, `${current && !current.endsWith("\n") ? "\n" : ""}${entry}\n`);
+      const line = `${current && !current.endsWith("\n") ? "\n" : ""}${entry}\n`;
+      if (!recordPlannedChange(exclude, current + line)) fs.appendFileSync(exclude, line);
     }
   }
   return settingsPath;

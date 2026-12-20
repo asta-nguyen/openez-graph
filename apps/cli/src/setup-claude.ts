@@ -10,6 +10,7 @@ import {
   resolveProjectDir,
   updateJsonConfig,
   upsertJsonMcpServer,
+  isPlanningChanges,
 } from "./setup-config";
 import { installAgentInstructions } from "./setup-instructions";
 
@@ -46,6 +47,7 @@ export const CLAUDE_ALLOWED_TOOLS = [
     "code_query",
     "code_outline",
     "code_context",
+    "code_routes",
     "graph_neighbors",
     "diff_context",
     "memory_recall",
@@ -53,6 +55,10 @@ export const CLAUDE_ALLOWED_TOOLS = [
   ].map((tool) => `mcp__${MCP_SERVER_LABEL}__${tool}`),
   "Bash(openez query *)",
   "Bash(openez callers *)",
+  "Bash(openez callees *)",
+  "Bash(openez outline *)",
+  "Bash(openez context *)",
+  "Bash(openez routes *)",
 ];
 
 /** Adds the OpenEZ allow rules to `permissions.allow`, keeping every other rule. */
@@ -105,6 +111,8 @@ export async function setupClaude(rootPath: string): Promise<void> {
   const hookSettingsPath = installClaudeSearchHook(resolvedPath);
   const addedRules = allowClaudeTools(userSettingsPath);
 
+  if (isPlanningChanges()) return;
+
   console.log(`Claude Code MCP server configured: '${label}'`);
   console.log("  Mode:    shared multi-workspace MCP (user scope)");
   console.log(`  Project: ${resolvedPath}`);
@@ -118,7 +126,7 @@ export async function setupClaude(rootPath: string): Promise<void> {
     `  Hooks:   ${hookSettingsPath} (code_query reminder before each prompt and before grep)`,
   );
   console.log(
-    `  Allow:   ${userSettingsPath} (${addedRules.length > 0 ? `added ${addedRules.length} rules` : "rules already present"}: read-only OpenEZ tools, openez query/callers)`,
+    `  Allow:   ${userSettingsPath} (${addedRules.length > 0 ? `added ${addedRules.length} rules` : "rules already present"}: read-only OpenEZ tools, openez query/callers/callees/outline/context)`,
   );
   console.log("");
   console.log("Restart Claude Code or open a new session for the changes to take effect.");

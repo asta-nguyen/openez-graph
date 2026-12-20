@@ -1,5 +1,6 @@
 import { inferDocumentKind } from "../languages";
 import type { CodeParser, ParseInput, ParsedDocument } from "./types";
+import { ComponentParser } from "./component-parser";
 import { ConfigParser } from "./config-parser";
 import { FallbackParser } from "./fallback-parser";
 import { MarkdownParser } from "./markdown-parser";
@@ -17,6 +18,7 @@ const parsers: CodeParser[] = [
   new MarkdownParser(),
   new ConfigParser(),
   new OxcParser(),
+  new ComponentParser(),
   new SqlParser(),
   new TreeSitterParser(),
   new TextParser(),

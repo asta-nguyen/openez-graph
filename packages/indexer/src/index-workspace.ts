@@ -5,7 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
 
-import { getDefaultSettings, isStandaloneExecutable } from "@openez-graph/config";
+import {
+  getDefaultSettings,
+  getOpenezVersion,
+  INDEX_VERSION_META_KEY,
+  isStandaloneExecutable,
+} from "@openez-graph/config";
 import {
   DEFAULT_SERIAL_PARSE_BYTES,
   fastTokenCounter,
@@ -25,6 +30,7 @@ import type { RegistryWorkspace, WorkspaceRepository } from "@openez-graph/db";
 import { hashContent } from "./hash";
 import { isNativeDisabled, loadNativeBinding, resetNativeBindingCache } from "./native-binding";
 import {
+  COMPONENT_LANGUAGES,
   createSymbolChunks,
   inferDocumentKind,
   makeFallbackChunks,
@@ -116,10 +122,14 @@ const PARSER_VERSION_FALLBACK = "fallback-v15";
 /** Dart `export 'src/client.dart' show Client;` → the exported library. */
 const DART_EXPORT_DIRECTIVE = /^\s*export\s+['"]([^'"]+)['"]/gm;
 /** Bumped when building the graph from parsed files changes (graph-v2: each
- *  overload's node points at its own chunk; graph-v3: route nodes linked to
+ *  overload's node points at its own chunk; graph-v4: route nodes linked to
  *  their handlers), so existing indexes rebuild the graph once without
  *  re-parsing anything. */
-const GRAPH_BUILD_VERSION = "graph-v3";
+const GRAPH_BUILD_VERSION = "graph-v4";
+/** Bumped when the component parser changes what it reads from Vue, Svelte
+ *  and Astro files. An index made before (1.10.0 and earlier kept these files
+ *  as plain text) re-parses them once, even when they did not change. */
+const COMPONENT_PARSER_VERSION = "component-v1";
 const GRAPH_PARSER_VERSIONS = `${PARSER_VERSION_OXC}|${PARSER_VERSION_NATIVE}|${PARSER_VERSION_FALLBACK}|${GRAPH_BUILD_VERSION}`;
 
 /** C++ headers reject the full native parse on any syntax error. */
@@ -130,8 +140,17 @@ function nativeBatchLanguage(language: string, relativePath: string): string {
 /** OXC-family languages that share binding extraction, module-aware call
  *  resolution, and lifted graph caps. JS/JSX callers keep the JS-only target
  *  policy; TS/TSX callers may reach any OXC-family module. */
-const OXC_GRAPH_LANGUAGES = new Set(["javascript", "jsx", "typescript", "tsx"]);
+const OXC_GRAPH_LANGUAGES = new Set([
+  "javascript",
+  "jsx",
+  "typescript",
+  "tsx",
+  ...COMPONENT_LANGUAGES,
+]);
 const JS_GRAPH_LANGUAGES = new Set(["javascript", "jsx"]);
+/** Targets a JS/JSX caller may reach: JavaScript modules and Vue, Svelte and
+ *  Astro components, whose scripts JavaScript code imports directly. */
+const JS_TARGET_LANGUAGES = new Set([...JS_GRAPH_LANGUAGES, ...COMPONENT_LANGUAGES]);
 /** Languages whose parsers record parameter ranges, argument counts and call
  *  lines: calls pick overloads by argument count and their own caller
  *  occurrence by line (see overload-arity.ts). */
@@ -1116,6 +1135,13 @@ export async function indexWorkspace(input: {
     const chunkingFingerprint = hashContent(JSON.stringify(settings.chunking));
     const forceRechunk =
       runMode === "incremental" && repo.getMeta("chunking_fingerprint") !== chunkingFingerprint;
+    // Component files indexed by an older component parser (or as plain text)
+    // are parsed again even when unchanged.
+    const reparseComponents =
+      runMode === "incremental" &&
+      repo.getMeta("component_parser_version") !== COMPONENT_PARSER_VERSION;
+    const mustReparse = (relativePath: string): boolean =>
+      reparseComponents && COMPONENT_LANGUAGES.has(inferDocumentKind(relativePath).language ?? "");
 
     const invalidateGraph = async (reason: "parser" | "artifacts") => {
       if (!invalidation) await activeRegistry.invalidateWorkspaceGraph(workspace.id);
@@ -1235,6 +1261,7 @@ export async function indexWorkspace(input: {
         const statUnchanged =
           runMode === "incremental" &&
           !forceRechunk &&
+          !mustReparse(file.relativePath) &&
           existingDocument &&
           existingDocument.mtimeMs === file.mtimeMs &&
           existingDocument.sizeBytes === file.sizeBytes;
@@ -1304,6 +1331,7 @@ export async function indexWorkspace(input: {
         const unchanged =
           runMode === "incremental" &&
           !forceRechunk &&
+          !mustReparse(file.relativePath) &&
           existingDocument &&
           existingDocument.contentHash === contentHash;
 
@@ -1539,6 +1567,7 @@ export async function indexWorkspace(input: {
 
       process.stderr.write(`[t] phase4 db-write: ${Date.now() - _T4}ms\n`);
       repo.setMeta("chunking_fingerprint", chunkingFingerprint);
+      repo.setMeta("component_parser_version", COMPONENT_PARSER_VERSION);
       process.stderr.write(`[t] phase5 fts-restore: ${ftsRestoreTime}ms\n`);
       const _T7 = Date.now();
       await reportProgress("Finalizing index run...", 98);
@@ -1550,6 +1579,9 @@ export async function indexWorkspace(input: {
         chunksWritten,
         embeddingsWritten: 0,
       });
+      // Record which release last updated this index, for `openez status` and `openez upgrade`.
+      const openezVersion = getOpenezVersion();
+      if (openezVersion) repo.setMeta(INDEX_VERSION_META_KEY, openezVersion);
 
       await invalidatePartialGraph();
 
@@ -2503,7 +2535,11 @@ export async function buildGraphGeneration(
     // routing here keeps that guarantee explicit.
     if (language === "csharp") return csharpResolver?.resolveImport(fromFile, specifier) ?? null;
     if (language === "cpp") return cppResolver?.resolveImport(fromFile, specifier) ?? null;
-    if (TS_GRAPH_LANGUAGES.has(language)) return tsResolver.resolve(fromFile, specifier);
+    // Component scripts resolve like TypeScript: their projects map aliases
+    // such as `@/` in tsconfig.json.
+    if (TS_GRAPH_LANGUAGES.has(language) || COMPONENT_LANGUAGES.has(language)) {
+      return tsResolver.resolve(fromFile, specifier);
+    }
     // Java imports are package paths, not filesystem paths — only explicit
     // single-type/static imports that resolve to a unique workspace type
     // produce an imports edge; wildcards and external packages return null.
@@ -2661,7 +2697,7 @@ export async function buildGraphGeneration(
     // in a TypeScript (or other non-JS) module is dropped.
     const callerLanguage = parsedFiles.get(call.filePath)?.language ?? "";
     const targetLanguage = parsedFiles.get(resolved.filePath)?.language ?? "";
-    if (JS_GRAPH_LANGUAGES.has(callerLanguage) && !JS_GRAPH_LANGUAGES.has(targetLanguage)) {
+    if (JS_GRAPH_LANGUAGES.has(callerLanguage) && !JS_TARGET_LANGUAGES.has(targetLanguage)) {
       return null;
     }
     return symbolNodeIdsByFileAndName.get(`${resolved.filePath}\0${resolved.symbolName}`) ?? null;
@@ -2852,7 +2888,7 @@ export async function buildGraphGeneration(
     if (binding && !resolveModuleSpecifier(call.filePath, binding.module)) return undefined;
     const callerLanguage = parsedFiles.get(call.filePath)?.language ?? "";
     const targetLanguage = parsedFiles.get(target.filePath)?.language ?? "";
-    if (JS_GRAPH_LANGUAGES.has(callerLanguage) && !JS_GRAPH_LANGUAGES.has(targetLanguage)) {
+    if (JS_GRAPH_LANGUAGES.has(callerLanguage) && !JS_TARGET_LANGUAGES.has(targetLanguage)) {
       return undefined;
     }
     return target.nodeId;
@@ -2885,7 +2921,7 @@ export async function buildGraphGeneration(
     if (!target || !oxcClassNamesFor(target.filePath).has(target.symbolName)) return undefined;
     const callerLanguage = parsedFiles.get(call.filePath)?.language ?? "";
     const targetLanguage = parsedFiles.get(target.filePath)?.language ?? "";
-    if (JS_GRAPH_LANGUAGES.has(callerLanguage) && !JS_GRAPH_LANGUAGES.has(targetLanguage)) {
+    if (JS_GRAPH_LANGUAGES.has(callerLanguage) && !JS_TARGET_LANGUAGES.has(targetLanguage)) {
       return undefined;
     }
     return symbolNodeIdsByFileAndName.get(`${target.filePath}\0${target.symbolName}.${member}`);

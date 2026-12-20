@@ -87,14 +87,25 @@ export const scriptExtensions = new Map<string, string>([
 
 export const markdownExtensions = new Set([".md", ".mdx"]);
 
+// Single-file components: markup with embedded JavaScript/TypeScript. Their
+// script blocks (Vue `<script>`/`<script setup>`, Svelte instance and module
+// scripts, Astro frontmatter and `<script>` tags) are parsed for symbols,
+// imports and calls; the markup around them stays searchable text.
+export const componentExtensions = new Map<string, string>([
+  [".vue", "vue"],
+  [".svelte", "svelte"],
+  [".astro", "astro"],
+]);
+
+/** Languages parsed by the component parser (see `componentExtensions`). */
+export const COMPONENT_LANGUAGES = new Set(componentExtensions.values());
+
 // Markup, templates, project files and scripts that no grammar here parses.
 // They are kept searchable as plain text, cut into line windows, with no
 // symbols or calls.
 export const textExtensions = new Map<string, string>([
   [".html", "html"],
   [".htm", "html"],
-  [".vue", "vue"],
-  [".svelte", "svelte"],
   [".razor", "razor"],
   [".cshtml", "razor"],
   [".xaml", "xaml"],
@@ -147,6 +158,10 @@ export function inferDocumentKind(filePath: string): LanguageInfo {
 
   if (configExtensions.has(extension)) {
     return { kind: "config", language: configExtensions.get(extension) ?? null, extension };
+  }
+
+  if (componentExtensions.has(extension)) {
+    return { kind: "code", language: componentExtensions.get(extension) ?? null, extension };
   }
 
   if (textExtensions.has(extension)) {
