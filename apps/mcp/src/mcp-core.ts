@@ -1203,76 +1203,103 @@ export function createMcpServer(options?: McpServerOptions) {
         await catchUpReadWorkspaces(workspaces);
         // Wait for background FTS build if still in progress
         await Promise.all(workspaces.map((w) => waitForFts(w.id)));
-        // Graph is built lazily inside codeQuery via ensureGraph callback.
-        // Collect warnings so graph build failures surface to the caller
-        // instead of silently returning FTS-only results.
-        const graphWarnings: string[] = [];
-        const results = await Promise.all(
-          workspaces.map(async (workspace) => ({
-            workspace,
-            result: await codeQuery({
-              workspaceId: workspace.id,
-              query: input.query,
-              limit: input.limit,
-              maxTokens: workspaceBudget,
-              recordMetrics: false,
-              ensureGraph: (id: string) => ensureGraphReadySafely(id, graphWarnings),
-            }),
-          })),
-        );
-
-        const mergedSources = results
-          .flatMap(({ workspace, result }) =>
-            result.sources.map((source) => ({
-              ...source,
-              workspaceId: workspace.id,
-              workspaceName: workspace.name,
-              rootPath: workspace.rootPath,
+        // Packs the context into `coreBudget` tokens per workspace and builds the response,
+        // fitted to the caller's budget.
+        const answer = async (coreBudget: number) => {
+          // Graph is built lazily inside codeQuery via ensureGraph callback.
+          // Collect warnings so graph build failures surface to the caller
+          // instead of silently returning FTS-only results.
+          const graphWarnings: string[] = [];
+          const results = await Promise.all(
+            workspaces.map(async (workspace) => ({
+              workspace,
+              result: await codeQuery({
+                workspaceId: workspace.id,
+                query: input.query,
+                limit: input.limit,
+                maxTokens: coreBudget,
+                recordMetrics: false,
+                ensureGraph: (id: string) => ensureGraphReadySafely(id, graphWarnings),
+              }),
             })),
-          )
-          .sort((left, right) => right.score - left.score);
+          );
 
-        const staleFiles = results.flatMap(({ workspace, result }) =>
-          (result.staleFiles ?? []).map((file) => ({ ...file, workspaceId: workspace.id })),
-        );
-        const answerContext =
-          results.length === 1
-            ? results[0].result.answerContext
-            : results
-                .map(
-                  ({ workspace, result }) =>
-                    `## Workspace: ${workspace.name} (${workspace.id})\n${result.answerContext}`,
-                )
-                .join("\n\n");
+          const mergedSources = results
+            .flatMap(({ workspace, result }) =>
+              result.sources.map((source) => ({
+                ...source,
+                workspaceId: workspace.id,
+                workspaceName: workspace.name,
+                rootPath: workspace.rootPath,
+              })),
+            )
+            .sort((left, right) => right.score - left.score);
 
-        const response = jsonResponse(
-          {
-            answerContext,
-            sources: mergedSources,
-            warnings: graphWarnings.length > 0 ? graphWarnings : undefined,
-            staleFiles: staleFiles.length > 0 ? staleFiles : undefined,
-            workspaces: results.map(({ workspace }) => ({
-              workspaceId: workspace.id,
-              workspaceName: workspace.name,
-              rootPath: workspace.rootPath,
-            })),
-            metrics: {
-              selectedFullFileTokens: results.reduce(
-                (sum, entry) => sum + entry.result.metrics.selectedFullFileTokens,
-                0,
-              ),
-              candidateFiles: results.reduce(
-                (sum, entry) => sum + entry.result.metrics.candidateFiles,
-                0,
-              ),
-              selectedFiles: results.reduce(
-                (sum, entry) => sum + entry.result.metrics.selectedFiles,
-                0,
-              ),
+          const staleFiles = results.flatMap(({ workspace, result }) =>
+            (result.staleFiles ?? []).map((file) => ({ ...file, workspaceId: workspace.id })),
+          );
+          const answerContext =
+            results.length === 1
+              ? results[0].result.answerContext
+              : results
+                  .map(
+                    ({ workspace, result }) =>
+                      `## Workspace: ${workspace.name} (${workspace.id})\n${result.answerContext}`,
+                  )
+                  .join("\n\n");
+
+          const response = jsonResponse(
+            {
+              answerContext,
+              sources: mergedSources,
+              warnings: graphWarnings.length > 0 ? graphWarnings : undefined,
+              staleFiles: staleFiles.length > 0 ? staleFiles : undefined,
+              workspaces: results.map(({ workspace }) => ({
+                workspaceId: workspace.id,
+                workspaceName: workspace.name,
+                rootPath: workspace.rootPath,
+              })),
+              metrics: {
+                selectedFullFileTokens: results.reduce(
+                  (sum, entry) => sum + entry.result.metrics.selectedFullFileTokens,
+                  0,
+                ),
+                candidateFiles: results.reduce(
+                  (sum, entry) => sum + entry.result.metrics.candidateFiles,
+                  0,
+                ),
+                selectedFiles: results.reduce(
+                  (sum, entry) => sum + entry.result.metrics.selectedFiles,
+                  0,
+                ),
+              },
             },
-          },
-          responseBudget,
-        );
+            responseBudget,
+          );
+          return { results, response };
+        };
+
+        let { results, response } = await answer(workspaceBudget);
+        // codeQuery packs the context by the text of its blocks, but the response is JSON: escaped
+        // code, the sources list and the metrics make it up to a third larger, so a full budget
+        // came back cut (and logged no savings) for nearly every query on a real project. When
+        // that happens, pack again into the share of the budget that fits (at most twice), and
+        // keep the first answer that is whole.
+        const responseMetrics = (text: string) =>
+          (JSON.parse(text) as { metrics?: { truncated?: boolean; fullResponseTokens?: number } })
+            .metrics;
+        let coreBudget = workspaceBudget;
+        let metrics = responseMetrics(response.content[0].text);
+        for (let attempt = 0; attempt < 2 && metrics?.truncated; attempt++) {
+          const fullTokens = metrics.fullResponseTokens;
+          if (typeof fullTokens !== "number" || fullTokens <= responseBudget) break;
+          const repacked = Math.floor(coreBudget * (responseBudget / fullTokens) * 0.95);
+          if (repacked < 100 || repacked >= coreBudget) break;
+          coreBudget = repacked;
+          const retry = await answer(coreBudget);
+          metrics = responseMetrics(retry.response.content[0].text);
+          if (!metrics?.truncated) ({ results, response } = retry);
+        }
         const responseTokens = countTokens(response.content[0].text);
         const delivered = JSON.parse(response.content[0].text) as {
           sources?: Array<{ workspaceId?: string }>;
