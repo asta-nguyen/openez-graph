@@ -67,6 +67,7 @@ import {
   setupProjectRoot,
   startChangePlan,
 } from "./setup-config";
+import { registerPromptHookCommand } from "./prompt-hook-command";
 import { registerRouteCommands } from "./route-command";
 import { registerUninstallCommand } from "./uninstall-command";
 import { registerUpgradeCommand } from "./upgrade-command";
@@ -697,6 +698,7 @@ registerGraphCommands(program);
 registerMemoryCommands(program);
 registerDoctorCommand(program, pkg.version);
 registerUninstallCommand(program);
+registerPromptHookCommand(program);
 registerUpgradeCommand(program, pkg.version);
 registerReportCommand(program);
 registerRouteCommands(program);
@@ -995,6 +997,13 @@ configCmd
 
 // ── openez setup <agent> [path] ──
 
+/** `--prompt-context`, `--no-prompt-context`, or undefined when neither was given. */
+function promptContextChoice(): boolean | undefined {
+  return setup.getOptionValueSource("promptContext") === "cli"
+    ? Boolean(setup.opts().promptContext)
+    : undefined;
+}
+
 const setup = program
   .command("setup")
   .description(
@@ -1002,7 +1011,20 @@ const setup = program
   )
   .option("--dry-run", "show the changes setup would make, and write nothing")
   .option("--print-config", "print the MCP server entry for the agent's config, and write nothing")
+  .option(
+    "--prompt-context",
+    "claude, codex, gemini: add a prompt hook that looks up the symbols and files each prompt names (off by default)",
+  )
+  .option("--no-prompt-context", "remove that prompt hook")
   .hook("preAction", async (setupCommand, action) => {
+    if (
+      promptContextChoice() !== undefined &&
+      !["claude", "codex", "gemini"].includes(action.name())
+    ) {
+      console.warn(
+        `Note: --prompt-context is for claude, codex and gemini; ${action.name()} has no prompt hook that can add context, so it is ignored.`,
+      );
+    }
     const targetPath = path.resolve(String(action.processedArgs[0] ?? process.cwd()));
     const { dryRun, printConfig } = setupCommand.opts<{
       dryRun?: boolean;
@@ -1050,7 +1072,7 @@ setup
   .argument("[path]", "path to the project directory", process.cwd())
   .action(async (targetPath) => {
     const { setupCodex } = await import("./setup-codex");
-    await setupCodex(targetPath);
+    await setupCodex(targetPath, promptContextChoice());
   });
 
 setup
@@ -1061,7 +1083,7 @@ setup
   .argument("[path]", "path to the project directory", process.cwd())
   .action(async (targetPath) => {
     const { setupClaude } = await import("./setup-claude");
-    await setupClaude(targetPath);
+    await setupClaude(targetPath, promptContextChoice());
   });
 
 setup
@@ -1094,7 +1116,7 @@ setup
   .argument("[path]", "path to the project directory", process.cwd())
   .action(async (targetPath) => {
     const { setupGemini } = await import("./setup-gemini");
-    await setupGemini(targetPath);
+    await setupGemini(targetPath, promptContextChoice());
   });
 
 setup

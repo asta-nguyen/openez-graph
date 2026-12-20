@@ -116,6 +116,24 @@ parse. The program and the indexes stay: `openez remove <path>` deletes a projec
 - **GitHub Copilot CLI**: a SessionStart reminder in `~/.copilot/hooks/openez.json`.
 - **OpenCode, Antigravity CLI, Grok Build CLI, Kiro CLI**: the instructions block only.
 
+### Optional: index context before each prompt
+
+`openez setup claude --prompt-context` (also `codex` and `gemini`) adds a prompt hook that runs
+`openez hook prompt-context`. When a prompt names a symbol (`parseConfig`, `Cart.total`,
+`build_index`, `` `format` ``) or a file (`src/cart.ts`) the index knows, it adds that symbol's
+location, callers, callees and the start of its source, or the file's outline, before the model
+reads the prompt. Prompts that name no code get nothing. The block is at most 1,200 tokens
+(`OPENEZ_PROMPT_CONTEXT_TOKENS`, 200 to 2,400), the hook reads the index the MCP server keeps
+current without re-indexing, and it prints nothing after 3 seconds.
+
+It is off by default: in [our measurements](benchmarks/prompt-context/README.md) it did not make
+agents faster or cheaper, and every prompt it fires on keeps those tokens in the context window.
+Rerunning setup keeps your choice; `--no-prompt-context` removes the hook, and
+`OPENEZ_NO_PROMPT_CONTEXT=1` turns it off without editing any config. Claude Code gets it in the
+project's `.claude/settings.local.json` (UserPromptSubmit), Codex in `~/.codex/hooks.json`
+(UserPromptSubmit; trust it with `/hooks`), Gemini CLI in `~/.gemini/settings.json` (BeforeAgent).
+Copilot CLI's prompt event cannot add context, so it has no prompt hook.
+
 The instructions files are safe to commit or to ignore; setup updates its own block and leaves the
 rest of the file alone.
 

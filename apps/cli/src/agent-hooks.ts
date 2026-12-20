@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  readJsonConfig,
   readPlannedText,
   recordPlannedChange,
   updateJsonConfig,
@@ -12,6 +13,12 @@ import {
 export const SEARCH_HOOK_FILE = "claude-search-reminder.mjs";
 export const SESSION_HOOK_FILE = "session-start-reminder.mjs";
 export const PROMPT_HOOK_FILE = "claude-prompt-reminder.mjs";
+/**
+ * The arguments after the openez invocation in the opt-in prompt context hook
+ * (`openez setup <agent> --prompt-context`). Uninstall and doctor find the hook by them.
+ */
+export const PROMPT_CONTEXT_HOOK_ARGS = ["hook", "prompt-context"];
+export const PROMPT_CONTEXT_HOOK_MARKER = PROMPT_CONTEXT_HOOK_ARGS.join(" ");
 /** Every hook script setup writes under ~/.openez/hooks. */
 export const HOOK_SCRIPT_FILES = [SEARCH_HOOK_FILE, SESSION_HOOK_FILE, PROMPT_HOOK_FILE];
 
@@ -233,4 +240,70 @@ export function installCopilotSessionStartHook(
     },
   });
   return hookPath;
+}
+
+/** Agents with a prompt event whose hook output can add context, and that event's name. */
+export const PROMPT_CONTEXT_AGENTS = {
+  claude: "UserPromptSubmit",
+  codex: "UserPromptSubmit",
+  gemini: "BeforeAgent",
+} as const;
+export type PromptContextAgent = keyof typeof PROMPT_CONTEXT_AGENTS;
+
+/**
+ * `--prompt-context` (true), `--no-prompt-context` (false), or neither (undefined: keep the hook
+ * if it is already there, refreshed to this openez, and add nothing otherwise).
+ */
+export type PromptContextChoice = boolean | undefined;
+
+/** The shell command the prompt hook runs: this openez with `hook prompt-context --agent <id>`. */
+export function promptContextHookCommand(
+  agent: PromptContextAgent,
+  invocation: { command: string; args: string[] },
+): string {
+  // The MCP invocation ends with `serve --mcp`; the hook runs the same program and script.
+  const base = invocation.args.slice(0, Math.max(0, invocation.args.length - 2));
+  const quoted = [invocation.command, ...base].map((part) => `"${part}"`);
+  return [...quoted, ...PROMPT_CONTEXT_HOOK_ARGS, "--agent", agent].join(" ");
+}
+
+/** Whether a hooks config already holds the OpenEZ prompt context hook for `event`. */
+function hasPromptContextHook(configPath: string, event: string): boolean {
+  if (readPlannedText(configPath) === undefined) return false;
+  const hooks = readJsonConfig(configPath).hooks;
+  const groups = hooks && typeof hooks === "object" ? hooks[event] : undefined;
+  return (
+    withoutOurs(groups, PROMPT_CONTEXT_HOOK_MARKER).length !==
+    (Array.isArray(groups) ? groups.length : 0)
+  );
+}
+
+/**
+ * Adds, refreshes or removes the opt-in prompt context hook under `hooks[event]` in a JSON hooks
+ * config (Claude Code's project settings.local.json, Codex's hooks.json, Gemini CLI's
+ * settings.json). `timeout` is in the agent's unit. Returns whether the hook is on afterwards.
+ */
+export function setPromptContextHook(
+  configPath: string,
+  agent: PromptContextAgent,
+  choice: PromptContextChoice,
+  invocation: { command: string; args: string[] },
+  timeout: number,
+): boolean {
+  const event = PROMPT_CONTEXT_AGENTS[agent];
+  const present = hasPromptContextHook(configPath, event);
+  const enable = choice ?? present;
+  if (!enable && !present) return false;
+  updateJsonConfig(configPath, (config) => {
+    const hooks = hooksObject(config);
+    const kept = withoutOurs(hooks[event], PROMPT_CONTEXT_HOOK_MARKER);
+    const entry = {
+      hooks: [{ type: "command", command: promptContextHookCommand(agent, invocation), timeout }],
+    };
+    if (enable) hooks[event] = [...kept, entry];
+    else if (kept.length > 0) hooks[event] = kept;
+    else delete hooks[event];
+    if (Object.keys(hooks).length === 0) delete config.hooks;
+  });
+  return enable;
 }

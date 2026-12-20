@@ -2,7 +2,11 @@ import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
-import { installSessionStartHook } from "./agent-hooks";
+import {
+  installSessionStartHook,
+  setPromptContextHook,
+  type PromptContextChoice,
+} from "./agent-hooks";
 import { resolveCliInvocation } from "./resolve-cli";
 import {
   assertJsonConfigsReadable,
@@ -189,7 +193,10 @@ export function removeCodexMcpServerText(text: string, label: string): string | 
   }
 }
 
-export async function setupCodex(rootPath: string): Promise<void> {
+export async function setupCodex(
+  rootPath: string,
+  promptContext?: PromptContextChoice,
+): Promise<void> {
   const resolvedPath = resolveProjectDir(rootPath);
   const { command, args } = resolveCliInvocation();
   const label = MCP_SERVER_LABEL;
@@ -230,6 +237,8 @@ export async function setupCodex(rootPath: string): Promise<void> {
   });
   const instructionsPath = installAgentInstructions(resolvedPath, "AGENTS.md");
   const hooksPath = installSessionStartHook(hooksJsonPath);
+  // Codex hook timeouts are in seconds; the hook itself gives up after 3.
+  const contextHook = setPromptContextHook(hooksPath, "codex", promptContext, { command, args }, 5);
   if (isPlanningChanges()) return;
 
   console.log(`Codex MCP server configured: '${label}'`);
@@ -239,7 +248,12 @@ export async function setupCodex(rootPath: string): Promise<void> {
   console.log(`  Config:  ${configPath}`);
   console.log(`  Rules:   ${instructionsPath}`);
   console.log(`  Hook:    ${hooksPath} (code_query reminder at session start)`);
-  console.log("           Codex runs it only after you trust it: open Codex and run /hooks.");
+  console.log(
+    contextHook
+      ? "  Context: on, index lookups for the symbols and files a prompt names (--no-prompt-context turns it off)"
+      : "  Context: off (--prompt-context adds index lookups for the names in each prompt)",
+  );
+  console.log("           Codex runs hooks only after you trust them: open Codex and run /hooks.");
   console.log("");
   console.log("Restart Codex or open a new session for the changes to take effect.");
   console.log("Check with: codex mcp list");
