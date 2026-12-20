@@ -88,11 +88,19 @@ export function registerReportCommand(program: Command): void {
           { path: start },
         );
       }
-      const report = await quietly(Boolean(options.verbose), async () => {
-        await indexWorkspace({ workspaceId: workspace.id, mode: "incremental" });
-        await ensureGraphReady(workspace.id);
-        return architectureReport({ workspaceId: workspace.id, limit });
-      });
+      let report: Awaited<ReturnType<typeof architectureReport>>;
+      try {
+        report = await quietly(Boolean(options.verbose), async () => {
+          await indexWorkspace({ workspaceId: workspace.id, mode: "incremental" });
+          await ensureGraphReady(workspace.id);
+          return architectureReport({ workspaceId: workspace.id, limit });
+        });
+      } catch (error) {
+        // Keep the --json contract (one JSON document on stdout) when indexing or the graph fails.
+        fail(options, "error", `Error: ${error instanceof Error ? error.message : String(error)}`, {
+          workspaceId: workspace.id,
+        });
+      }
       if (report.summary.codeFiles === 0) {
         fail(options, "not_found", report.hint, { workspaceId: workspace.id });
       }

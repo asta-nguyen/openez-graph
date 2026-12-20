@@ -127,7 +127,8 @@ const SYMBOL_EDGE_TYPES = new Set(["calls", "extends", "implements"]);
 const MAX_BETWEENNESS_SOURCES = 64;
 /** Rough cap on BFS steps spent on betweenness, so a huge graph stays fast. */
 const BETWEENNESS_WORK = 40_000_000;
-const MAX_ENTRY_CANDIDATES = 200;
+/** Each candidate costs one walk over the file graph. */
+const MAX_ENTRY_CANDIDATES = 100;
 /** Ranked lists keep this many entries; a report shows far fewer. */
 const MAX_RANKED = 100;
 
@@ -146,7 +147,7 @@ function topCounts(values: string[], limit: number): Array<{ path: string; files
 }
 
 /**
- * A cluster is named for the deepest directory that holds at least half of its
+ * A cluster is named for the deepest directory that holds more than half of its
  * files (subdirectories included). When none does, it is named for its three
  * largest directories.
  */
@@ -163,7 +164,7 @@ function clusterName(paths: string[]): string {
   }
   let best: { prefix: string; depth: number; count: number } | undefined;
   for (const [prefix, count] of counts) {
-    if (count * 2 < dirs.length) continue;
+    if (count * 2 <= dirs.length) continue;
     const depth = prefix.split("/").length;
     if (
       !best ||
@@ -278,11 +279,17 @@ function toCsr(lists: Array<Set<number>>): { offsets: Int32Array; targets: Int32
 }
 
 /** Brandes betweenness on a directed graph from evenly spaced sample sources. */
-export function sampledBetweenness(outLists: Array<Set<number>>, sampleSize: number): Float64Array {
+export function sampledBetweenness(
+  outLists: Array<Set<number>>,
+  sampleSize: number,
+  inLists?: Array<Set<number>>,
+): Float64Array {
   const n = outLists.length;
   const scores = new Float64Array(n);
-  const inLists: Array<Set<number>> = Array.from({ length: n }, () => new Set());
-  for (let v = 0; v < n; v++) for (const w of outLists[v]!) inLists[w]!.add(v);
+  if (!inLists) {
+    inLists = Array.from({ length: n }, () => new Set<number>());
+    for (let v = 0; v < n; v++) for (const w of outLists[v]!) inLists[w]!.add(v);
+  }
   const out = toCsr(outLists);
   const into = toCsr(inLists);
   const sources: number[] = [];
@@ -476,7 +483,7 @@ export function analyzeArchitecture(input: AnalysisInput): ArchitectureAnalysis 
     1,
     Math.min(MAX_BETWEENNESS_SOURCES, Math.floor(BETWEENNESS_WORK / Math.max(1, 2 * work))),
   );
-  const betweenness = sampledBetweenness(symbolOut, sample);
+  const betweenness = sampledBetweenness(symbolOut, sample, symbolIn);
   let maxBetweenness = 0;
   for (let index = 0; index < nodeCount; index++) {
     if (!isTest[symbolFile[index]!] && betweenness[index]! > maxBetweenness)

@@ -56,6 +56,13 @@ export function clearArchitectureReportCache(): void {
   analysisCache.clear();
 }
 
+/** Longest label or path a report repeats; generated names can run to thousands of characters. */
+const MAX_TEXT = 160;
+
+function clip(text: string): string {
+  return text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT - 1)}…` : text;
+}
+
 function toReportSymbol(
   rank: SymbolRank,
   lines: Map<string, number>,
@@ -63,8 +70,8 @@ function toReportSymbol(
 ): ArchitectureReportSymbol {
   const line = lines.get(rank.id);
   return {
-    label: rank.label,
-    path: rank.path,
+    label: clip(rank.label),
+    path: clip(rank.path),
     ...(line !== undefined ? { line } : {}),
     ...(rank.kind ? { kind: rank.kind } : {}),
     fanIn: rank.fanIn,
@@ -90,7 +97,10 @@ export async function architectureReport(input: {
   if (!workspace) throw new Error(`Workspace '${input.workspaceId}' not found`);
   const repo = createWorkspaceRepository(workspace.rootPath);
 
+  // The root path is part of the key: one process can see two registries (or a
+  // re-registered folder) that reuse a workspace id.
   const key = [
+    workspace.rootPath,
     workspace.graphGeneration,
     workspace.lastGraphBuiltAt ?? "",
     await repo.getNodeCount(),
@@ -119,7 +129,11 @@ export async function architectureReport(input: {
     .slice(0, half);
   const lines = repo.symbolStartLines([...central, ...bridges].map((symbol) => symbol.id));
 
-  const clusters = analysis.clusters.slice(0, limit);
+  const clusters = analysis.clusters.slice(0, limit).map((cluster) => ({
+    ...cluster,
+    name: clip(cluster.name),
+    keySymbols: cluster.keySymbols.map(clip),
+  }));
   const rest = analysis.clusters.slice(limit);
   const report: ArchitectureReport = {
     workspaceId: workspace.id,

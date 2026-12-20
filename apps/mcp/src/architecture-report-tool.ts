@@ -10,6 +10,11 @@ import {
 /** The response budget when the caller gives none; a default report is about 1,800 tokens. */
 export const ARCHITECTURE_REPORT_DEFAULT_MAX_TOKENS = 2500;
 
+/** Default budget for a `limit`: about 300 tokens per list entry, never under the default. */
+export function architectureReportBudget(limit: number | undefined): number {
+  return Math.max(ARCHITECTURE_REPORT_DEFAULT_MAX_TOKENS, (limit ?? 0) * 300);
+}
+
 export function architectureReportSchema(minResponseTokens: number) {
   return z.object({
     workspaceIds: z.array(z.string()).optional(),

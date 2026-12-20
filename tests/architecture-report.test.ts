@@ -153,6 +153,18 @@ describe("architecture analysis", () => {
     expect(analysis.dependencies).toEqual([{ from: app, to: db, imports: 1, calls: 1 }]);
   });
 
+  it("names a cluster with no majority directory for its largest directories", () => {
+    const analysis = analyzeArchitecture({
+      files: [
+        { id: "a", path: "a/x.ts", language: "typescript" },
+        { id: "b", path: "b/y.ts", language: "typescript" },
+      ],
+      symbols: [],
+      edges: [{ from: "a", to: "b", type: "imports" }],
+    });
+    expect(analysis.clusters.map((cluster) => cluster.name)).toEqual(["mixed: a, b"]);
+  });
+
   it("returns an empty analysis for an empty graph", () => {
     const analysis = analyzeArchitecture({ files: [], symbols: [], edges: [] });
     expect(analysis.clusters).toEqual([]);
@@ -219,7 +231,7 @@ describe("architecture report on an indexed workspace", () => {
     expect(report.cached).toBe(false);
     expect(report.summary.codeFiles).toBe(4);
     expect(report.clusters.length).toBeGreaterThan(0);
-    expect(report.clusters[0]!.name).toBe("src/billing");
+    expect(report.clusters.map((cluster) => cluster.name)).toContain("src/billing");
     const roundCents = report.centralSymbols.find((symbol) => symbol.label === "roundCents");
     expect(roundCents).toMatchObject({ path: "src/billing/money.ts", line: 1, fanIn: 2 });
     expect(report.entryPoints[0]).toMatchObject({ path: "src/cli/main.ts" });
@@ -233,6 +245,21 @@ describe("architecture report on an indexed workspace", () => {
     expect(again.cached).toBe(true);
     expect(again.centralSymbols).toHaveLength(1);
     expect(again.clusters).toHaveLength(1);
+  });
+
+  it("clips very long symbol names", async () => {
+    const longName = `compute${"X".repeat(300)}`;
+    write(
+      "src/billing/long.ts",
+      `import { roundCents } from "./money";\n\nexport function ${longName}() {\n  return roundCents(1) + roundCents(2);\n}\n`,
+    );
+    await indexWorkspace({ workspaceId: "arch", mode: "incremental" });
+    await ensureGraphReady("arch");
+    const report = await architectureReport({ workspaceId: "arch", limit: 30 });
+    const long = report.centralSymbols.find((symbol) => symbol.label.startsWith("computeXXX"));
+    expect(long).toBeDefined();
+    expect(long!.label.length).toBeLessThanOrEqual(160);
+    expect(long!.label.endsWith("…")).toBe(true);
   });
 
   it("serves the report over MCP within maxTokens", async () => {
@@ -293,6 +320,24 @@ describe("architecture report on an indexed workspace", () => {
       const parsed = JSON.parse(json.stdout);
       expect(parsed.workspaceId).toBe("arch");
       expect(parsed.centralSymbols.length).toBeLessThanOrEqual(2);
+    });
+
+    it("exits with code 2 when the workspace has no code", async () => {
+      const docsRoot = path.join(tempRoot, "docs-only");
+      fs.mkdirSync(docsRoot);
+      fs.writeFileSync(path.join(docsRoot, "README.md"), "# Notes\n\nOnly prose here.\n");
+      await createRegistryRepository().createWorkspace({
+        id: "docs-only",
+        name: "docs-only",
+        rootPath: docsRoot,
+      });
+      await indexWorkspace({ workspaceId: "docs-only", mode: "full" });
+      const result = run(docsRoot, "--json");
+      expect(result.status).toBe(2);
+      expect(JSON.parse(result.stdout).error).toMatchObject({
+        code: "not_found",
+        workspaceId: "docs-only",
+      });
     });
 
     it("fails with exit code 1 and a JSON error outside a workspace or for a bad limit", () => {

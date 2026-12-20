@@ -41,7 +41,7 @@ import {
 } from "@openez-graph/indexer";
 
 import {
-  ARCHITECTURE_REPORT_DEFAULT_MAX_TOKENS,
+  architectureReportBudget,
   architectureReports,
   architectureReportSchema,
   architectureReportToolDefinition,
@@ -1483,7 +1483,7 @@ export function createMcpServer(options?: McpServerOptions) {
         );
         return jsonResponse(
           { results, ...(warnings.length > 0 ? { warnings } : {}) },
-          input.maxTokens ?? ARCHITECTURE_REPORT_DEFAULT_MAX_TOKENS,
+          input.maxTokens ?? architectureReportBudget(input.limit),
         );
       }
       case "code_outline": {
