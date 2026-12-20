@@ -20,7 +20,7 @@ export interface ParsedSymbol {
    *  written (`Base`, `ns.Base`). Resolved to graph edges at build time. */
   heritage?: Array<{ kind: "extends" | "implements"; target: string }>;
   /** Angular `@Component` classes: the element selector and template file. */
-  component?: { selector?: string; templateUrl?: string };
+  component?: { selector?: string; templateUrl?: string; fields?: Record<string, string> };
 }
 
 /**
