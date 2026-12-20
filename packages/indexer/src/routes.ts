@@ -11,8 +11,16 @@
  *   `app.setGlobalPrefix("api")` per package.
  * - FastAPI: `@app.get("/x")` / `@router.post(...)` / `api_route(methods=[...])`, `APIRouter`
  *   prefixes and `include_router(..., prefix=...)` across modules.
+ * - Hono: `app.get/post/...` (chained too), `app.on(methods, paths, h)`, sub-apps mounted with
+ *   `app.route("/prefix", sub)` and `basePath("/api")`.
+ * - Flask: `@app.route(path, methods=[...])`, `@bp.get(...)`, `Blueprint(url_prefix=...)`,
+ *   `register_blueprint(bp, url_prefix=...)` (which replaces the blueprint's own prefix) and
+ *   `add_url_rule(rule, view_func=...)`, including `MethodView.as_view()`.
+ * - Django: `urlpatterns` with `path`, `re_path` and `url`, `include()` prefixes across
+ *   URLconfs, and class-based views split into one route per method the class defines.
  *
- * Detection is syntactic and conservative: only string-literal paths count, and a handler
+ * Detection is syntactic and conservative: paths come from string literals (a prefix computed
+ * in code becomes a `${expr}` placeholder segment), and a handler
  * is named only when the code names it directly (identifier, imported binding, controller
  * method or decorated function). This module finds routes and describes how each names its
  * handler; the graph builder resolves those names to symbol nodes.
@@ -22,7 +30,14 @@ import path from "node:path";
 import { getOxc } from "./parsers/oxc-parser";
 import { blankPythonTrivia, extractPythonBindings } from "./python-resolver";
 
-export type RouteFramework = "express" | "nextjs" | "nestjs" | "fastapi";
+export type RouteFramework =
+  | "express"
+  | "hono"
+  | "nextjs"
+  | "nestjs"
+  | "fastapi"
+  | "flask"
+  | "django";
 
 /** `handler` serves a request; `page` renders a page (Next.js). */
 export type RouteKind = "handler" | "page";
@@ -36,7 +51,16 @@ export type RouteHandlerRef =
   /** The route file's own export `name` (Next.js `GET`, `default`). */
   | { kind: "export"; name: string }
   /** An inline function written at the route itself. */
-  | { kind: "inline"; line: number };
+  | { kind: "inline"; line: number }
+  /**
+   * A Python name reached through the route file's imports: each candidate is a module path
+   * (resolved from the route file), a name in that module and an optional member (`Cls.get`).
+   * The first candidate that resolves wins.
+   */
+  | {
+      kind: "python";
+      candidates: Array<{ module: string; name: string; member?: string }>;
+    };
 
 export interface RouteDeclaration {
   framework: RouteFramework;
@@ -56,6 +80,11 @@ export interface RouteDeclaration {
   middleware?: string[];
   /** True when the route sits on an Express router that no file mounts, so a prefix may be missing. */
   unmounted?: boolean;
+  /**
+   * The handler is a class-based view (`View.as_view()`): when its class defines `get`, `post`
+   * and so on, the graph builder turns the route into one route per method.
+   */
+  expandMethods?: boolean;
 }
 
 export const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"];
@@ -79,6 +108,8 @@ const NEST_METHOD_DECORATORS: Record<string, string> = {
   Head: "HEAD",
   All: "ANY",
 };
+/** Hono methods that return the app, so calls can chain: `app.get(...).post(...)`. */
+const HONO_CHAIN_METHODS = new Set(["on", "use", "route", "basePath"]);
 const FASTAPI_METHODS = new Set([
   "get",
   "post",
@@ -150,6 +181,7 @@ export type JsRouterRef =
   | { kind: "module"; module: string; imported: string };
 
 export interface ExpressRoute {
+  framework: "express" | "hono";
   receiver: string;
   method: string;
   path: string;
@@ -180,8 +212,10 @@ export interface JsRouteFacts {
   /** Names of module exports (`default` included), for Next.js route files. */
   exportNames: Set<string>;
   express: {
-    /** Variables created with `express()` (apps) or `Router()` (routers). */
+    /** Variables created with `express()` (apps), `Router()` (routers) or `new Hono()` (apps). */
     routers: Map<string, "app" | "router">;
+    /** Hono `basePath("/api")` prefixes of router variables. */
+    prefixes: Map<string, string>;
     routes: ExpressRoute[];
     mounts: ExpressMount[];
     /** Export name -> local variable (`module.exports = r` sets both `default` and `*`). */
@@ -201,14 +235,14 @@ function stringValue(node: AstNode | undefined | null): string | null {
   return null;
 }
 
-/** Turns code into a placeholder segment: `settings.API_V1_STR` -> `<settings.API_V1_STR>`. */
+/** Turns code into a placeholder segment: `settings.API_V1_STR` -> `${settings.API_V1_STR}`. */
 export function codeSegment(code: string): string {
-  return `<${code.replace(/\s+/g, "").replace(/[/<>]/g, "")}>`;
+  return `\${${code.replace(/\s+/g, "").replace(/[/{}$]/g, "")}}`;
 }
 
 /**
  * A path prefix: a string literal, a template literal whose expressions become placeholder
- * segments (`${base}/v1` -> `<base>/v1`), or a dotted name (`config.prefix` -> `<config.prefix>`)
+ * segments (`${base}/v1` -> `${base}/v1`), or a dotted name (`config.prefix` -> `${config.prefix}`)
  * when `allowNames` is set. A placeholder stands for a prefix the code computes.
  */
 function prefixValue(
@@ -325,7 +359,13 @@ export function extractJsRouteFacts(relativePath: string, source: string): JsRou
   const facts: JsRouteFacts = {
     imports: new Map(),
     exportNames: new Set(),
-    express: { routers: new Map(), routes: [], mounts: [], exports: new Map() },
+    express: {
+      routers: new Map(),
+      prefixes: new Map(),
+      routes: [],
+      mounts: [],
+      exports: new Map(),
+    },
     nest: { routes: [], globalPrefixes: [] },
   };
   const { imports, express } = facts;
@@ -427,6 +467,9 @@ export function extractJsRouteFacts(relativePath: string, source: string): JsRou
   const importsExpress =
     [...imports.values()].some((binding) => binding.module === "express") ||
     /\brequire\(\s*["']express["']\s*\)/.test(source);
+  const importsHono = [...imports.values()].some(
+    (binding) => binding.module === "hono" || binding.module.startsWith("hono/"),
+  );
   const importsNest = [...imports.values()].some((binding) =>
     binding.module.startsWith("@nestjs/"),
   );
@@ -564,6 +607,7 @@ export function extractJsRouteFacts(relativePath: string, source: string): JsRou
   ) => {
     const handlerNode = args[args.length - 1];
     express.routes.push({
+      framework: routerFrameworks.get(receiver) ?? (importsExpress ? "express" : "hono"),
       receiver,
       method: method === "all" ? "ANY" : method.toUpperCase(),
       path: routePath,
@@ -600,9 +644,14 @@ export function extractJsRouteFacts(relativePath: string, source: string): JsRou
     while (callee?.type === "MemberExpression") callee = unwrapExpression(callee.object);
     const binding = callee ? imports.get(identifierName(callee) ?? "") : undefined;
     return Boolean(
-      binding && binding.module !== "express" && !/^(?:\.|\/|@\/|~\/|#)/.test(binding.module),
+      binding &&
+      binding.module !== "express" &&
+      binding.module !== "hono" &&
+      !/^(?:\.|\/|@\/|~\/|#)/.test(binding.module),
     );
   };
+  /** The framework of each router variable. */
+  const routerFrameworks = new Map<string, "express" | "hono">();
   /** Router-creating calls at the base of a chain -> the name the router is known by. */
   const chainedRouters = new Map<AstNode | undefined, string>();
   /** Registers `const api = Router().use(...)` or `export default Router().use(...)`. */
@@ -615,12 +664,77 @@ export function extractJsRouteFacts(relativePath: string, source: string): JsRou
     return true;
   };
 
-  walk(program, (node) => {
-    if (importsExpress && node.type === "VariableDeclarator") {
-      const name = identifierName(node.id);
-      if (name && !noteRouter(name, node.init) && createdByPackage(node.init)) {
-        packageClients.add(name);
+  /** `new Hono()` with `Hono` imported from hono. */
+  const isHonoCreator = (node: AstNode | undefined): boolean => {
+    const target = unwrapExpression(node);
+    if (target?.type !== "NewExpression") return false;
+    const binding = imports.get(identifierName(target.callee) ?? "");
+    return Boolean(
+      binding &&
+      binding.imported === "Hono" &&
+      (binding.module === "hono" || binding.module.startsWith("hono/")),
+    );
+  };
+  /**
+   * `const api = new Hono().basePath("/api")` (own prefix) or `const v1 = app.basePath("/v1")`
+   * (a view of `app` whose routes land under `/v1`, kept as a mount of `app`).
+   */
+  const noteHonoRouter = (name: string, init: AstNode | undefined): boolean => {
+    let target = unwrapExpression(init);
+    const prefixes: string[] = [];
+    while (target?.type === "CallExpression") {
+      const callee = unwrapExpression(target.callee);
+      if (callee?.type !== "MemberExpression" || memberName(callee) !== "basePath") return false;
+      const prefix = prefixValue(target.arguments?.[0], source, true);
+      if (prefix === null) return false;
+      prefixes.unshift(prefix);
+      target = unwrapExpression(callee.object);
+    }
+    if (isHonoCreator(target)) {
+      express.routers.set(name, "app");
+      routerFrameworks.set(name, "hono");
+      if (prefixes.length) express.prefixes.set(name, joinRoutePath(...prefixes));
+      return true;
+    }
+    const parent = identifierName(target);
+    if (parent && prefixes.length && routerFrameworks.get(parent) === "hono") {
+      express.routers.set(name, "router");
+      routerFrameworks.set(name, "hono");
+      express.mounts.push({
+        parent,
+        prefix: joinRoutePath(...prefixes),
+        child: { kind: "local", name },
+        line: lineOf(target!.start),
+      });
+      return true;
+    }
+    return false;
+  };
+  /** The variable at the base of a Hono chain: `app.get("/a", h).post("/b", h)` -> `app`. */
+  const honoChainReceiver = (node: AstNode | undefined): string | null => {
+    let current = unwrapExpression(node);
+    while (current?.type === "CallExpression") {
+      const callee = unwrapExpression(current.callee);
+      const property = callee?.type === "MemberExpression" ? memberName(callee) : null;
+      if (!property || !(HONO_CHAIN_METHODS.has(property) || EXPRESS_METHODS.has(property))) {
+        return null;
       }
+      current = unwrapExpression(callee!.object);
+    }
+    const name = identifierName(current);
+    return name && routerFrameworks.get(name) === "hono" ? name : null;
+  };
+
+  walk(program, (node) => {
+    if ((importsExpress || importsHono) && node.type === "VariableDeclarator") {
+      const name = identifierName(node.id);
+      if (!name) return;
+      if (importsHono && noteHonoRouter(name, node.init)) return;
+      if (importsExpress && noteRouter(name, node.init)) {
+        routerFrameworks.set(name, "express");
+        return;
+      }
+      if (createdByPackage(node.init)) packageClients.add(name);
       return;
     }
     if (importsExpress && node.type === "ExportDefaultDeclaration") {
@@ -675,7 +789,37 @@ export function extractJsRouteFacts(relativePath: string, source: string): JsRou
         if (prefix !== null) facts.nest.globalPrefixes.push(prefix);
         return;
       }
-      if (!importsExpress) return;
+      if (!importsExpress && !importsHono) return;
+      if (importsHono && property === "route" && args.length === 2) {
+        // Hono: app.route("/books", books) mounts a sub-app.
+        const parent = identifierName(callee.object) ?? honoChainReceiver(callee.object);
+        const prefix = prefixValue(args[0], source, true);
+        const ref = routerRef(args[1]);
+        if (parent && prefix !== null && ref) {
+          express.mounts.push({ parent, prefix, child: ref, line: lineOf(node.start) });
+        }
+        return;
+      }
+      if (importsHono && property === "on" && args.length >= 3) {
+        // Hono: app.on("PURGE", "/cache", h) and app.on(["GET", "POST"], ["/a", "/b"], h).
+        const receiver = identifierName(callee.object) ?? honoChainReceiver(callee.object);
+        const methods = stringList(args[0]);
+        const paths = stringList(args[1]);
+        if (!receiver || routerFrameworks.get(receiver) !== "hono" || !methods || !paths) return;
+        if (!isHandlerLike(args[args.length - 1])) return;
+        for (const method of methods) {
+          for (const routePath of paths) {
+            addExpressRoute(
+              receiver,
+              method.toLowerCase(),
+              routePath,
+              args.slice(2),
+              lineOf(node.start),
+            );
+          }
+        }
+        return;
+      }
       const base = chainBase(callee.object);
       const receiver =
         identifierName(callee.object) ?? identifierName(base) ?? chainedRouters.get(base);
@@ -709,6 +853,14 @@ export function extractJsRouteFacts(relativePath: string, source: string): JsRou
           return;
         }
         addExpressRoute(receiver, property, routePath, args.slice(1), lineOf(node.start));
+        return;
+      }
+      const honoReceiver = importsHono ? honoChainReceiver(callee.object) : null;
+      if (honoReceiver) {
+        if (args.length < 2 || !isHandlerLike(args[args.length - 1])) return;
+        const routePath = stringValue(args[0]);
+        if (routePath === null || !(routePath.startsWith("/") || routePath === "*")) return;
+        addExpressRoute(honoReceiver, property, routePath, args.slice(1), lineOf(node.start));
         return;
       }
       const chain = routeChainBase(callee.object);
@@ -913,14 +1065,15 @@ function pythonArguments(statement: PyStatement, open: number): string[] | null 
 function pythonString(text: string): string | null {
   const fstring = /^(?:[fF][rR]?|[rR][fF])(?:"([^"\\\n]*)"|'([^'\\\n]*)')$/.exec(text.trim());
   if (fstring) {
-    // f"{settings.API_V1_STR}/items" -> "<settings.API_V1_STR>/items"
+    // f"{settings.API_V1_STR}/items" -> "${settings.API_V1_STR}/items"
     return (fstring[1] ?? fstring[2] ?? "").replace(/\{([^{}]*)\}/g, (_, code: string) =>
       codeSegment(code.split(/[!:=]/)[0] ?? code),
     );
   }
-  const match = /^[rRuU]?(?:"""([\s\S]*)"""|'''([\s\S]*)'''|"([^"\\\n]*)"|'([^'\\\n]*)')$/.exec(
-    text.trim(),
-  );
+  const match =
+    /^[rRuU]?(?:"""([\s\S]*)"""|'''([\s\S]*)'''|"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)')$/.exec(
+      text.trim(),
+    );
   if (!match) return null;
   return match[1] ?? match[2] ?? match[3] ?? match[4] ?? null;
 }
@@ -958,33 +1111,44 @@ function splitPythonArgs(args: string[]): { positional: string[]; keywords: Map<
   return { positional, keywords };
 }
 
-/** A router or app reference inside `include_router(...)` / `mount(...)`. */
+/** A router or app reference inside `include_router(...)`, `register_blueprint(...)` or `mount(...)`. */
 export type PyRouterRef =
   | { kind: "name"; name: string }
   | { kind: "attr"; base: string; attr: string };
 
+export type PythonFramework = "fastapi" | "flask";
+
 export interface FastApiRoute {
+  framework: PythonFramework;
   receiver: string;
   method: string;
   path: string;
-  /** Line of the first decorator. */
+  /** Line of the first decorator (or of the `add_url_rule` call). */
   line: number;
   /** Line of the `def`. */
   defLine: number;
   functionName: string;
   className?: string;
+  /** Set for `add_url_rule(view_func=...)`: the view named there instead of a decorated `def`. */
+  handler?: RouteHandlerRef;
+  expandMethods?: boolean;
 }
 
 export interface FastApiInclude {
+  framework: PythonFramework;
   parent: string;
   child: PyRouterRef;
-  prefix: string;
+  /**
+   * The prefix the include adds. FastAPI adds it in front of the router's own prefix; Flask's
+   * `url_prefix=` replaces the blueprint's own, and null means the call gave none.
+   */
+  prefix: string | null;
   line: number;
 }
 
 export interface PythonRouteFacts {
-  /** `FastAPI()` apps and `APIRouter()` routers with their own prefix. */
-  routers: Map<string, { kind: "app" | "router"; prefix: string }>;
+  /** FastAPI and Flask apps, `APIRouter`s and Flask `Blueprint`s, with their own prefix. */
+  routers: Map<string, { kind: "app" | "router"; prefix: string; framework: PythonFramework }>;
   routes: FastApiRoute[];
   includes: FastApiInclude[];
   /** Import bindings: local -> module and imported name (`*` for a module import). */
@@ -999,10 +1163,126 @@ export interface RouteImportBinding {
   scopeStart?: number;
 }
 
+function moduleImports(
+  bindings: RouteImportBinding[],
+): Map<string, { module: string; imported: string }> {
+  const imports = new Map<string, { module: string; imported: string }>();
+  for (const binding of bindings) {
+    if (binding.local && binding.scopeStart === undefined) {
+      imports.set(binding.local, { module: binding.module, imported: binding.imported });
+    }
+  }
+  // Flask app factories import their blueprints inside `create_app()`: a function-local
+  // import counts when no module-level import has the same name.
+  for (const binding of bindings) {
+    if (binding.local && binding.scopeStart !== undefined && !imports.has(binding.local)) {
+      imports.set(binding.local, { module: binding.module, imported: binding.imported });
+    }
+  }
+  return imports;
+}
+
+/** `pkg` + `.mod` -> `pkg.mod`; `.` + `views` -> `.views`. */
+function joinModule(module: string, name: string): string {
+  return module.endsWith(".") ? `${module}${name}` : `${module}.${name}`;
+}
+
 /**
- * Collects FastAPI apps, routers, routes and includes from one Python file. `bindings` are the
- * file's import bindings when the caller already has them (the parse cache does); otherwise
- * they are read from the source.
+ * A handler reference for a Python view written as `fn`, `views.fn`, `views.OrderView.as_view()`
+ * or `OrderView.as_view()`. `expand` is set for class-based views.
+ */
+export function pythonHandlerRef(
+  text: string,
+  imports: Map<string, { module: string; imported: string }>,
+): { handler: RouteHandlerRef; expand: boolean } | null {
+  const trimmed = text.trim();
+  const asView = /^([A-Za-z_][\w.]*)\s*\.\s*as_view\s*\(/.exec(trimmed);
+  const dotted = asView ? asView[1]! : trimmed;
+  if (!/^[A-Za-z_][\w]*(?:\.[A-Za-z_]\w*)*$/.test(dotted)) return null;
+  const parts = dotted.split(".");
+  const [first, ...rest] = parts as [string, ...string[]];
+  const binding = imports.get(first);
+  const expand = Boolean(asView);
+  if (!binding) {
+    return rest.length <= 1
+      ? { handler: { kind: "local", name: rest.length ? `${first}.${rest[0]}` : first }, expand }
+      : null;
+  }
+  if (binding.imported === "*") {
+    if (rest.length === 0) return null;
+    return {
+      handler: {
+        kind: "python",
+        candidates: [
+          { module: binding.module, name: rest[0]!, ...(rest[1] ? { member: rest[1] } : {}) },
+        ],
+      },
+      expand,
+    };
+  }
+  if (rest.length === 0) {
+    return {
+      handler: { kind: "python", candidates: [{ module: binding.module, name: binding.imported }] },
+      expand,
+    };
+  }
+  // `from . import views` then `views.fn`: `views` is usually a module, else a class.
+  return {
+    handler: {
+      kind: "python",
+      candidates: [
+        {
+          module: joinModule(binding.module, binding.imported),
+          name: rest[0]!,
+          ...(rest[1] ? { member: rest[1] } : {}),
+        },
+        { module: binding.module, name: binding.imported, member: rest[0]! },
+      ],
+    },
+    expand,
+  };
+}
+
+/** The statement's text from `offset` on, as a statement of its own (for nested calls). */
+function subStatement(statement: PyStatement, start: number, end: number): PyStatement {
+  return {
+    text: statement.text.slice(start, end),
+    blanked: statement.blanked.slice(start, end),
+    line: statement.line + (statement.text.slice(0, start).match(/\n/g)?.length ?? 0),
+    indent: 0,
+  };
+}
+
+/** Splits the bracketed list that opens at `open` into its top-level elements. */
+function pythonListElements(statement: PyStatement, open: number): PyStatement[] {
+  const elements: PyStatement[] = [];
+  let depth = 0;
+  let start = open + 1;
+  for (let index = open; index < statement.blanked.length; index++) {
+    const char = statement.blanked[index]!;
+    if (char === "(" || char === "[" || char === "{") depth++;
+    else if (char === ")" || char === "]" || char === "}") {
+      depth--;
+      if (depth === 0) {
+        if (statement.blanked.slice(start, index).trim()) {
+          elements.push(subStatement(statement, start, index));
+        }
+        return elements;
+      }
+    } else if (char === "," && depth === 1) {
+      if (statement.blanked.slice(start, index).trim()) {
+        elements.push(subStatement(statement, start, index));
+      }
+      start = index + 1;
+    }
+  }
+  return elements;
+}
+
+/**
+ * Collects FastAPI and Flask apps, routers, routes and includes from one Python file.
+ * `bindings` are the file's import bindings when the caller already has them (the parse cache
+ * does); otherwise they are read from the source.
  */
 export function extractPythonRouteFacts(
   source: string,
@@ -1012,27 +1292,36 @@ export function extractPythonRouteFacts(
     routers: new Map(),
     routes: [],
     includes: [],
-    imports: new Map(),
+    imports: moduleImports(bindings),
   };
-  for (const binding of bindings) {
-    if (binding.local && binding.scopeStart === undefined) {
-      facts.imports.set(binding.local, { module: binding.module, imported: binding.imported });
-    }
-  }
-  /** The fastapi export a dotted callee names (`FastAPI`, `fastapi.APIRouter`). */
-  const fastapiName = (callee: string): string | null => {
+  /** The export of `pkg` a dotted callee names (`FastAPI`, `fastapi.APIRouter`, `flask.Blueprint`). */
+  const packageName = (callee: string, pkg: string): string | null => {
     const parts = callee.split(".");
     const binding = facts.imports.get(parts[0]!);
-    if (!binding || !(binding.module === "fastapi" || binding.module.startsWith("fastapi."))) {
+    if (!binding || !(binding.module === pkg || binding.module.startsWith(`${pkg}.`))) {
       return null;
     }
     if (parts.length === 1) return binding.imported === "*" ? null : binding.imported;
     return binding.imported === "*" ? parts[parts.length - 1]! : null;
   };
+  const usesModule = (pkg: string) =>
+    [...facts.imports.values()].some(
+      (binding) => binding.module === pkg || binding.module.startsWith(`${pkg}.`),
+    );
+  const fileFramework: PythonFramework =
+    usesModule("flask") && !usesModule("fastapi") ? "flask" : "fastapi";
+  const frameworkOf = (receiver: string): PythonFramework =>
+    facts.routers.get(receiver)?.framework ?? fileFramework;
 
   const statements = pythonStatements(source);
   const classStack: Array<{ name: string; indent: number }> = [];
-  let pending: Array<{ receiver: string; method: string; path: string; line: number }> = [];
+  let pending: Array<{
+    framework: PythonFramework;
+    receiver: string;
+    method: string;
+    path: string;
+    line: number;
+  }> = [];
   for (const statement of statements) {
     const head = statement.blanked.trimStart();
     while (classStack.length > 0 && classStack[classStack.length - 1]!.indent >= statement.indent) {
@@ -1044,18 +1333,22 @@ export function extractPythonRouteFacts(
       const decorator = /^@\s*([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*\(/.exec(head);
       if (!decorator) continue;
       const [, receiver, method] = decorator;
-      if (!FASTAPI_METHODS.has(method!) && method !== "api_route") continue;
+      const framework = frameworkOf(receiver!);
+      const isRoute = framework === "flask" ? method === "route" : method === "api_route";
+      if (!FASTAPI_METHODS.has(method!) && !isRoute) continue;
       const args = pythonArguments(statement, offset + decorator[0].length - 1);
       if (!args) continue;
       const { positional, keywords } = splitPythonArgs(args);
-      const routePath = pythonString(positional[0] ?? keywords.get("path") ?? "");
+      const routePath = pythonString(
+        positional[0] ?? keywords.get(framework === "flask" ? "rule" : "path") ?? "",
+      );
       if (routePath === null) continue;
-      const methods =
-        method === "api_route"
-          ? (pythonStringList(keywords.get("methods") ?? '["GET"]') ?? [])
-          : [method!];
+      const methods = isRoute
+        ? (pythonStringList(keywords.get("methods") ?? '["GET"]') ?? [])
+        : [method!];
       for (const name of methods) {
         pending.push({
+          framework,
           receiver: receiver!,
           method: name.toUpperCase(),
           path: routePath,
@@ -1089,39 +1382,179 @@ export function extractPythonRouteFacts(
 
     const assignment = /^([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*([A-Za-z_][\w.]*)\s*\(/.exec(head);
     if (assignment) {
-      const kind = fastapiName(assignment[2]!);
-      if (kind === "FastAPI" || kind === "APIRouter") {
-        const args = pythonArguments(statement, offset + assignment[0].length - 1) ?? [];
-        const { keywords } = splitPythonArgs(args);
+      const fastapi = packageName(assignment[2]!, "fastapi");
+      const flask = packageName(assignment[2]!, "flask");
+      const args = () => {
+        const list = pythonArguments(statement, offset + assignment[0].length - 1) ?? [];
+        return splitPythonArgs(list).keywords;
+      };
+      if (fastapi === "FastAPI" || fastapi === "APIRouter") {
         const prefix =
-          kind === "APIRouter" ? (pythonPrefix(keywords.get("prefix") ?? `""`) ?? "") : "";
-        facts.routers.set(assignment[1]!, { kind: kind === "FastAPI" ? "app" : "router", prefix });
+          fastapi === "APIRouter" ? (pythonPrefix(args().get("prefix") ?? `""`) ?? "") : "";
+        facts.routers.set(assignment[1]!, {
+          kind: fastapi === "FastAPI" ? "app" : "router",
+          prefix,
+          framework: "fastapi",
+        });
+      } else if (flask === "Flask" || flask === "Blueprint") {
+        const prefix =
+          flask === "Blueprint" ? (pythonPrefix(args().get("url_prefix") ?? `""`) ?? "") : "";
+        facts.routers.set(assignment[1]!, {
+          kind: flask === "Flask" ? "app" : "router",
+          prefix,
+          framework: "flask",
+        });
       }
       continue;
     }
 
-    const include = /^([A-Za-z_]\w*)\s*\.\s*(include_router|mount)\s*\(/.exec(head);
-    if (include) {
-      const args = pythonArguments(statement, offset + include[0].length - 1);
-      if (!args) continue;
+    const call =
+      /^([A-Za-z_]\w*)\s*\.\s*(include_router|register_blueprint|mount|add_url_rule)\s*\(/.exec(
+        head,
+      );
+    if (!call) continue;
+    const [, receiver, method] = call;
+    const args = pythonArguments(statement, offset + call[0].length - 1);
+    if (!args) continue;
+    const { positional, keywords } = splitPythonArgs(args);
+
+    if (method === "add_url_rule") {
+      // Flask: app.add_url_rule("/x", view_func=fn) / ("/x", "name", View.as_view("name"))
+      const rule = pythonString(positional[0] ?? keywords.get("rule") ?? "");
+      const viewText = keywords.get("view_func") ?? positional[2];
+      const view = viewText ? pythonHandlerRef(viewText, facts.imports) : null;
+      if (rule === null || !view) continue;
+      const methods = keywords.has("methods")
+        ? (pythonStringList(keywords.get("methods")!) ?? [])
+        : [view.expand ? "ANY" : "GET"];
+      for (const name of methods) {
+        facts.routes.push({
+          framework: "flask",
+          receiver: receiver!,
+          method: name.toUpperCase(),
+          path: rule,
+          line: statement.line,
+          defLine: statement.line,
+          functionName: viewText!.trim(),
+          handler: view.handler,
+          ...(view.expand ? { expandMethods: true } : {}),
+        });
+      }
+      continue;
+    }
+
+    const isMount = method === "mount";
+    const framework: PythonFramework = method === "register_blueprint" ? "flask" : "fastapi";
+    const childText =
+      (isMount
+        ? (positional[1] ?? keywords.get("app"))
+        : (positional[0] ?? keywords.get(framework === "flask" ? "blueprint" : "router"))) ?? "";
+    let prefix: string | null;
+    if (isMount) prefix = pythonString(positional[0] ?? keywords.get("path") ?? "");
+    else if (framework === "flask") {
+      prefix = keywords.has("url_prefix") ? pythonPrefix(keywords.get("url_prefix")!) : null;
+    } else prefix = pythonPrefix(keywords.get("prefix") ?? '""');
+    const childMatch = /^([A-Za-z_]\w*)(?:\.([A-Za-z_]\w*))?$/.exec(childText.trim());
+    if (!childMatch || (prefix === null && framework !== "flask")) continue;
+    facts.includes.push({
+      framework,
+      parent: receiver!,
+      child: childMatch[2]
+        ? { kind: "attr", base: childMatch[1]!, attr: childMatch[2] }
+        : { kind: "name", name: childMatch[1]! },
+      prefix,
+      line: statement.line,
+    });
+  }
+  return facts;
+}
+
+// ── Django ──
+
+export interface DjangoPattern {
+  /** The route as written, with a `re_path` regex turned into a path. */
+  route: string;
+  line: number;
+  handler?: RouteHandlerRef;
+  handlerText?: string;
+  expandMethods?: boolean;
+  /** `include("app.urls")` (a module path) or `include(app.urls)` (a dotted name). */
+  include?: { module: string } | { dotted: string };
+}
+
+export interface DjangoUrlFacts {
+  patterns: DjangoPattern[];
+  imports: Map<string, { module: string; imported: string }>;
+}
+
+/**
+ * A `re_path` regex as a route: anchors dropped, `(?P<pk>\d+)` -> `<pk>`, other groups ->
+ * `<param>`. A regex with other syntax is kept as written.
+ */
+export function djangoRegexRoute(regex: string): string {
+  return regex
+    .replace(/^\^/, "")
+    .replace(/\$$/, "")
+    .replace(/\/\?$/, "/")
+    .replace(/\(\?P<([A-Za-z_]\w*)>[^()]*(?:\([^()]*\)[^()]*)*\)/g, "<$1>")
+    .replace(/\((?!\?)[^()]*\)/g, "<param>")
+    .replace(/\\\//g, "/");
+}
+
+/** Collects the `urlpatterns` of a Django URLconf: routes with their views, and includes. */
+export function extractDjangoUrlFacts(
+  source: string,
+  bindings: RouteImportBinding[] = extractPythonBindings(source),
+): DjangoUrlFacts {
+  const facts: DjangoUrlFacts = { patterns: [], imports: moduleImports(bindings) };
+  for (const statement of pythonStatements(source)) {
+    if (statement.indent !== 0) continue;
+    const head = /^urlpatterns\s*(?::[^=]+)?\+?=\s*/.exec(statement.blanked);
+    if (!head) continue;
+    let open = head[0].length;
+    while (
+      open < statement.blanked.length &&
+      statement.blanked[open] !== "[" &&
+      statement.blanked[open] !== "("
+    ) {
+      open++;
+    }
+    if (open >= statement.blanked.length) continue;
+    for (const element of pythonListElements(statement, open)) {
+      const elementHead = element.blanked.trimStart();
+      const offset = element.blanked.length - elementHead.length;
+      const call = /^(path|re_path|url)\s*\(/.exec(elementHead);
+      if (!call) continue;
+      const args = pythonArguments(element, offset + call[0].length - 1);
+      if (!args || args.length < 2) continue;
       const { positional, keywords } = splitPythonArgs(args);
-      const isMount = include[2] === "mount";
-      const childText =
-        (isMount
-          ? (positional[1] ?? keywords.get("app"))
-          : (positional[0] ?? keywords.get("router"))) ?? "";
-      const prefix = isMount
-        ? pythonString(positional[0] ?? keywords.get("path") ?? "")
-        : pythonPrefix(keywords.get("prefix") ?? '""');
-      const childMatch = /^([A-Za-z_]\w*)(?:\.([A-Za-z_]\w*))?$/.exec(childText.trim());
-      if (!childMatch || prefix === null) continue;
-      facts.includes.push({
-        parent: include[1]!,
-        child: childMatch[2]
-          ? { kind: "attr", base: childMatch[1]!, attr: childMatch[2] }
-          : { kind: "name", name: childMatch[1]! },
-        prefix,
-        line: statement.line,
+      const raw = pythonString(positional[0] ?? keywords.get("route") ?? "");
+      if (raw === null) continue;
+      const route = call[1] === "path" ? raw : djangoRegexRoute(raw);
+      const viewText = (positional[1] ?? keywords.get("view") ?? "").trim();
+      const include = /^include\s*\(\s*([\s\S]*)\)$/.exec(viewText);
+      if (include) {
+        const target = include[1]!
+          .split(",")[0]!
+          .trim()
+          .replace(/^\(\s*/, "");
+        const module = pythonString(target);
+        if (module !== null)
+          facts.patterns.push({ route, line: element.line, include: { module } });
+        else if (/^[A-Za-z_][\w.]*$/.test(target)) {
+          facts.patterns.push({ route, line: element.line, include: { dotted: target } });
+        }
+        continue;
+      }
+      // `admin.site.urls` and `router.urls` are URLconfs of their own, not views.
+      if (/\.urls$/.test(viewText)) continue;
+      const view = pythonHandlerRef(viewText, facts.imports);
+      facts.patterns.push({
+        route,
+        line: element.line,
+        ...(view ? { handler: view.handler } : {}),
+        handlerText: viewText.replace(/\s+/g, " ").slice(0, 80),
+        ...(view?.expand ? { expandMethods: true } : {}),
       });
     }
   }
@@ -1138,6 +1571,8 @@ export function extractPythonRouteFacts(
 export function computeMountPrefixes(
   keys: Iterable<string>,
   incoming: Map<string, Array<{ parent: string; prefix: string }>>,
+  /** The prefix of a router that nothing mounts (its own prefix); "" by default. */
+  rootPrefix: (key: string) => string = () => "",
 ): Map<string, string[]> {
   const result = new Map<string, string[]>();
   const visiting = new Set<string>();
@@ -1145,7 +1580,12 @@ export function computeMountPrefixes(
     const cached = result.get(key);
     if (cached) return cached;
     const parents = incoming.get(key);
-    if (!parents?.length || visiting.has(key)) return [""];
+    if (!parents?.length) {
+      const root = [rootPrefix(key)];
+      result.set(key, root);
+      return root;
+    }
+    if (visiting.has(key)) return [rootPrefix(key)];
     visiting.add(key);
     const prefixes = new Set<string>();
     for (const { parent, prefix } of parents) {
@@ -1248,6 +1688,7 @@ export async function extractWorkspaceRoutes(
   const findNextProject = nextProjectFinder(input.allPaths, input.readFile);
   const jsFacts = new Map<string, JsRouteFacts>();
   const pyFacts = new Map<string, PythonRouteFacts>();
+  const djangoFacts = new Map<string, DjangoUrlFacts>();
   const nextFiles = new Map<string, NextRouteFile>();
 
   // Pick the files worth reading from what the parse cache already knows, then read them
@@ -1256,7 +1697,11 @@ export async function extractWorkspaceRoutes(
   for (const file of input.files) {
     if (JS_LANGUAGES.has(file.language)) {
       const usesFramework = file.importPaths.some(
-        (specifier) => specifier === "express" || specifier.startsWith("@nestjs/"),
+        (specifier) =>
+          specifier === "express" ||
+          specifier === "hono" ||
+          specifier.startsWith("hono/") ||
+          specifier.startsWith("@nestjs/"),
       );
       let nextFile: NextRouteFile | null = null;
       if (routeFileCandidate(file.filePath)) {
@@ -1266,7 +1711,9 @@ export async function extractWorkspaceRoutes(
       if (usesFramework || nextFile) candidates.push({ file, nextFile });
     } else if (
       file.language === "python" &&
-      file.importPaths.some((specifier) => /^fastapi(?:\.|$)/.test(specifier))
+      file.importPaths.some((specifier) =>
+        /^(?:fastapi|flask)(?:\.|$)|^django\.(?:urls|conf\.urls)(?:\.|$)/.test(specifier),
+      )
     ) {
       candidates.push({ file, nextFile: null });
     }
@@ -1278,7 +1725,13 @@ export async function extractWorkspaceRoutes(
       const source = sources[offset];
       if (source === null || source === undefined) return;
       if (file.language === "python") {
-        pyFacts.set(file.filePath, extractPythonRouteFacts(source, file.importBindings));
+        const bindings = file.importBindings ?? extractPythonBindings(source);
+        if (file.importPaths.some((specifier) => /^django\./.test(specifier))) {
+          djangoFacts.set(file.filePath, extractDjangoUrlFacts(source, bindings));
+        }
+        if (file.importPaths.some((specifier) => /^(?:fastapi|flask)(?:\.|$)/.test(specifier))) {
+          pyFacts.set(file.filePath, extractPythonRouteFacts(source, bindings));
+        }
         return;
       }
       const facts = extractJsRouteFacts(file.filePath, source);
@@ -1365,18 +1818,24 @@ export async function extractWorkspaceRoutes(
       keys.add(child);
       keys.add(parent);
       const list = incoming.get(child) ?? [];
-      list.push({ parent, prefix: mount.prefix });
+      // A Hono sub-app's own basePath sits under the mount prefix.
+      const [childFile, childName] = child.split("\0") as [string, string];
+      const childOwn = jsFacts.get(childFile)?.express.prefixes.get(childName) ?? "";
+      list.push({ parent, prefix: joinRoutePath(mount.prefix, childOwn) });
       incoming.set(child, list);
     }
   }
-  const prefixes = computeMountPrefixes(keys, incoming);
+  const prefixes = computeMountPrefixes(keys, incoming, (key) => {
+    const [file, name] = key.split("\0") as [string, string];
+    return jsFacts.get(file)?.express.prefixes.get(name) ?? "";
+  });
   for (const [filePath, facts] of jsFacts) {
     for (const route of facts.express.routes) {
       const key = routerKey(filePath, route.receiver);
       const mounted = incoming.has(key) || facts.express.routers.get(route.receiver) === "app";
       for (const prefix of prefixes.get(key) ?? [""]) {
         routes.push({
-          framework: "express",
+          framework: route.framework,
           kind: "handler",
           method: route.method,
           path: joinRoutePath(prefix, route.path),
@@ -1419,7 +1878,7 @@ export async function extractWorkspaceRoutes(
     }
   }
 
-  // FastAPI: routers included across modules.
+  // FastAPI and Flask: routers and blueprints included across modules.
   const resolvePyRef = (fromFile: string, ref: PyRouterRef): string | null => {
     const facts = pyFacts.get(fromFile);
     if (!facts) return null;
@@ -1433,13 +1892,13 @@ export async function extractWorkspaceRoutes(
     const binding = facts.imports.get(ref.base);
     if (!binding) return null;
     const modulePath =
-      binding.imported === "*"
-        ? binding.module
-        : binding.module.endsWith(".")
-          ? `${binding.module}${binding.imported}`
-          : `${binding.module}.${binding.imported}`;
+      binding.imported === "*" ? binding.module : joinModule(binding.module, binding.imported);
     const target = input.resolvePythonModule(fromFile, modulePath);
     return target ? routerKey(target, ref.attr) : null;
+  };
+  const ownPrefix = (key: string): string => {
+    const [file, name] = key.split("\0") as [string, string];
+    return pyFacts.get(file)?.routers.get(name)?.prefix ?? "";
   };
   const pyIncoming = new Map<string, Array<{ parent: string; prefix: string }>>();
   const pyKeys = new Set<string>();
@@ -1448,33 +1907,89 @@ export async function extractWorkspaceRoutes(
     for (const include of facts.includes) {
       const child = resolvePyRef(filePath, include.child);
       if (!child) continue;
+      // FastAPI adds the include prefix in front of the router's own; Flask's url_prefix
+      // replaces the blueprint's own, which applies when the call gives none.
+      const prefix =
+        include.framework === "flask"
+          ? (include.prefix ?? ownPrefix(child))
+          : joinRoutePath(include.prefix ?? "", ownPrefix(child));
       const list = pyIncoming.get(child) ?? [];
-      list.push({ parent: routerKey(filePath, include.parent), prefix: include.prefix });
+      list.push({ parent: routerKey(filePath, include.parent), prefix });
       pyIncoming.set(child, list);
       pyKeys.add(child);
     }
   }
-  const pyPrefixes = computeMountPrefixes(pyKeys, pyIncoming);
+  const pyPrefixes = computeMountPrefixes(pyKeys, pyIncoming, ownPrefix);
   for (const [filePath, facts] of pyFacts) {
     for (const route of facts.routes) {
       const key = routerKey(filePath, route.receiver);
       const router = facts.routers.get(route.receiver);
       const mounted = pyIncoming.has(key) || router?.kind === "app";
-      for (const prefix of pyPrefixes.get(key) ?? [""]) {
+      // Mount prefixes already hold each router's own prefix.
+      for (const prefix of pyPrefixes.get(key) ?? [router?.prefix ?? ""]) {
         routes.push({
-          framework: "fastapi",
+          framework: route.framework,
           kind: "handler",
-          method: route.method,
-          path: joinRoutePath(prefix, router?.prefix ?? "", route.path),
+          method: route.method === "ANY" ? "ANY" : route.method,
+          path: joinRoutePath(prefix, route.path),
           filePath,
           line: route.line,
-          handler: {
+          handler: route.handler ?? {
             kind: "local",
             name: route.className ? `${route.className}.${route.functionName}` : route.functionName,
             line: route.defLine,
           },
           handlerText: route.functionName,
           ...(mounted ? {} : { unmounted: true }),
+          ...(route.expandMethods ? { expandMethods: true } : {}),
+        });
+      }
+    }
+  }
+
+  // Django: URLconfs included into each other.
+  const resolveDjangoInclude = (
+    fromFile: string,
+    include: NonNullable<DjangoPattern["include"]>,
+  ): string | null => {
+    if ("module" in include) return input.resolvePythonModule(fromFile, include.module);
+    const facts = djangoFacts.get(fromFile);
+    const [first, ...rest] = include.dotted.split(".") as [string, ...string[]];
+    const binding = facts?.imports.get(first);
+    if (!binding) return input.resolvePythonModule(fromFile, include.dotted);
+    const base =
+      binding.imported === "*" ? binding.module : joinModule(binding.module, binding.imported);
+    return input.resolvePythonModule(
+      fromFile,
+      rest.length ? joinModule(base, rest.join(".")) : base,
+    );
+  };
+  const djangoIncoming = new Map<string, Array<{ parent: string; prefix: string }>>();
+  for (const [filePath, facts] of djangoFacts) {
+    for (const pattern of facts.patterns) {
+      if (!pattern.include) continue;
+      const child = resolveDjangoInclude(filePath, pattern.include);
+      if (!child || !djangoFacts.has(child)) continue;
+      const list = djangoIncoming.get(child) ?? [];
+      list.push({ parent: filePath, prefix: pattern.route });
+      djangoIncoming.set(child, list);
+    }
+  }
+  const djangoPrefixes = computeMountPrefixes(djangoFacts.keys(), djangoIncoming);
+  for (const [filePath, facts] of djangoFacts) {
+    for (const pattern of facts.patterns) {
+      if (pattern.include) continue;
+      for (const prefix of djangoPrefixes.get(filePath) ?? [""]) {
+        routes.push({
+          framework: "django",
+          kind: "handler",
+          method: "ANY",
+          path: joinRoutePath(prefix, pattern.route),
+          filePath,
+          line: pattern.line,
+          ...(pattern.handler ? { handler: pattern.handler } : {}),
+          ...(pattern.handlerText ? { handlerText: pattern.handlerText } : {}),
+          ...(pattern.expandMethods ? { expandMethods: true } : {}),
         });
       }
     }

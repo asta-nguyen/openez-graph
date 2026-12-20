@@ -188,7 +188,7 @@ Coding agents repeatedly spend context reading the same files. OpenEZ creates a 
 | `code_outline`        | Inspect file AST structure, functions, classes, and symbols with line numbers (~50 tokens)                                                                                    |
 | `code_context`        | Get graph-adjacent context for a symbol or file (limit: 50/workspace, max 200, token-budgeted)                                                                                |
 | `diff_context`        | Analyze git diff changes and retrieve affected AST symbols & caller/callee dependencies                                                                                       |
-| `code_routes`         | Which handler serves a web route (`POST /orders/42`), or every route: Express, Next.js, NestJS, FastAPI                                                                       |
+| `code_routes`         | Which handler serves a web route (`POST /orders/42`), or every route: Express, Hono, Next.js, NestJS, FastAPI, Flask, Django                                                  |
 | `graph_neighbors`     | Inspect nearby graph nodes and edges                                                                                                                                          |
 | `code_impact`         | What a change reaches: callers of callers and subtypes of the given symbols, files or git diff, each once at its shortest distance                                            |
 | `affected_tests`      | Test files to run for a change: tests that call into it, import a changed file, or changed themselves                                                                         |

@@ -34,6 +34,9 @@ export interface RouteGraph {
   edges: Array<{ fromNodeId: string; toNodeId: string; type: string; metadata?: string }>;
 }
 
+/** Methods a class-based view can define, in the order routes list them. */
+const VIEW_METHODS = ["get", "post", "put", "patch", "delete", "head", "options"];
+
 /** Last name segment of a symbol label: `OrdersController.findOne` -> `findOne`. */
 function shortName(label: string): string {
   return label.split(/::|\./).pop() ?? label;
@@ -102,6 +105,19 @@ export async function buildRouteGraph(input: RouteGraphInput): Promise<RouteGrap
         ? { filePath: declaration.filePath, symbolName: handler.name }
         : null;
     }
+    if (handler.kind === "python") {
+      for (const candidate of handler.candidates) {
+        const file = input.resolvePythonModule(declaration.filePath, candidate.module);
+        if (!file) continue;
+        const names = candidate.member
+          ? [`${candidate.name}.${candidate.member}`, `${candidate.name}::${candidate.member}`]
+          : [candidate.name];
+        for (const name of names) {
+          if (has(file, name)) return { filePath: file, symbolName: name };
+        }
+      }
+      return null;
+    }
     const moduleFile = input.resolveModuleSpecifier(declaration.filePath, handler.module);
     if (!moduleFile) return null;
     const base = input.resolveUniqueModuleExport(moduleFile, handler.imported);
@@ -127,7 +143,43 @@ export async function buildRouteGraph(input: RouteGraphInput): Promise<RouteGrap
       files: Set<string>;
     }
   >();
+  /**
+   * A class-based view (`OrderView.as_view()`) whose class defines `get`, `post` and so on
+   * becomes one route per method, each handled by that method.
+   */
+  const expanded: Array<{
+    declaration: RouteDeclaration;
+    resolved: { filePath: string; symbolName: string } | null;
+  }> = [];
   for (const declaration of declarations) {
+    const resolved = resolveHandler(declaration);
+    if (declaration.expandMethods && resolved && declaration.method === "ANY") {
+      const methods: Array<{ method: string; symbolName: string }> = [];
+      for (const method of VIEW_METHODS) {
+        for (const name of [
+          `${resolved.symbolName}.${method}`,
+          `${resolved.symbolName}::${method}`,
+        ]) {
+          if (input.symbolNodeIdsByFileAndName.has(`${resolved.filePath}\0${name}`)) {
+            methods.push({ method: method.toUpperCase(), symbolName: name });
+            break;
+          }
+        }
+      }
+      if (methods.length > 0) {
+        for (const { method, symbolName } of methods) {
+          expanded.push({
+            declaration: { ...declaration, method },
+            resolved: { filePath: resolved.filePath, symbolName },
+          });
+        }
+        continue;
+      }
+    }
+    expanded.push({ declaration, resolved });
+  }
+
+  for (const { declaration, resolved } of expanded) {
     const label = `${declaration.method} ${declaration.path}`;
     const entry = byLabel.get(label) ?? {
       method: declaration.method,
@@ -142,7 +194,6 @@ export async function buildRouteGraph(input: RouteGraphInput): Promise<RouteGrap
         definition.filePath === declaration.filePath && definition.line === declaration.line,
     );
     if (duplicate) continue;
-    const resolved = resolveHandler(declaration);
     const symbol = resolved ? symbolAt(resolved.filePath, resolved.symbolName) : undefined;
     entry.definitions.push({
       framework: declaration.framework,

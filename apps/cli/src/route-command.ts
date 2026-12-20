@@ -22,7 +22,7 @@ export function registerRouteCommands(program: Command): void {
   program
     .command("routes")
     .description(
-      "Find which handler serves a web route ('POST /orders/42'), or list routes (Express, Next.js, NestJS, FastAPI)",
+      "Find which handler serves a web route ('POST /orders/42'), or list routes (Express, Hono, Next.js, NestJS, FastAPI, Flask, Django)",
     )
     .argument(
       "[query...]",
@@ -50,7 +50,7 @@ export function registerRouteCommands(program: Command): void {
             "not_found",
             asked
               ? `No route matches '${asked}'. Try 'openez routes' to list them, or 'openez query'.`
-              : "No routes found. Route detection covers Express, Next.js, NestJS and FastAPI.",
+              : "No routes found. Route detection covers Express, Hono, Next.js, NestJS, FastAPI, Flask and Django.",
             { query },
           );
         }
