@@ -44,7 +44,16 @@ import {
   LOCAL_EMBEDDING_MODELS,
 } from "@openez-graph/core";
 
+import { registerGraphCommands } from "./graph-commands";
 import { registerMemoryCommands } from "./memory-command";
+import {
+  failQuery,
+  otherDefinitionLines,
+  positiveInteger,
+  printQueryResult,
+  quietly,
+  resolveReadWorkspace,
+} from "./query-output";
 import { setupProjectRoot } from "./setup-config";
 
 let cliDir: string;
@@ -506,46 +515,10 @@ program
     console.log(report.formattedSummary);
   });
 
-// ── openez query / openez callers ──
-// Shell fallbacks for agents whose MCP server is not loaded. Both bring the index up to date
-// first, like the MCP tools do, and print only the answer on stdout.
-
-/** The workspace that holds `targetPath` (or the current directory), or exit with a hint. */
-async function resolveReadWorkspace(targetPath?: string) {
-  const start = path.resolve(targetPath ?? process.cwd());
-  const workspace = await findRegisteredWorkspace(start);
-  if (!workspace) {
-    console.error(
-      `Error: ${start} is not in an OpenEZ workspace. Run 'openez init' there, or use grep instead.`,
-    );
-    process.exit(1);
-  }
-  return workspace;
-}
-
-/** Runs `work` with indexing and retrieval progress logs muted unless `verbose`. */
-async function quietly<T>(verbose: boolean, work: () => Promise<T>): Promise<T> {
-  if (verbose) return work();
-  const write = process.stderr.write.bind(process.stderr);
-  const error = console.error;
-  process.stderr.write = (() => true) as typeof process.stderr.write;
-  console.error = () => {};
-  try {
-    return await work();
-  } finally {
-    process.stderr.write = write;
-    console.error = error;
-  }
-}
-
-function positiveInteger(value: string, flag: string): number {
-  const parsed = Number(value);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
-    console.error(`Error: ${flag} must be a positive integer, got '${value}'`);
-    process.exit(1);
-  }
-  return parsed;
-}
+// ── openez query / callers / callees / outline / context ──
+// Shell fallbacks for agents whose MCP server is not loaded. Each brings the index up to date
+// first, like the MCP tools do, and prints only the answer on stdout. Output, --json and exit
+// codes follow query-output.ts; callees, outline and context live in graph-commands.ts.
 
 program
   .command("query")
@@ -558,8 +531,8 @@ program
   .option("-j, --json", "print the full result as JSON")
   .option("-v, --verbose", "show indexing and retrieval logs")
   .action(async (questionParts: string[], options) => {
-    const maxTokens = positiveInteger(options.maxTokens, "--max-tokens");
-    const workspace = await resolveReadWorkspace(options.path);
+    const maxTokens = positiveInteger(options.maxTokens, "--max-tokens", options);
+    const workspace = await resolveReadWorkspace(options.path, options);
     const result = await quietly(Boolean(options.verbose), async () => {
       await indexWorkspace({ workspaceId: workspace.id, mode: "incremental" });
       return codeQuery({
@@ -569,11 +542,12 @@ program
         ensureGraph: ensureGraphReady,
       });
     });
-    if (options.json) {
-      console.log(JSON.stringify(result, null, 2));
-      return;
+    if (!result.answerContext && result.sources.length === 0) {
+      failQuery(options, "not_found", "No results. Try other words, or grep for exact strings.", {
+        query: questionParts.join(" "),
+      });
     }
-    console.log(result.answerContext || "No results. Try other words, or grep for exact strings.");
+    printQueryResult(options, result, result.answerContext);
   });
 
 program
@@ -585,8 +559,8 @@ program
   .option("-j, --json", "print JSON")
   .option("-v, --verbose", "show indexing logs")
   .action(async (symbol: string, options) => {
-    const limit = Math.min(200, positiveInteger(options.limit, "--limit"));
-    const workspace = await resolveReadWorkspace(options.path);
+    const limit = Math.min(200, positiveInteger(options.limit, "--limit", options));
+    const workspace = await resolveReadWorkspace(options.path, options);
     const card = await quietly(Boolean(options.verbose), async () => {
       await indexWorkspace({ workspaceId: workspace.id, mode: "incremental" });
       await ensureGraphReady(workspace.id);
@@ -599,8 +573,12 @@ program
       });
     });
     if (!card) {
-      console.error(`No symbol '${symbol}' in the index. Try 'openez query ${symbol}'.`);
-      process.exit(1);
+      failQuery(
+        options,
+        "not_found",
+        `No symbol '${symbol}' in the index. Try 'openez query ${symbol}'.`,
+        { symbol },
+      );
     }
     // Top-level code that calls several times is listed once per call site.
     const callers = card.callers.flatMap((caller) =>
@@ -615,52 +593,50 @@ program
         ...(caller.overloads ? { overloads: caller.overloads } : {}),
       })),
     );
-    if (options.json) {
-      console.log(
-        JSON.stringify(
-          {
-            symbol: card.symbol.label,
-            definition: card.definition,
-            total: card.totalCallers,
-            callers,
-            ...(card.otherDefinitions.length > 0
-              ? { definitionCount: card.definitionCount, otherDefinitions: card.otherDefinitions }
-              : {}),
-          },
-          null,
-          2,
-        ),
-      );
-      return;
-    }
-    const where = `${card.definition.path}:${card.definition.startLine ?? "?"}`;
-    const shown =
-      card.callers.length < card.totalCallers
-        ? `${card.callers.length} of ${card.totalCallers}`
-        : `${card.totalCallers}`;
-    console.log(
-      `${card.symbol.label} (${where}): ${shown} caller${card.totalCallers === 1 ? "" : "s"}, ${callers.length} call site${callers.length === 1 ? "" : "s"}`,
+    // Several symbols share the name: the most-called one is shown, the rest are listed, and
+    // the exit code is 3 so a script never takes the one listed for the only one.
+    const ambiguous = card.otherDefinitions.length > 0;
+    printQueryResult(
+      options,
+      {
+        symbol: card.symbol.label,
+        definition: card.definition,
+        total: card.totalCallers,
+        callers,
+        ...(ambiguous
+          ? {
+              ambiguous: true,
+              definitionCount: card.definitionCount,
+              otherDefinitions: card.otherDefinitions,
+            }
+          : {}),
+      },
+      () => {
+        const where = `${card.definition.path}:${card.definition.startLine ?? "?"}`;
+        const shown =
+          card.callers.length < card.totalCallers
+            ? `${card.callers.length} of ${card.totalCallers}`
+            : `${card.totalCallers}`;
+        const lines = [
+          `${card.symbol.label} (${where}): ${shown} caller${card.totalCallers === 1 ? "" : "s"}, ${callers.length} call site${callers.length === 1 ? "" : "s"}`,
+          ...callers.map(
+            (caller) =>
+              `${caller.path ?? "?"}:${caller.line ?? "?"} ${caller.label}${caller.overloads ? ` (fits ${caller.overloads} overloads)` : ""}`,
+          ),
+        ];
+        if (ambiguous) {
+          lines.push(
+            "",
+            ...otherDefinitionLines(symbol, card.definitionCount, card.otherDefinitions),
+          );
+        }
+        return lines.join("\n");
+      },
+      { ambiguous },
     );
-    for (const caller of callers)
-      console.log(
-        `${caller.path ?? "?"}:${caller.line ?? "?"} ${caller.label}${caller.overloads ? ` (fits ${caller.overloads} overloads)` : ""}`,
-      );
-    if (card.otherDefinitions.length > 0) {
-      // Several symbols share the name: never let the one listed pass for the only one.
-      console.log(
-        `\n${card.definitionCount} symbols match '${symbol}'; the others (pass path:line to pick one):`,
-      );
-      for (const other of card.otherDefinitions) {
-        const span =
-          other.startLine && other.endLine && other.endLine !== other.startLine
-            ? `${other.startLine}-${other.endLine}`
-            : String(other.startLine ?? "?");
-        console.log(`${other.path ?? "?"}:${span} ${other.label ?? ""}`);
-      }
-      if (card.definitionCount > card.otherDefinitions.length + 1)
-        console.log(`… ${card.definitionCount - card.otherDefinitions.length - 1} more`);
-    }
   });
+
+registerGraphCommands(program);
 
 // ── openez memory list / rm ──
 

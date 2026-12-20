@@ -53,6 +53,9 @@ export const CLAUDE_ALLOWED_TOOLS = [
   ].map((tool) => `mcp__${MCP_SERVER_LABEL}__${tool}`),
   "Bash(openez query *)",
   "Bash(openez callers *)",
+  "Bash(openez callees *)",
+  "Bash(openez outline *)",
+  "Bash(openez context *)",
 ];
 
 /** Adds the OpenEZ allow rules to `permissions.allow`, keeping every other rule. */
@@ -118,7 +121,7 @@ export async function setupClaude(rootPath: string): Promise<void> {
     `  Hooks:   ${hookSettingsPath} (code_query reminder before each prompt and before grep)`,
   );
   console.log(
-    `  Allow:   ${userSettingsPath} (${addedRules.length > 0 ? `added ${addedRules.length} rules` : "rules already present"}: read-only OpenEZ tools, openez query/callers)`,
+    `  Allow:   ${userSettingsPath} (${addedRules.length > 0 ? `added ${addedRules.length} rules` : "rules already present"}: read-only OpenEZ tools, openez query/callers/callees/outline/context)`,
   );
   console.log("");
   console.log("Restart Claude Code or open a new session for the changes to take effect.");

@@ -51,12 +51,22 @@ openez reindex [path]
 openez watch [path]
 openez status [path]
 openez diff [ref]
+openez query "<question>"   code_query from the shell
+openez callers <symbol>     callers with call-site lines
+openez callees <symbol>     symbols it calls
+openez outline <file>       code_outline from the shell
+openez context <symbol>     code_context from the shell (--json for snippets)
 openez list
 openez remove [path]        remove workspace from registry and delete its .openez data dir (--id, -y; alias: rm)
 openez prune                list registry entries whose directory is gone (e.g. deleted worktrees); -y removes them
 openez serve --mcp
 openez setup codex
 ```
+
+The query commands (`query`, `callers`, `callees`, `outline`, `context`) share their output rules in
+`apps/cli/src/query-output.ts`: `--json` prints one JSON document on stdout, errors included, and the
+exit code is `0` answered, `1` error, `2` not found, `3` ambiguous (best match printed, others listed).
+New graph query commands should use the same helpers.
 
 Do not bias new work toward `--workspace`, `main-project`, or pinned single-workspace assumptions.
 

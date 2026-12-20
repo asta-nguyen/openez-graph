@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `openez callees <symbol>`, `openez outline <file>` and `openez context <symbol>`, the shell versions of the callee list, `code_outline` and `code_context`, so subagents and agents without the MCP tools can reach the same graph answers. `openez setup` names them in the instructions block, and `openez setup claude` allows them without a prompt.
+- The query commands (`query`, `callers`, `callees`, `outline`, `context`) share one set of output rules. With `--json` they print a single JSON document on stdout, errors included (`{"error": {"code": ..., "message": ...}}`). They exit with `2` when nothing matches and `3` when several symbols match a name (the most-called one is printed with the others listed; pass `path:line` to pick one). Before, `openez callers` exited `1` when nothing matched and `0` for an ambiguous name, and `openez query` exited `0` with no results.
 - A focus view on the graph page. Type a file path or symbol name in the search box and press Enter, or choose **Show neighbours** on a selected node, to see that node with its direct neighbours; **2 hops** widens it. The view's address can be bookmarked or shared (`?focus=...&depth=2`).
 
 ### Fixed

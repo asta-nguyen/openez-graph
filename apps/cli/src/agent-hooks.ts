@@ -60,7 +60,7 @@ try {
       "UserPromptSubmit",
       "[OpenEZ] Indexed project: for code questions call the openez code_query MCP tool first " +
         "(a symbol name or 'what calls X' returns definition, callers and callees). Without the " +
-        "MCP tools, run: openez query \\"<question>\\" or openez callers <symbol>.",
+        "MCP tools, run: openez query \\"<question>\\", openez callers|callees <symbol> or openez outline <file>.",
     );
   }
 } catch {}
