@@ -271,9 +271,7 @@ function identifierName(node: AstNode | undefined | null): string | null {
 
 function memberName(node: AstNode | undefined | null): string | null {
   if (!node || node.computed) return null;
-  return (
-    identifierName(node.property) ?? (node.property?.type === "PrivateIdentifier" ? null : null)
-  );
+  return identifierName(node.property);
 }
 
 /** An expression that can be a request handler (not an options object or a string). */
@@ -589,6 +587,22 @@ export function extractJsRouteFacts(relativePath: string, source: string): JsRou
       current = unwrapExpression(callee.object);
     }
   };
+  /**
+   * Locals made by another package (`const redis = createClient()`, `new Redis()`,
+   * `axios.create()`): their `.get("/key", fn)` is a client call, not a route.
+   */
+  const packageClients = new Set<string>();
+  const createdByPackage = (init: AstNode | undefined): boolean => {
+    let target = unwrapExpression(init);
+    if (target?.type === "AwaitExpression") target = unwrapExpression(target.argument);
+    if (target?.type !== "CallExpression" && target?.type !== "NewExpression") return false;
+    let callee = unwrapExpression(target.callee);
+    while (callee?.type === "MemberExpression") callee = unwrapExpression(callee.object);
+    const binding = callee ? imports.get(identifierName(callee) ?? "") : undefined;
+    return Boolean(
+      binding && binding.module !== "express" && !/^(?:\.|\/|@\/|~\/|#)/.test(binding.module),
+    );
+  };
   /** Router-creating calls at the base of a chain -> the name the router is known by. */
   const chainedRouters = new Map<AstNode | undefined, string>();
   /** Registers `const api = Router().use(...)` or `export default Router().use(...)`. */
@@ -604,7 +618,9 @@ export function extractJsRouteFacts(relativePath: string, source: string): JsRou
   walk(program, (node) => {
     if (importsExpress && node.type === "VariableDeclarator") {
       const name = identifierName(node.id);
-      if (name) noteRouter(name, node.init);
+      if (name && !noteRouter(name, node.init) && createdByPackage(node.init)) {
+        packageClients.add(name);
+      }
       return;
     }
     if (importsExpress && node.type === "ExportDefaultDeclaration") {
@@ -686,7 +702,12 @@ export function extractJsRouteFacts(relativePath: string, source: string): JsRou
         const routePath = stringValue(args[0]);
         if (routePath === null || !(routePath.startsWith("/") || routePath === "*")) return;
         // An imported receiver (`axios.get("/x", options)`) is a client, not a router.
-        if (imports.has(receiver) && !express.routers.has(receiver)) return;
+        if (
+          (imports.has(receiver) || packageClients.has(receiver)) &&
+          !express.routers.has(receiver)
+        ) {
+          return;
+        }
         addExpressRoute(receiver, property, routePath, args.slice(1), lineOf(node.start));
         return;
       }

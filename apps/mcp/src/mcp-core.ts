@@ -46,7 +46,7 @@ import { SERVER_INSTRUCTIONS } from "./server-instructions";
 const MIN_RESPONSE_TOKENS = 32;
 
 const ROUTES_NOT_FOUND_HINT =
-  "No matching route. Route detection covers Express, Next.js, NestJS and FastAPI with string-literal paths; for other frameworks use code_query.";
+  "No matching route. Route detection covers Express, Next.js, NestJS and FastAPI; for other frameworks, or paths built at runtime, use code_query.";
 
 const codeQuerySchema = z.object({
   workspaceIds: z.array(z.string()).optional(),

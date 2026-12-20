@@ -123,6 +123,11 @@ function writeExpressApp() {
     "express-api/src/client.ts",
     'import axios from "axios";\nexport function load() { return axios.get("/api/orders", { timeout: 5 }); }\n',
   );
+  // A cache client made by another package is not a router, even next to express.
+  write(
+    "express-api/src/cache.ts",
+    'import express from "express";\nimport { createClient } from "redis";\nconst redis = createClient();\nredis.get("/cache-key", () => {});\nexport const app = express();\n',
+  );
   // CommonJS, mounted with an inline require.
   write(
     "express-api/legacy/server.js",
