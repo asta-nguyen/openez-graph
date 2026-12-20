@@ -20,7 +20,7 @@ import {
 } from "../apps/cli/src/setup-instructions";
 import {
   parseSha256Sums,
-  isReleaseVersion,
+  isUpgradeVersion,
   releaseArchiveName,
   replaceExecutable,
   upgradePlan,
@@ -467,7 +467,7 @@ describe("openez upgrade", () => {
 
   test("accepts only plain release versions for upgrade", () => {
     for (const version of ["1.11.0", "1.11.0-beta.2", "1.0.0+build.5", "10.20.30-rc.1+sha.abc"]) {
-      expect(`${version}: ${isReleaseVersion(version)}`).toBe(`${version}: true`);
+      expect(`${version}: ${isUpgradeVersion(version)}`).toBe(`${version}: true`);
     }
     for (const version of [
       "v1.11.0",
@@ -481,7 +481,7 @@ describe("openez upgrade", () => {
       "1.0.0-",
       "",
     ]) {
-      expect(`${version}: ${isReleaseVersion(version)}`).toBe(`${version}: false`);
+      expect(`${version}: ${isUpgradeVersion(version)}`).toBe(`${version}: false`);
     }
   });
 

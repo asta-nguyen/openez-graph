@@ -43,7 +43,7 @@ export function releaseArchiveName(
 const RELEASE_VERSION =
   /^\d{1,9}\.\d{1,9}\.\d{1,9}(?:-[0-9A-Za-z.-]{1,64})?(?:\+[0-9A-Za-z.-]{1,64})?$/;
 
-export function isReleaseVersion(version: string): boolean {
+export function isUpgradeVersion(version: string): boolean {
   return RELEASE_VERSION.test(version) && !version.includes("..");
 }
 
@@ -58,8 +58,9 @@ export function parseSha256Sums(text: string): Record<string, string> {
 }
 
 /** The version of the latest GitHub release, from the redirect of /releases/latest. */
-async function latestGithubVersion(): Promise<string> {
+async function latestGithubVersion(init: RequestInit = {}): Promise<string> {
   const response = await fetch(`https://github.com/${REPO}/releases/latest`, {
+    ...init,
     redirect: "manual",
   });
   const location = response.headers.get("location") ?? response.url;
@@ -69,18 +70,22 @@ async function latestGithubVersion(): Promise<string> {
 }
 
 /** The version npm installs as `latest`. */
-async function latestNpmVersion(): Promise<string> {
-  const response = await fetch(`https://registry.npmjs.org/${NPM_PACKAGE}/latest`);
+async function latestNpmVersion(init: RequestInit = {}): Promise<string> {
+  const response = await fetch(`https://registry.npmjs.org/${NPM_PACKAGE}/latest`, init);
   if (!response.ok) throw new Error(`npm registry answered ${response.status} for ${NPM_PACKAGE}.`);
   const body = (await response.json()) as { version?: string };
   if (!body.version) throw new Error(`npm registry gave no version for ${NPM_PACKAGE}.`);
   return body.version;
 }
 
-async function latestVersionFor(install: InstallInfo): Promise<string> {
+/** The latest version for this channel; `init` passes options such as an abort signal to fetch. */
+export async function latestVersionFor(
+  install: InstallInfo,
+  init: RequestInit = {},
+): Promise<string> {
   return install.channel === "npm" || install.channel === "npx"
-    ? latestNpmVersion()
-    : latestGithubVersion();
+    ? latestNpmVersion(init)
+    : latestGithubVersion(init);
 }
 
 async function download(url: string, file: string): Promise<void> {
@@ -169,7 +174,7 @@ export function replaceExecutable(next: string, target: string): void {
 
 /** Downloads, verifies and installs the standalone executable of `version` over `target`. */
 export async function installReleaseBinary(version: string, target: string): Promise<void> {
-  if (!isReleaseVersion(version)) throw new Error(`'${version}' is not a release version.`);
+  if (!isUpgradeVersion(version)) throw new Error(`'${version}' is not a release version.`);
   const archive = releaseArchiveName();
   if (!archive) {
     throw new Error(
@@ -297,12 +302,12 @@ export function registerUpgradeCommand(program: Command, currentVersion: string)
     .action(async (options: { check?: boolean; to?: string }) => {
       const install = currentInstall();
       const requested = options.to?.replace(/^v/, "");
-      if (requested !== undefined && !isReleaseVersion(requested)) {
+      if (requested !== undefined && !isUpgradeVersion(requested)) {
         console.error(`Error: '${options.to}' is not a version such as 1.10.0.`);
         process.exit(1);
       }
       const target = requested ?? (await latestVersionFor(install));
-      if (!isReleaseVersion(target)) {
+      if (!isUpgradeVersion(target)) {
         console.error(
           `Error: the latest version was reported as '${target}', which is not a release version; not upgrading.`,
         );

@@ -10,6 +10,7 @@ import {
 import { resolveCliInvocation } from "./resolve-cli";
 import {
   MCP_SERVER_LABEL,
+  assertInsideProject,
   assertJsonConfigsReadable,
   removeJsonMcpServer,
   resolveProjectDir,
@@ -120,6 +121,7 @@ export async function setupClaude(
     userSettingsPath,
     getClaudeHookSettingsPath(resolvedPath),
   );
+  assertInsideProject(resolvedPath, getClaudeHookSettingsPath(resolvedPath));
   upsertJsonMcpServer(configPath, "mcpServers", { type: "stdio", command, args, env: {} }, label);
 
   const removedLegacy = removeJsonMcpServer(legacyPath, "mcpServers", label);

@@ -195,7 +195,15 @@ export interface EmbeddingConfigResponse {
   dbOverrides: string[];
 }
 
+/** A newer openez release and the command that installs it (GET /api/update). */
+export interface UpdateNotice {
+  current: string;
+  latest: string;
+  command: string;
+}
+
 export const api = {
+  getUpdateNotice: () => request<{ notice: UpdateNotice | null }>("/update"),
   getDashboard: () => request<DashboardSnapshot>("/dashboard"),
   listWorkspaces: () => request<{ ok: boolean; data: WorkspaceListItem[] }>("/workspaces"),
   getWorkspace: (id: string) =>

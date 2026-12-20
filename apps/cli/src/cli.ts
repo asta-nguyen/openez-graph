@@ -71,6 +71,8 @@ import { registerPromptHookCommand } from "./prompt-hook-command";
 import { registerRouteCommands } from "./route-command";
 import { registerUninstallCommand } from "./uninstall-command";
 import { registerUpgradeCommand } from "./upgrade-command";
+import { checkForUpdate, formatUpdateNotice, wantsUpdateNotice } from "./update-check";
+import { currentInstall } from "./install-channel";
 
 let cliDir: string;
 try {
@@ -442,7 +444,17 @@ program
       process.env.API_PORT = String(port);
       const { serve } = await import("@hono/node-server");
       const { createWebServer } = await import("./web-server");
-      const app = createWebServer({ port });
+      const install = currentInstall();
+      const app = createWebServer({
+        port,
+        // The dashboard asks once per page load; the lookup itself runs at most once a day.
+        updateNotice: async () => {
+          const status = await checkForUpdate({ current: pkg.version, install, timeoutMs: 3000 });
+          return status.state === "outdated"
+            ? { current: status.current, latest: status.latest, command: status.command }
+            : null;
+        },
+      });
       serve({ fetch: app.fetch, hostname: "127.0.0.1", port }, (info) => {
         console.log(`OpenEZ Graph web dashboard:`);
         console.log(`  http://${info.address}:${info.port}`);
@@ -1162,6 +1174,31 @@ setup
     const { setupCopilot } = await import("./setup-copilot");
     await setupCopilot(targetPath);
   });
+
+// ── New-version notice ──
+// A person at a terminal gets one line on stderr after the command when a newer release is out.
+// The lookup runs alongside the command, at most once a day (update-check.ts), and is skipped for
+// JSON output, servers, agent hooks, CI and OPENEZ_NO_UPDATE_CHECK=1.
+let updateNotice: Promise<string | null> | null = null;
+program.hook("preAction", (_program, actionCommand) => {
+  const commandPath: string[] = [];
+  for (let command: Command | null = actionCommand; command && command !== program; ) {
+    commandPath.unshift(command.name());
+    command = command.parent;
+  }
+  if (!wantsUpdateNotice(commandPath, actionCommand.opts(), process.stderr.isTTY)) return;
+  updateNotice = checkForUpdate({
+    current: pkg.version,
+    install: currentInstall(),
+    timeoutMs: 1200,
+  }).then(formatUpdateNotice);
+});
+program.hook("postAction", async () => {
+  const line = await updateNotice;
+  // process.stderr.write, not console.error: Bun colors console.error red on a terminal, and this
+  // is a notice, not an error.
+  if (line) process.stderr.write(`\n${line}\n`);
+});
 
 program.parseAsync(process.argv).catch((error) => {
   // Print only the message: the error is usually the user's to fix (a config file setup refused to
