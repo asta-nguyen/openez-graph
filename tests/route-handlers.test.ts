@@ -513,7 +513,8 @@ describe("route lookup for agents", () => {
         handler: {
           label: "InvoicesController.create",
           path: "nest/src/invoices/invoices.controller.ts",
-          startLine: 11,
+          // The symbol's range starts at its decorator.
+          startLine: 10,
         },
       });
 

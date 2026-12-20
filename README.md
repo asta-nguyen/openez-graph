@@ -300,8 +300,8 @@ through.
 
 ## Supported content
 
-- TypeScript and JavaScript: rich AST indexing with Rust-based `oxc-parser`
-- Vue, Svelte and Astro components: their script blocks (Vue `<script>`/`<script setup>`, Svelte module and instance scripts, Astro frontmatter and `<script>` tags) get the same symbols, imports and call edges as TypeScript and JavaScript, with the file's own line numbers; `.ts`/`.js` files that import a component link to it. Template and style markup stays searchable text
+- TypeScript and JavaScript: rich AST indexing with Rust-based `oxc-parser`; JSX component tags (`<Button />`) link like calls
+- Vue, Svelte and Astro components: their script blocks (Vue `<script>`/`<script setup>`, Svelte module and instance scripts, Astro frontmatter and `<script>` tags) get the same symbols, imports and call edges as TypeScript and JavaScript, with the file's own line numbers; `.ts`/`.js` files that import a component link to it, and component tags, event handlers and calls in templates link to what the script imports or defines. Template and style markup stays searchable text
 - Python, Go, Rust, Ruby, C++, C#, and Java: language-aware AST parsing with optional native acceleration and unique in-workspace call resolution; Python, Go, Rust, and Ruby also have regex fallback
 - Zig and PHP: AST parsing with tree-sitter WASM grammars, file import edges (`@import`, `require`/`include`), and unique in-workspace call resolution (Zig calls through `std` are never linked)
 - C (`.c`): AST parsing with the tree-sitter C grammar, `#include "..."` import edges and unique in-workspace call resolution; `.h` headers are parsed as C++
@@ -309,6 +309,7 @@ through.
 - Dart: AST parsing with a vendored tree-sitter WASM grammar, `import`/`part` edges (`package:<name>/...` resolves to that package's `lib/`), and unique in-workspace call resolution limited to what the calling file imports, directly or through `export`
 - SQL (`.sql`): each `CREATE` table, view, function, procedure, trigger, index, type, sequence, schema or package is a symbol with its own lines, as is `ALTER VIEW/FUNCTION/PROCEDURE/TRIGGER`, all found by name (`orders`, `dbo.ArchiveOrders`); the rest of the file is searchable text. No call edges between SQL symbols
 - CoffeeScript, Slim, CSS, SCSS, SASS, LESS, and Haml: scanned and chunked via fallback parser
+- Angular: `@Component` classes link to their `templateUrl`/style files, template calls (`(click)="save()"`, `{{ total() }}`) link to the component's methods, and `<app-cart>` tags link to the component with that selector; decorators such as `@Injectable` are kept on symbols and found by `code_query "@Injectable"`
 - HTML, Razor (`.razor`, `.cshtml`), XAML, `.csproj`, XML, Gradle, Protocol Buffers, shell scripts and `Dockerfile`: searchable text in line windows with line numbers, no symbols
 - YAML, JSON, and TOML: structure-aware chunks
 - Markdown: section-oriented chunks
