@@ -93,6 +93,8 @@ export interface QueryMetrics {
   totalFilesScanned: number;
   avgTokensPerQuery: number;
   workspaceId: string | null;
+  /** Name of the workspace the numbers belong to. */
+  workspaceName?: string;
   recentQueries: Array<{
     id: string;
     query: string;
@@ -267,7 +269,9 @@ export const api = {
     }),
   deleteMemory: (id: string) => request<{ ok: boolean }>(`/memories/${id}`, { method: "DELETE" }),
   getMetrics: (workspaceId?: string) =>
-    request<QueryMetrics>(workspaceId ? `/metrics?workspaceId=${workspaceId}` : "/metrics"),
+    request<QueryMetrics>(
+      workspaceId ? `/metrics?workspaceId=${encodeURIComponent(workspaceId)}` : "/metrics",
+    ),
   getEmbeddingConfig: () => request<EmbeddingConfigResponse>("/settings/embedding"),
   updateEmbeddingConfig: (
     input: Partial<{
