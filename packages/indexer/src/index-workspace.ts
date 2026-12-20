@@ -110,7 +110,7 @@ export function isSyntacticSelfCall(
   return SELF_RECEIVERS.has(receiver) && member === callerMember && caller.includes(".");
 }
 
-const PARSER_VERSION_OXC = "oxc-v9";
+const PARSER_VERSION_OXC = "oxc-v10";
 const PARSER_VERSION_NATIVE = "native-v14";
 const PARSER_VERSION_FALLBACK = "fallback-v15";
 /** Dart `export 'src/client.dart' show Client;` → the exported library. */

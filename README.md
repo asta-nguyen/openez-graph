@@ -271,8 +271,8 @@ through.
 
 ## Supported content
 
-- TypeScript and JavaScript: rich AST indexing with Rust-based `oxc-parser`
-- Vue, Svelte and Astro components: their script blocks (Vue `<script>`/`<script setup>`, Svelte module and instance scripts, Astro frontmatter and `<script>` tags) get the same symbols, imports and call edges as TypeScript and JavaScript, with the file's own line numbers; `.ts`/`.js` files that import a component link to it. Template and style markup stays searchable text
+- TypeScript and JavaScript: rich AST indexing with Rust-based `oxc-parser`; JSX component tags (`<Button />`) link like calls
+- Vue, Svelte and Astro components: their script blocks (Vue `<script>`/`<script setup>`, Svelte module and instance scripts, Astro frontmatter and `<script>` tags) get the same symbols, imports and call edges as TypeScript and JavaScript, with the file's own line numbers; `.ts`/`.js` files that import a component link to it, and component tags, event handlers and calls in templates link to what the script imports or defines. Template and style markup stays searchable text
 - Python, Go, Rust, Ruby, C++, C#, and Java: language-aware AST parsing with optional native acceleration and unique in-workspace call resolution; Python, Go, Rust, and Ruby also have regex fallback
 - Zig and PHP: AST parsing with tree-sitter WASM grammars, file import edges (`@import`, `require`/`include`), and unique in-workspace call resolution (Zig calls through `std` are never linked)
 - C (`.c`): AST parsing with the tree-sitter C grammar, `#include "..."` import edges and unique in-workspace call resolution; `.h` headers are parsed as C++

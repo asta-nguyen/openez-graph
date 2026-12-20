@@ -423,6 +423,35 @@ function extractClassMethods(classNode: OxcNode, className: string, source: stri
   return methods;
 }
 
+/**
+ * The component a JSX tag names: `Button`, `Form.Field`. Null for an HTML or
+ * SVG element (`div`, `svg:rect`) and for `this.X` tags.
+ */
+function jsxComponentName(name: OxcNode | undefined): string | null {
+  if (!name) return null;
+  if (name.type === "JSXIdentifier") {
+    return typeof name.name === "string" && /^[A-Z]/.test(name.name) ? name.name : null;
+  }
+  if (name.type === "JSXMemberExpression") {
+    const object = jsxMemberPath(name.object as OxcNode | undefined);
+    const property = (name.property as OxcNode | undefined)?.name;
+    return object && typeof property === "string" ? `${object}.${property}` : null;
+  }
+  return null;
+}
+
+function jsxMemberPath(node: OxcNode | undefined): string | null {
+  if (node?.type === "JSXIdentifier" && typeof node.name === "string" && node.name !== "this") {
+    return node.name;
+  }
+  if (node?.type === "JSXMemberExpression") {
+    const object = jsxMemberPath(node.object as OxcNode | undefined);
+    const property = (node.property as OxcNode | undefined)?.name;
+    return object && typeof property === "string" ? `${object}.${property}` : null;
+  }
+  return null;
+}
+
 // ── Vue Options API ──
 
 /** Keys that mark a plain object literal as Vue component options. */
@@ -1327,6 +1356,21 @@ function extractCalls(
             (callee.object as OxcNode | undefined)?.type === "Identifier")
             ? calleeName(callee)
             : null;
+        if (name) {
+          callExpressions.push({
+            callerName: symbol.name,
+            calleeName: name,
+            start: current.start,
+            ...(inScope(name.split(".")[0]) ? { shadowedLocal: true } : {}),
+          });
+          calledIdentifiers.add(name);
+        }
+      }
+
+      // `<Button />` / `<Form.Field>` renders a component: link it like a call
+      // so a component lists where it is used. Lower-case tags are elements.
+      if (current.type === "JSXOpeningElement") {
+        const name = jsxComponentName(current.name as OxcNode | undefined);
         if (name) {
           callExpressions.push({
             callerName: symbol.name,
