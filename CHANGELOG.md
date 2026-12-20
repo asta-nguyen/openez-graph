@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The dashboard's graph page opens on a file-level view: each indexed file and the imports between them, without symbols. On the OpenEZ repository that is 390 nodes instead of 2,433, so large projects no longer end up as one tangled ball. When a project has more files than the page can draw, the most connected ones are kept. **Full graph** in the page header switches back to every node type.
+- The graph page no longer freezes while a large graph lays itself out: the layout runs in a background worker and the graph fills in as it settles, so panning, zooming and the controls keep working.
+- When a graph has more nodes or edges than the page can draw (25,000 nodes, 75,000 edges), the most connected nodes and the edges between them are kept. Before, the full view kept every file and then whichever symbols were indexed last, so hubs could drop out.
 
 ### Added
 

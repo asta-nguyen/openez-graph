@@ -146,6 +146,25 @@ describe("GET /api/workspaces/:id/graph", () => {
   });
 });
 
+describe("graph cap", () => {
+  it("keeps the most connected nodes and the edges between them in the full view", async () => {
+    const { body } = await getGraph("?view=full&limit=2");
+
+    // util.ts and helper both have three edges; files sort before symbols on a tie.
+    expect(body.nodes.map((node) => node.label)).toEqual(["src/util.ts", "helper"]);
+    expect(edgeLabels(body)).toEqual(["src/util.ts -defines-> helper"]);
+    expect(body.totalNodes).toBe(7);
+  });
+
+  it("keeps the edges between the best connected nodes when edges are capped", async () => {
+    const { body } = await getGraph("?view=full&edgeLimit=1");
+
+    expect(body.nodes).toHaveLength(7);
+    // Of all edges, util.ts -> helper is the one whose weaker end has the highest degree (3).
+    expect(edgeLabels(body)).toEqual(["src/util.ts -defines-> helper"]);
+  });
+});
+
 describe("GET /api/workspaces/:id/graph/focus", () => {
   it("returns a symbol with its direct neighbours", async () => {
     const { status, body } = await getGraph("/focus?node=helper");

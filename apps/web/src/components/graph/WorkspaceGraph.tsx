@@ -1,18 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useCallback } from "react";
-import {
-  forceSimulation,
-  forceManyBody,
-  forceLink,
-  forceCenter,
-  forceCollide,
-  forceX,
-  forceY,
-  type Simulation,
-  type SimulationNodeDatum,
-} from "d3-force";
 import { getNodeColor, getEdgeColor } from "../../lib/utils";
+import { LARGE_GRAPH_NODES } from "./graph-layout";
+import { startLayout, type LayoutHandle } from "./graph-layout-client";
 
 export interface GraphNodeData {
   id: string;
@@ -43,7 +34,11 @@ export interface WorkspaceGraphProps {
   className?: string;
 }
 
-interface SimNode extends SimulationNodeDatum {
+interface SimNode {
+  /** Position in the node list the layout works on. */
+  index: number;
+  x?: number;
+  y?: number;
   id: string;
   label: string;
   type: string;
@@ -104,7 +99,7 @@ export function WorkspaceGraph({
 }: WorkspaceGraphProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const simRef = useRef<Simulation<SimNode, SimEdge> | null>(null);
+  const layoutRef = useRef<LayoutHandle | null>(null);
   const simNodesRef = useRef<SimNode[]>([]);
   const simEdgesRef = useRef<SimEdge[]>([]);
   const neighborSetRef = useRef<Set<string> | null>(null);
@@ -137,8 +132,8 @@ export function WorkspaceGraph({
       edgeBucketsRef.current = new Map();
       hoverNeighborSetRef.current = null;
       dirtyRef.current = true;
-      simRef.current?.stop();
-      simRef.current = null;
+      layoutRef.current?.dispose();
+      layoutRef.current = null;
       return;
     }
 
@@ -146,6 +141,7 @@ export function WorkspaceGraph({
     const simNodes: SimNode[] = nodes.map((n, i) => {
       index.set(n.id, i);
       return {
+        index: i,
         id: n.id,
         label: n.label,
         type: n.type,
@@ -186,39 +182,34 @@ export function WorkspaceGraph({
     const w = canvas?.clientWidth || 800;
     const h = canvas?.clientHeight || 600;
 
-    const largeGraph = simNodes.length > 5000;
-    const sim = forceSimulation<SimNode>(simNodes)
-      .force(
-        "link",
-        forceLink<SimNode, SimEdge>(simEdges)
-          .id((d) => d.id)
-          .distance((d) => 30 + 60 / Math.max(1, d.source.degree + d.target.degree))
-          .strength(largeGraph ? 0.08 : 0.3),
-      )
-      .force(
-        "charge",
-        largeGraph ? null : forceManyBody().strength((d) => -30 - (d as SimNode).degree * 2),
-      )
-      .force("center", forceCenter(w / 2, h / 2))
-      .force("x", largeGraph ? null : forceX(w / 2).strength(0.04))
-      .force("y", largeGraph ? null : forceY(h / 2).strength(0.04))
-      .force("collide", largeGraph ? null : forceCollide<SimNode>().radius((d) => d.r + 4))
-      .alphaDecay(largeGraph ? 0.08 : 0.02);
-
-    sim.on("tick.fit", () => {
-      if (sim.alpha() < 0.35) {
-        transformRef.current = fitTransform(simNodes, w, h);
-        sim.on("tick.fit", null);
-      }
-    });
-    sim.on("tick.dirty", () => {
-      dirtyRef.current = true;
-    });
-    simRef.current = sim;
+    // The layout runs in a Web Worker and streams positions back; nodes have no position
+    // until its first batch arrives, and the draw loop skips them until then.
+    let fitted = false;
+    const layout = startLayout(
+      simNodes.map((n) => ({ degree: n.degree, r: n.r })),
+      simEdges.map((e) => ({ source: e.source.index, target: e.target.index })),
+      w,
+      h,
+      ({ positions, alpha, done }) => {
+        for (let i = 0; i < simNodes.length; i++) {
+          const node = simNodes[i]!;
+          if (draggingNodeRef.current === node) continue;
+          node.x = positions[i * 2];
+          node.y = positions[i * 2 + 1];
+        }
+        if (!fitted && (alpha < 0.35 || done)) {
+          fitted = true;
+          transformRef.current = fitTransform(simNodes, w, h);
+        }
+        dirtyRef.current = true;
+      },
+    );
+    layoutRef.current = layout;
     dirtyRef.current = true;
 
     return () => {
-      sim.stop();
+      layout.dispose();
+      if (layoutRef.current === layout) layoutRef.current = null;
     };
   }, [nodes, edges]);
 
@@ -380,7 +371,7 @@ export function WorkspaceGraph({
     ctx.globalAlpha = 1;
 
     // ── Draw labels ──
-    const hubThreshold = simNodes.length > 5000 ? 30 : simNodes.length > 1000 ? 8 : 3;
+    const hubThreshold = simNodes.length > LARGE_GRAPH_NODES ? 30 : simNodes.length > 1000 ? 8 : 3;
     const showAllLabels = tk > 1.8 && simNodes.length < 3000;
     ctx.font = `600 ${12 / tk}px system-ui, -apple-system, sans-serif`;
     ctx.textAlign = "center";
@@ -440,7 +431,7 @@ export function WorkspaceGraph({
     const tick = (now: number) => {
       raf = requestAnimationFrame(tick);
       if (!dirtyRef.current) return;
-      if (simNodesRef.current.length > 5000 && now - lastDraw < 33) return;
+      if (simNodesRef.current.length > LARGE_GRAPH_NODES && now - lastDraw < 33) return;
       lastDraw = now;
       draw();
     };
@@ -482,14 +473,9 @@ export function WorkspaceGraph({
       pointerStartRef.current = { x: e.clientX, y: e.clientY };
       movedRef.current = false;
       const node = getNodeAt(e.clientX, e.clientY);
-      if (node) {
+      if (node && node.x != null && node.y != null) {
         draggingNodeRef.current = node;
-        const sim = simRef.current;
-        if (sim) {
-          sim.alphaTarget(0.3).restart();
-          node.fx = node.x;
-          node.fy = node.y;
-        }
+        layoutRef.current?.dragStart(node.index, node.x, node.y);
         cv.setPointerCapture(e.pointerId);
       } else {
         isPanningRef.current = true;
@@ -509,8 +495,10 @@ export function WorkspaceGraph({
         const node = draggingNodeRef.current;
         const rect = cv.getBoundingClientRect();
         const { x: tx, y: ty, k: tk } = transformRef.current;
-        node.fx = (e.clientX - rect.left - tx) / tk;
-        node.fy = (e.clientY - rect.top - ty) / tk;
+        // Move the node here at once; the layout follows with the rest of the graph.
+        node.x = (e.clientX - rect.left - tx) / tk;
+        node.y = (e.clientY - rect.top - ty) / tk;
+        layoutRef.current?.drag(node.index, node.x, node.y);
         dirtyRef.current = true;
         return;
       }
@@ -545,11 +533,7 @@ export function WorkspaceGraph({
 
     function onPointerUp(e: PointerEvent) {
       if (draggingNodeRef.current) {
-        const node = draggingNodeRef.current;
-        const sim = simRef.current;
-        if (sim) sim.alphaTarget(0);
-        node.fx = null;
-        node.fy = null;
+        layoutRef.current?.dragEnd(draggingNodeRef.current.index);
         draggingNodeRef.current = null;
       }
       isPanningRef.current = false;
