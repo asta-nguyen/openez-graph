@@ -15,7 +15,7 @@ This project is indexed by OpenEZ (a search index plus a symbol and call graph).
 - Read only the line ranges it returns. Do not repeat its search with grep, and do not hand the same lookup to a search subagent (such as Explore).
 - Use \`code_outline\` for the functions, classes and exports of one file before reading it in full.
 - Before code work in a new session, call \`memory_recall\` with 1–3 keywords from the task. Call \`memory_write\` after a decision or non-obvious constraint is confirmed.
-- If the OpenEZ MCP tools are not loaded, run \`openez query "<question>"\` or \`openez callers <symbol>\` in the shell instead.
+- If the OpenEZ MCP tools are not loaded (or you are a subagent without them), use the shell: \`openez query "<question>"\` (code_query), \`openez callers <symbol>\`, \`openez callees <symbol>\`, \`openez outline <file>\` (code_outline) and \`openez context <symbol>\` (code_context). Add \`--json\` for JSON. Exit code 2 means nothing matched; 3 means several symbols matched and the others are listed, so pass \`path:line\` to pick one.
 - If a tool says the project is not indexed, or results are clearly unrelated, use your normal tools. Grep is still right for exact strings and regexes.
 ${END_MARKER}`;
 
