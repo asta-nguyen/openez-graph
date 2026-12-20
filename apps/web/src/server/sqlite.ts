@@ -931,44 +931,53 @@ export function getWorkspaceFileGraph(
     }
   ).count;
 
-  const nodeRows = db
-    .prepare(
-      `WITH degree AS (
+  // The `selected` CTE is the node set; edges are filtered and capped in SQL so a large
+  // workspace never loads every import edge.
+  const selectedFiles = `WITH degree AS (
          SELECT node_id, COUNT(*) AS count FROM (
            SELECT from_node_id AS node_id FROM graph_edges WHERE type = 'imports'
            UNION ALL
            SELECT to_node_id AS node_id FROM graph_edges WHERE type = 'imports'
          ) GROUP BY node_id
-       )
-       SELECT graph_nodes.* FROM graph_nodes
-         LEFT JOIN degree ON degree.node_id = graph_nodes.id
-        WHERE graph_nodes.type = 'file'
-        ORDER BY coalesce(degree.count, 0) DESC, graph_nodes.label
-        LIMIT ?`,
-    )
-    .all(maxNodes) as Array<Record<string, unknown>>;
+       ),
+       selected AS (
+         SELECT graph_nodes.id, coalesce(degree.count, 0) AS degree FROM graph_nodes
+           LEFT JOIN degree ON degree.node_id = graph_nodes.id
+          WHERE graph_nodes.type = 'file'
+          ORDER BY coalesce(degree.count, 0) DESC, graph_nodes.label
+          LIMIT ?
+       )`;
+  const nodeLimit = Math.max(0, Math.floor(maxNodes));
+  const edgeLimit = Math.max(0, Math.floor(maxEdges));
 
-  const nodeIds = new Set(nodeRows.map((row) => String(row.id)));
-  const edges: WebGraphEdge[] = [];
+  const nodeRows = db
+    .prepare(
+      `${selectedFiles}
+       SELECT graph_nodes.* FROM selected
+         JOIN graph_nodes ON graph_nodes.id = selected.id
+        ORDER BY selected.degree DESC, graph_nodes.label`,
+    )
+    .all(nodeLimit) as Array<Record<string, unknown>>;
+
   const edgeRows = db
     .prepare(
-      `SELECT id, from_node_id, to_node_id, type, weight FROM graph_edges
-        WHERE type = 'imports' ORDER BY rowid`,
+      `${selectedFiles}
+       SELECT id, from_node_id, to_node_id, type, weight FROM graph_edges
+        WHERE type = 'imports'
+          AND from_node_id <> to_node_id
+          AND from_node_id IN (SELECT id FROM selected)
+          AND to_node_id IN (SELECT id FROM selected)
+        ORDER BY rowid
+        LIMIT ?`,
     )
-    .all() as Array<Record<string, unknown>>;
-  for (const row of edgeRows) {
-    if (edges.length >= maxEdges) break;
-    const source = String(row.from_node_id);
-    const target = String(row.to_node_id);
-    if (source === target || !nodeIds.has(source) || !nodeIds.has(target)) continue;
-    edges.push({
-      id: String(row.id),
-      source,
-      target,
-      type: String(row.type),
-      weight: Number(row.weight ?? 1),
-    });
-  }
+    .all(nodeLimit, edgeLimit) as Array<Record<string, unknown>>;
+  const edges: WebGraphEdge[] = edgeRows.map((row) => ({
+    id: String(row.id),
+    source: String(row.from_node_id),
+    target: String(row.to_node_id),
+    type: String(row.type),
+    weight: Number(row.weight ?? 1),
+  }));
 
   return {
     totalNodeCount,

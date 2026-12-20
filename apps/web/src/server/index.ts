@@ -563,6 +563,12 @@ function graphViewPayload(
   };
 }
 
+/** A `limit`-style query value as a whole number from 1 to `max`; `fallback` when absent or invalid. */
+function clampLimit(raw: string | undefined, max: number, fallback = max): number {
+  const value = parseInt(raw ?? "", 10);
+  return Number.isFinite(value) ? Math.min(Math.max(value, 1), max) : fallback;
+}
+
 function graphError(c: Context, error: unknown) {
   return c.json(
     {
@@ -585,8 +591,8 @@ app.get("/api/workspaces/:id/graph", async (c) => {
     await ensureGraphReady(id);
 
     // ponytail: canvas-first ceiling; move to WebGL/streaming for larger full graphs.
-    const maxNodes = Math.min(parseInt(c.req.query("limit") ?? "25000", 10) || 25000, 25000);
-    const maxEdges = Math.min(parseInt(c.req.query("edgeLimit") ?? "75000", 10) || 75000, 75000);
+    const maxNodes = clampLimit(c.req.query("limit"), 25000);
+    const maxEdges = clampLimit(c.req.query("edgeLimit"), 75000);
 
     const result =
       view === "files"
@@ -613,7 +619,7 @@ app.get("/api/workspaces/:id/graph/focus", async (c) => {
   const node = (c.req.query("node") ?? "").trim();
   if (!node) return c.json({ error: "node is required." }, 400);
   const depth = c.req.query("depth") === "2" ? 2 : 1;
-  const limit = Math.min(Math.max(parseInt(c.req.query("limit") ?? "50", 10) || 50, 1), 200);
+  const limit = clampLimit(c.req.query("limit"), 200, 50);
 
   try {
     await ensureGraphReady(id);

@@ -120,6 +120,21 @@ describe("GET /api/workspaces/:id/graph", () => {
     expect(body.totalNodes).toBe(4);
   });
 
+  it("never lets a negative or invalid limit lift the cap", async () => {
+    const negative = await getGraph("?limit=-1&edgeLimit=-1");
+    expect(negative.body.nodes.map((node) => node.label)).toEqual(["src/util.ts"]);
+    expect(negative.body.edges).toEqual([]);
+
+    const invalid = await getGraph("?limit=abc");
+    expect(invalid.body.nodes).toHaveLength(4);
+  });
+
+  it("applies the edge cap in the files view", async () => {
+    const { body } = await getGraph("?edgeLimit=1");
+    expect(body.nodes).toHaveLength(4);
+    expect(body.edges).toHaveLength(1);
+  });
+
   it("returns every node type with view=full", async () => {
     const { body } = await getGraph("?view=full");
 
