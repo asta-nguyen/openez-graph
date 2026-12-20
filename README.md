@@ -106,7 +106,8 @@ parse. The program and the indexes stay: `openez remove <path>` deletes a projec
 
 - **Claude Code**: a UserPromptSubmit hook and a once-per-session PreToolUse reminder (before grep)
   in the project's `.claude/settings.local.json`, and allow rules for the read-only OpenEZ tools and
-  `openez query`/`callers`/`callees`/`outline`/`context` in `~/.claude/settings.json`. `memory_write`, `index_workspace`
+  `openez query`/`callers`/`callees`/`outline`/`context`/`impact`/`tests`/`path` in
+  `~/.claude/settings.json`. `memory_write`, `index_workspace`
   and `remove_workspace` still ask for permission.
 - **Codex**: a SessionStart reminder in `~/.codex/hooks.json`. Codex runs it only after you trust it:
   open Codex and run `/hooks`.
@@ -189,6 +190,9 @@ Coding agents repeatedly spend context reading the same files. OpenEZ creates a 
 | `diff_context`    | Analyze git diff changes and retrieve affected AST symbols & caller/callee dependencies                                                                                       |
 | `code_routes`     | Which handler serves a web route (`POST /orders/42`), or every route: Express, Next.js, NestJS, FastAPI                                                                       |
 | `graph_neighbors` | Inspect nearby graph nodes and edges                                                                                                                                          |
+| `code_impact`     | What a change reaches: callers of callers and subtypes of the given symbols, files or git diff, each once at its shortest distance                                            |
+| `affected_tests`  | Test files to run for a change: tests that call into it, import a changed file, or changed themselves                                                                         |
+| `call_path`       | How one symbol reaches another: shortest call chains with the line of each call                                                                                               |
 | `list_workspaces` | List registered workspaces and index status                                                                                                                                   |
 | `memory_recall`   | Recall stored technical decisions and notes                                                                                                                                   |
 | `memory_write`    | Store a decision or learned constraint                                                                                                                                        |
@@ -216,6 +220,9 @@ openez outline <file>       # code_outline from the shell: a file's functions, c
 openez context <symbol>     # code_context from the shell: callers, callees, related files (--json for snippets)
 openez routes [query]       # which handler serves a web route, e.g. "POST /orders/42" (--json, --method)
 openez diff [ref]           # review git diff with affected AST symbols & callers (--staged, --json)
+openez impact <symbol|file...>  # what a change reaches, by depth (--diff, --ref, --staged, --depth, --json)
+openez tests <symbol|file...>   # test files to run for a change (--diff, --stdin, --list, --json)
+openez path <from> <to>     # shortest call chains between two symbols (--max-depth, --json)
 openez list                 # list registered workspaces
 openez memory list          # notes agents saved with memory_write (--path, --workspace, --json)
 openez memory rm <id>       # delete one memory note and the older versions it replaced

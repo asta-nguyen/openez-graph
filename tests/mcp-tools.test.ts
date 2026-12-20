@@ -1028,3 +1028,68 @@ describe("MCP server instructions and tool list", () => {
     }
   });
 });
+
+describe("code_impact, affected_tests and call_path", () => {
+  it("returns transitive callers, test files and call paths for the session workspace", async () => {
+    await createIndexedWorkspace("graph-analysis", tempRoot);
+    const { client, server } = await connectClient(tempRoot);
+    try {
+      const impact = toolJson(
+        await client.callTool({ name: "code_impact", arguments: { targets: ["target"] } }),
+      ) as { changed: Array<{ label: string }>; affected: Array<{ depth: number }> };
+      expect(impact.changed.map((node) => node.label)).toEqual(["target"]);
+      expect(impact.affected).toHaveLength(24);
+      expect(impact.affected.every((entry) => entry.depth === 1)).toBe(true);
+
+      const trimmed = toolJson(
+        await client.callTool({
+          name: "code_impact",
+          arguments: { targets: ["target"], maxTokens: 300 },
+        }),
+      ) as { affected: unknown[]; metrics: { truncated: boolean } };
+      expect(trimmed.metrics.truncated).toBe(true);
+      expect(trimmed.affected.length).toBeLessThan(24);
+
+      const tests = toolJson(
+        await client.callTool({ name: "affected_tests", arguments: { targets: ["target"] } }),
+      ) as { tests: unknown[] };
+      expect(tests.tests).toEqual([]);
+
+      const route = toolJson(
+        await client.callTool({ name: "call_path", arguments: { from: "caller", to: "target" } }),
+      ) as {
+        found: boolean;
+        length: number;
+        paths: Array<Array<{ label: string; callLine?: number }>>;
+      };
+      expect(route.found).toBe(true);
+      expect(route.length).toBe(1);
+      expect(route.paths[0]!.map((step) => step.label)).toEqual(["caller", "target"]);
+      expect(route.paths[0]![0]!.callLine).toBe(2);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("refuses calls without a target and bad git refs as tool errors", async () => {
+    await createIndexedWorkspace("graph-analysis-errors", tempRoot);
+    const { client, server } = await connectClient(tempRoot);
+    try {
+      expect(toolError(await client.callTool({ name: "code_impact", arguments: {} }))).toMatch(
+        /at least one symbol or file/,
+      );
+      expect(
+        toolError(
+          await client.callTool({ name: "affected_tests", arguments: { ref: "--output=x" } }),
+        ),
+      ).toMatch(/Invalid git ref/);
+      expect(
+        toolError(await client.callTool({ name: "call_path", arguments: { from: "a" } })),
+      ).toMatch(/^Invalid arguments: to: /);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+});

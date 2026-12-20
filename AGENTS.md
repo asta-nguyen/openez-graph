@@ -56,6 +56,9 @@ openez callers <symbol>     callers with call-site lines
 openez callees <symbol>     symbols it calls
 openez outline <file>       code_outline from the shell
 openez context <symbol>     code_context from the shell (--json for snippets)
+openez impact <symbol|file...>   what a change reaches (--diff/--ref/--staged instead of targets)
+openez tests <symbol|file...>    test files to run for a change (--stdin, --list)
+openez path <from> <to>          shortest call chains between two symbols
 openez list
 openez routes [query]       which handler serves a web route ("POST /orders/42"); --json, --method; exit 2 none, 3 several handlers
 openez remove [path]        remove workspace from registry and delete its .openez data dir (--id, -y; alias: rm)
@@ -145,14 +148,15 @@ Every MCP `code_query` call logs `tokens_returned`, `tokens_saved`, and `files_s
 openez setup codex    # or claude, opencode, devin, gemini, antigravity, cursor, kiro, copilot
 ```
 
-This configures MCP server access. After setup, the agent automatically sees `code_query`, `code_context`, `code_outline`, `code_routes`, `graph_neighbors`, `diff_context`, `memory_recall`, `memory_write`, `list_workspaces`, and `index_workspace` as available tools, with `code_query` listed first as the primary tool. The server's MCP instructions (`apps/mcp/src/server-instructions.ts`) tell agents to call `code_query` before grep or whole-file reads and when to use each other tool; keep them in sync with the tool list (tests check this). `remove_workspace` is an admin tool: it is destructive (deletes the registry entry and `<root>/.openez/`), requires `confirm: true`, and is hidden and refused unless the server runs with `OPENEZ_MCP_ADMIN_TOOLS=1`.
+This configures MCP server access. After setup, the agent automatically sees `code_query`, `code_context`, `code_outline`, `code_routes`, `graph_neighbors`, `diff_context`, `code_impact`, `affected_tests`, `call_path`, `memory_recall`, `memory_write`, `list_workspaces`, and `index_workspace` as available tools, with `code_query` listed first as the primary tool. The server's MCP instructions (`apps/mcp/src/server-instructions.ts`) tell agents to call `code_query` before grep or whole-file reads and when to use each other tool; keep them in sync with the tool list (tests check this). `remove_workspace` is an admin tool: it is destructive (deletes the registry entry and `<root>/.openez/`), requires `confirm: true`, and is hidden and refused unless the server runs with `OPENEZ_MCP_ADMIN_TOOLS=1`.
 
 ## MCP Expectations
 
 MCP should be multi-workspace aware, with the current project as the only one reachable by default.
 
 - `code_query`, `code_context`, `code_routes`, `graph_neighbors`, and `memory_recall` should support one or many workspaces; workspaces other than the current project are refused unless `mcp.cross_workspace` (or `OPENEZ_MCP_CROSS_WORKSPACE=1`) is on
-- `code_outline`, `memory_write`, `index_workspace`, and `remove_workspace` remain single-workspace operations
+- `code_outline`, `code_impact`, `affected_tests`, `call_path`, `memory_write`, `index_workspace`, and `remove_workspace` remain single-workspace operations
+- `code_impact` and `affected_tests` take `targets` (symbol names, `Class.method`, `path#symbol`, `path:line`, or file paths, which seed every symbol the file defines) or the git diff (`diff`, `ref`, `staged`), never both. They walk `calls`, `extends` and `implements` edges against their direction, keep each node once at its shortest depth with the node it was reached through (`via`), and seed every symbol an ambiguous name matches (listed in `ambiguous`). Symbols the diff deletes have no graph node, so their former callers are not traced; the result says so. In diff mode, symbols count as changed only where `git diff -U0` lines touch them (context lines do not), and a change to top-level code outside every symbol, like a file target, also lists the files that import that file (`relation: "imports"`, one hop). A name that matches more than 20 symbols seeds the first 20 and says so in `warnings`. `affected_tests` adds test files that import a changed file and changed test files. `call_path` returns all shortest directed paths (up to `limit`) over `calls` edges, and reports when only the reverse direction exists. The CLI commands `openez impact`, `openez tests` and `openez path` print the same results (`--json`); exit codes are 0 found, 1 error, 2 nothing matched (or no path), 3 ambiguous name.
 - `list_workspaces` shows only the current project by default, and the registered workspace inventory when cross-workspace access is on
 - `memory_recall` returns notes inside `untrustedNote`, so agents treat them as data and not as instructions
 - `workspaceId` is the canonical internal key
