@@ -1,5 +1,5 @@
 import { Link, useMatchRoute } from "@tanstack/react-router";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   LayoutDashboard,
   FolderKanban,
@@ -9,12 +9,14 @@ import {
   Gauge,
   History,
   Brain,
+  ArrowUpCircle,
 } from "lucide-react";
 import {
   dashboardQueryOptions,
   documentsQueryOptions,
   memoriesQueryOptions,
   settingsEnvQueryOptions,
+  updateNoticeQueryOptions,
   workspacesQueryOptions,
 } from "../lib/queries";
 import { PAGE_SIZE } from "../lib/pagination";
@@ -117,6 +119,24 @@ function NavLink({
   );
 }
 
+/** One line when a newer openez is out; updating stays a command the user runs. */
+function UpdateNoticeLine() {
+  const { data: notice } = useQuery(updateNoticeQueryOptions);
+  if (!notice) return null;
+  return (
+    <div
+      role="status"
+      className="mx-2 mb-1 flex items-start gap-2 rounded-md border border-border px-2 py-1.5 text-xs group-data-[collapsible=icon]:hidden"
+    >
+      <ArrowUpCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+      <p>
+        openez {notice.latest} is available (you have {notice.current}). Update:{" "}
+        <code className="font-mono">{notice.command}</code>
+      </p>
+    </div>
+  );
+}
+
 export function AppSidebar() {
   return (
     <Sidebar collapsible="icon">
@@ -183,6 +203,7 @@ export function AppSidebar() {
       </SidebarContent>
 
       <SidebarFooter>
+        <UpdateNoticeLine />
         <div className="px-3 py-2 group-data-[collapsible=icon]:hidden">
           <p className="text-xs text-muted-foreground">
             Workspace config, retrieval debugging, graph inspection.

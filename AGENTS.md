@@ -79,6 +79,13 @@ always exits 0. Without the flag, setup keeps the hook if it is already there; `
 removes it. Uninstall and doctor find it by the `hook prompt-context` arguments. It stays off by
 default until a headless agent A/B shows a gain (`benchmarks/prompt-context/README.md`).
 
+The new-version notice (`apps/cli/src/update-check.ts`) only tells the user about a newer release
+and the command for their install channel; it never updates. It looks up the latest version at most
+once a day (cached in `~/.openez/update-check.json` next to the registry), gives up after a short
+timeout, and validates the version strictly before showing it. The CLI prints it on stderr only when
+stderr is a TTY, never for `--json`, `serve`, `watch`, `hook`, in CI or with
+`OPENEZ_NO_UPDATE_CHECK=1`; `doctor` and the dashboard (`GET /api/update`) show it too.
+
 The query commands (`query`, `callers`, `callees`, `outline`, `context`) share their output rules in
 `apps/cli/src/query-output.ts`: `--json` prints one JSON document on stdout, errors included, and the
 exit code is `0` answered, `1` error, `2` not found, `3` ambiguous (best match printed, others listed).
