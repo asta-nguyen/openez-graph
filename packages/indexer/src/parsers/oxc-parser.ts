@@ -77,6 +77,8 @@ type SymbolAst = {
 interface AngularComponent {
   selector?: string;
   templateUrl?: string;
+  /** Field name → class name, for fields whose type the class shows. */
+  fields?: Record<string, string>;
   /** `templateUrl`, `styleUrl` and `styleUrls`, as written. */
   files: string[];
   /** `template: "..."` text and the offset of its first character. */
@@ -347,11 +349,12 @@ function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
         endLine,
         ...(heritage.length > 0 ? { heritage } : {}),
         ...(decorators.length > 0 ? { decorators } : {}),
-        ...(angular && (angular.selector || angular.templateUrl)
+        ...(angular && (angular.selector || angular.templateUrl || angular.fields)
           ? {
               component: {
                 ...(angular.selector ? { selector: angular.selector } : {}),
                 ...(angular.templateUrl ? { templateUrl: angular.templateUrl } : {}),
+                ...(angular.fields ? { fields: angular.fields } : {}),
               },
             }
           : {}),
@@ -417,6 +420,16 @@ function angularComponent(classNode: OxcNode): AngularComponent | null {
     const options = (call.arguments ?? [])[0] as OxcNode | undefined;
     if (options?.type !== "ObjectExpression") return { files: [] };
     const component: AngularComponent = { files: [] };
+    // Typed fields, constructor-injected services and `x = inject(T)`: what
+    // `cart.total()` in the template calls on.
+    const { declared, stored } = classFields(classNode);
+    const fields: Record<string, string> = {};
+    for (const [name, type] of stored) if (type) fields[name] = type;
+    for (const [name, type] of declared) {
+      if (type) fields[name] = type;
+      else delete fields[name];
+    }
+    if (Object.keys(fields).length > 0) component.fields = fields;
     for (const property of (options.properties ?? []) as OxcNode[]) {
       const key = propertyKeyName(property);
       const value = property.value as OxcNode | undefined;
@@ -810,7 +823,17 @@ function annotationTypeName(annotation: OxcNode | undefined | null): string | nu
 /** `Store` from `new Store(...)`; null for anything else. */
 function constructedTypeName(init: OxcNode | undefined | null): string | null {
   const callee = init?.type === "NewExpression" ? (init.callee as OxcNode) : null;
-  return callee?.type === "Identifier" && typeof callee.name === "string" ? callee.name : null;
+  if (callee?.type === "Identifier" && typeof callee.name === "string") return callee.name;
+  // Angular `inject(CartService)` returns a CartService.
+  if (
+    init?.type === "CallExpression" &&
+    (init.callee as OxcNode | undefined)?.type === "Identifier" &&
+    (init.callee as OxcNode).name === "inject"
+  ) {
+    const token = (init.arguments ?? [])[0] as OxcNode | undefined;
+    if (token?.type === "Identifier" && typeof token.name === "string") return token.name;
+  }
+  return null;
 }
 
 /** Record a binding's static type; a second binding of the name makes it unknown. */
@@ -2172,9 +2195,21 @@ export class OxcParser implements CodeParser {
       }
       if (!angular.template) continue;
       for (const reference of angularTemplateReferences(angular.template.text)) {
+        // `<app-cart>`: a selector. `cart.total()`: a call on a field, typed
+        // when the graph is built (`ng:` routes it there). `save()`: a member.
         const calleeName =
-          reference.kind === "tag" ? `<${reference.name}>` : `${symbol.name}.${reference.name}`;
-        if (reference.kind === "call" && !symbolNames.has(calleeName)) continue;
+          reference.kind === "tag"
+            ? `<${reference.name}>`
+            : reference.name.includes(".")
+              ? `ng:${reference.name}`
+              : `${symbol.name}.${reference.name}`;
+        if (
+          reference.kind === "call" &&
+          !reference.name.includes(".") &&
+          !symbolNames.has(calleeName)
+        ) {
+          continue;
+        }
         callExpressions.push({
           callerName: symbol.name,
           calleeName,

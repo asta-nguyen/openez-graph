@@ -5,4 +5,5 @@ export class CartService {
   total(): number {
     return 0;
   }
+  clear(): void {}
 }

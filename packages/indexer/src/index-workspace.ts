@@ -116,7 +116,7 @@ export function isSyntacticSelfCall(
   return SELF_RECEIVERS.has(receiver) && member === callerMember && caller.includes(".");
 }
 
-const PARSER_VERSION_OXC = "oxc-v12";
+const PARSER_VERSION_OXC = "oxc-v13";
 const PARSER_VERSION_NATIVE = "native-v14";
 const PARSER_VERSION_FALLBACK = "fallback-v15";
 /** Dart `export 'src/client.dart' show Client;` → the exported library. */
@@ -1771,7 +1771,7 @@ export async function buildGraphGeneration(
       /** Decorator names as written (`Component`, `Injectable`); TS/JS and Python. */
       decorators?: string[];
       /** Angular `@Component` classes: the element selector and template file. */
-      component?: { selector?: string; templateUrl?: string };
+      component?: { selector?: string; templateUrl?: string; fields?: Record<string, string> };
       /** Java, C# and C++ callables: parameters a call must / may pass (-1 = any). */
       paramMin?: number;
       paramMax?: number;
@@ -2995,12 +2995,14 @@ export async function buildGraphGeneration(
   // `templateUrl` file belongs to it. Both come from `@Component({...})`.
   const angularSelectors = new Map<string, string | null>();
   const angularTemplateOwners = new Map<string, Array<{ filePath: string; className: string }>>();
+  // `${file}\0${class}` → the component's typed fields (`cart` → `CartService`).
+  const angularFieldTypes = new Map<string, Record<string, string>>();
   for (const [filePath, parsed] of parsedFiles) {
     if (!OXC_GRAPH_LANGUAGES.has(parsed.language ?? "")) continue;
     for (const symbol of parsed.definedSymbols) {
-      const component = (symbol as { component?: { selector?: string; templateUrl?: string } })
-        .component;
+      const component = symbol.component;
       if (!component) continue;
+      if (component.fields) angularFieldTypes.set(`${filePath}\0${symbol.name}`, component.fields);
       const nodeId = symbolNodeIdsByFileAndName.get(`${filePath}\0${symbol.name}`);
       if (nodeId && component.selector) {
         for (const selector of elementSelectors(component.selector)) {
@@ -3023,12 +3025,16 @@ export async function buildGraphGeneration(
   }
   /**
    * A call from an Angular template: `<app-cart>` (callee `<app-cart>`) links
-   * to the component with that selector; in a `templateUrl` file, `addItem()`
-   * links to the owning component's `addItem` method and both leave from
-   * that component. An HTML file no single component owns links nothing.
+   * to the component with that selector. In a `templateUrl` file, `addItem()`
+   * links to the owning component's `addItem` method, and `cart.total()` to
+   * `total` on the class the component's `cart` field holds
+   * (`CartService.total`, typed by its declaration or `inject(CartService)`);
+   * both leave from that component. An inline template's field calls come
+   * as `ng:cart.total` from the component itself. An HTML file no single
+   * component owns links nothing.
    */
   const resolveAngularTemplateCall = (
-    call: { calleeName: string; filePath: string },
+    call: { calleeName: string; callerName: string; filePath: string },
     callerNodeId: string,
   ): { from: string; to: string } | null => {
     const isTemplateFile = parsedFiles.get(call.filePath)?.language === "html";
@@ -3041,12 +3047,27 @@ export async function buildGraphGeneration(
       const ownerNodeId = symbolNodeIdsByFileAndName.get(`${owner.filePath}\0${owner.className}`);
       if (!ownerNodeId) return null;
       from = ownerNodeId;
+    } else if (call.calleeName.startsWith("ng:")) {
+      owner = { filePath: call.filePath, className: call.callerName };
     }
-    const to = call.calleeName.startsWith("<")
-      ? angularSelectors.get(call.calleeName.slice(1, -1))
-      : owner
-        ? symbolNodeIdsByFileAndName.get(`${owner.filePath}\0${owner.className}.${call.calleeName}`)
-        : undefined;
+    const name = call.calleeName.startsWith("ng:") ? call.calleeName.slice(3) : call.calleeName;
+    let to: string | null | undefined;
+    if (name.startsWith("<")) {
+      to = angularSelectors.get(name.slice(1, -1));
+    } else if (owner && !name.includes(".")) {
+      to = symbolNodeIdsByFileAndName.get(`${owner.filePath}\0${owner.className}.${name}`);
+    } else if (owner) {
+      // `cart.total`: only a field's own method; longer paths stay unlinked.
+      const [field, method, ...rest] = name.split(".");
+      const type = angularFieldTypes.get(`${owner.filePath}\0${owner.className}`)?.[field!];
+      if (type && method && rest.length === 0) {
+        to = resolveTypedReceiverCall({
+          calleeName: `${field}.${method}`,
+          filePath: owner.filePath,
+          receiverType: type,
+        });
+      }
+    }
     return to && to !== from ? { from, to } : null;
   };
 
@@ -3061,7 +3082,11 @@ export async function buildGraphGeneration(
           ? symbolNodeIdsByFileAndIndex.get(`${call.filePath}\0${callerIndex}`)
           : symbolNodeIdsByFileAndName.get(`${call.filePath}\0${call.callerName}`);
     if (!callerNodeId) continue;
-    if (call.calleeName.startsWith("<") || parsedFiles.get(call.filePath)?.language === "html") {
+    if (
+      call.calleeName.startsWith("<") ||
+      call.calleeName.startsWith("ng:") ||
+      parsedFiles.get(call.filePath)?.language === "html"
+    ) {
       const edge = resolveAngularTemplateCall(call, callerNodeId);
       if (edge) {
         allEdges.push({
