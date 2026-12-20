@@ -45,6 +45,7 @@ import {
 } from "@openez-graph/core";
 
 import { registerMemoryCommands } from "./memory-command";
+import { registerGraphAnalysisCommands } from "./graph-analysis-commands";
 import { setupProjectRoot } from "./setup-config";
 
 let cliDir: string;
@@ -505,6 +506,10 @@ program
 
     console.log(report.formattedSummary);
   });
+
+// ── openez impact / openez tests / openez path ──
+
+registerGraphAnalysisCommands(program);
 
 // ── openez query / openez callers ──
 // Shell fallbacks for agents whose MCP server is not loaded. Both bring the index up to date

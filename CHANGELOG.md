@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Impact analysis, affected tests and call paths, as MCP tools (`code_impact`, `affected_tests`, `call_path`) and CLI commands (`openez impact`, `openez tests`, `openez path`, all with `--json`). `code_impact` follows callers of callers and subtypes up to `depth` hops (default 3) from symbols, files or the git diff, and lists each affected symbol once at its shortest distance with the symbol it was reached through; `diff_context` still lists only up to 5 direct callers per symbol. `affected_tests` lists the test files whose code reaches a change through calls, that import a changed file, or that changed, with one call chain each; `openez tests --stdin --list` takes changed files from `git diff --name-only` and prints paths for a test runner. `call_path` answers "how does X reach Y" with the shortest call chains and the line of each call, and says when only Y reaches X. On the OpenEZ repository, `openez tests` given the source files of each of the last 10 merged pull requests listed every test file those pull requests changed (43 of 43), selecting 47 of 106 test files on average.
 - A focus view on the graph page. Type a file path or symbol name in the search box and press Enter, or choose **Show neighbours** on a selected node, to see that node with its direct neighbours; **2 hops** widens it. The view's address can be bookmarked or shared (`?focus=...&depth=2`).
 
 ### Fixed

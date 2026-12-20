@@ -48,11 +48,17 @@ export const CLAUDE_ALLOWED_TOOLS = [
     "code_context",
     "graph_neighbors",
     "diff_context",
+    "code_impact",
+    "affected_tests",
+    "call_path",
     "memory_recall",
     "list_workspaces",
   ].map((tool) => `mcp__${MCP_SERVER_LABEL}__${tool}`),
   "Bash(openez query *)",
   "Bash(openez callers *)",
+  "Bash(openez impact *)",
+  "Bash(openez tests *)",
+  "Bash(openez path *)",
 ];
 
 /** Adds the OpenEZ allow rules to `permissions.allow`, keeping every other rule. */
