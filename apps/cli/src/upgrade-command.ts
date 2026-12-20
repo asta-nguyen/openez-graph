@@ -6,7 +6,7 @@ import path from "node:path";
 
 import type { Command } from "commander";
 
-import { compareVersions, parseVersion } from "@openez-graph/config";
+import { compareVersions } from "@openez-graph/config";
 import { createRegistryRepository, resolveRegistryDbPath } from "@openez-graph/db";
 
 import { describeIndexVersion, indexVersionStatus } from "./index-version";
@@ -32,6 +32,19 @@ export function releaseArchiveName(
   const target = `${platform}-${arch}`;
   if (!SUPPORTED_TARGETS.includes(target)) return null;
   return platform === "win32" ? `openez-${target}.zip` : `openez-${target}.tar.gz`;
+}
+
+/**
+ * A release version as npm and the GitHub tags spell it: `1.11.0`, `1.11.0-beta.2`, `1.0.0+build.5`.
+ * The version goes into a download URL, a `gh attestation` argument and, on Windows, a package
+ * manager command run through the shell, so nothing else may get in: not a `/` or `..` that would
+ * change the URL, and not `&`, `|` or a quote that cmd.exe would read.
+ */
+const RELEASE_VERSION =
+  /^\d{1,9}\.\d{1,9}\.\d{1,9}(?:-[0-9A-Za-z.-]{1,64})?(?:\+[0-9A-Za-z.-]{1,64})?$/;
+
+export function isUpgradeVersion(version: string): boolean {
+  return RELEASE_VERSION.test(version) && !version.includes("..");
 }
 
 /** Parses `sha256sum` output ("<hex>  <file>" per line) into file name → hash. */
@@ -161,6 +174,7 @@ export function replaceExecutable(next: string, target: string): void {
 
 /** Downloads, verifies and installs the standalone executable of `version` over `target`. */
 export async function installReleaseBinary(version: string, target: string): Promise<void> {
+  if (!isUpgradeVersion(version)) throw new Error(`'${version}' is not a release version.`);
   const archive = releaseArchiveName();
   if (!archive) {
     throw new Error(
@@ -288,11 +302,17 @@ export function registerUpgradeCommand(program: Command, currentVersion: string)
     .action(async (options: { check?: boolean; to?: string }) => {
       const install = currentInstall();
       const requested = options.to?.replace(/^v/, "");
-      if (requested && !parseVersion(requested)) {
+      if (requested !== undefined && !isUpgradeVersion(requested)) {
         console.error(`Error: '${options.to}' is not a version such as 1.10.0.`);
         process.exit(1);
       }
       const target = requested ?? (await latestVersionFor(install));
+      if (!isUpgradeVersion(target)) {
+        console.error(
+          `Error: the latest version was reported as '${target}', which is not a release version; not upgrading.`,
+        );
+        process.exit(1);
+      }
       const plan = upgradePlan(install, target);
       const how =
         install.packageManager && install.packageManager !== "npm"
