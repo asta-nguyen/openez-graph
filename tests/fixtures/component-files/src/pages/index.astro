@@ -1,0 +1,21 @@
+---
+import Layout from "../layouts/Layout.astro";
+import { slugify } from "../utils";
+function pageTitle(name: string): string {
+  return slugify(name);
+}
+const title = pageTitle("Home");
+---
+<Layout title={title}>
+  <h1>upsilonheading</h1>
+</Layout>
+<script>
+  import { formatTitle } from "../utils";
+  function announce(): void {
+    console.log(formatTitle("ready"));
+  }
+  announce();
+</script>
+<script type="application/ld+json">
+  { "name": "phijson" }
+</script>

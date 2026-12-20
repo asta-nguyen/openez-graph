@@ -26,8 +26,6 @@ import { rmTempDir } from "./helpers/temp-cleanup";
 const FILES: Record<string, string> = {
   "web/index.html": "<html>\n<body>\n<h1>alphaheading</h1>\n</body>\n</html>\n",
   "web/legacy.htm": "<p>betaparagraph</p>\n",
-  "web/App.vue": "<template>\n  <div>gammatemplate</div>\n</template>\n",
-  "web/Card.svelte": "<script>\n  let deltacount = 0;\n</script>\n",
   "Shop/Pages/Cart.razor": '@page "/cart"\n<h3>epsiloncart</h3>\n',
   "Shop/Views/Home.cshtml": "@model HomeModel\n<p>zetahome</p>\n",
   "Shop/MainWindow.xaml":
@@ -111,7 +109,6 @@ describe("plain text file types", () => {
 
     const cases: Array<[string, string, number?]> = [
       ["alphaheading", "web/index.html"],
-      ["gammatemplate", "web/App.vue"],
       ["epsiloncart", "Shop/Pages/Cart.razor"],
       ["zetahome", "Shop/Views/Home.cshtml"],
       ["etabutton", "Shop/MainWindow.xaml"],

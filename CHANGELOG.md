@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - A focus view on the graph page. Type a file path or symbol name in the search box and press Enter, or choose **Show neighbours** on a selected node, to see that node with its direct neighbours; **2 hops** widens it. The view's address can be bookmarked or shared (`?focus=...&depth=2`).
+- Vue, Svelte and Astro components get symbols and call edges. The scripts in a `.vue`, `.svelte` or `.astro` file (Vue `<script>` and `<script setup>`, Svelte module and instance scripts, Astro frontmatter and `<script>` tags, with `lang="ts"` honoured) are parsed like TypeScript and JavaScript files, with the file's own line numbers, so `code_query`, `code_outline` and `what calls X` find `addItem` in `TodoList.vue`. Imports and calls link both ways: a component calling a helper in `utils.ts` (also through a tsconfig alias such as `@/utils`), and a `.ts` or `.js` file importing a component or calling a function it exports. The template, styles and other markup stay searchable text with line numbers. Before, these files were plain text only (`.astro` was not indexed at all). Existing projects re-parse their component files once on the next `openez index` or query, even when they did not change.
 
 ### Fixed
 
