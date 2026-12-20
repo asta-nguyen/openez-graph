@@ -57,6 +57,7 @@ import {
 import { createRubyImportResolver, createRubyResolver, type RubyResolver } from "./ruby-resolver";
 import { createUniqueResolver, UNIQUE_RESOLVER_LANGUAGES } from "./unique-resolver";
 import { createJavaResolver, type JavaResolver } from "./java-resolver";
+import { buildRouteGraph } from "./route-graph";
 import { scanWorkspaceFiles } from "./scanner";
 import type { IndexedChunk, IndexWorkspaceSummary } from "./types";
 
@@ -116,15 +117,16 @@ export function isSyntacticSelfCall(
   return SELF_RECEIVERS.has(receiver) && member === callerMember && caller.includes(".");
 }
 
-const PARSER_VERSION_OXC = "oxc-v12";
+const PARSER_VERSION_OXC = "oxc-v13";
 const PARSER_VERSION_NATIVE = "native-v14";
 const PARSER_VERSION_FALLBACK = "fallback-v15";
 /** Dart `export 'src/client.dart' show Client;` → the exported library. */
 const DART_EXPORT_DIRECTIVE = /^\s*export\s+['"]([^'"]+)['"]/gm;
 /** Bumped when building the graph from parsed files changes (graph-v2: each
- *  overload's node points at its own chunk), so existing indexes rebuild the
- *  graph once without re-parsing anything. */
-const GRAPH_BUILD_VERSION = "graph-v5";
+ *  overload's node points at its own chunk; graph-v6: route nodes linked to
+ *  their handlers), so existing indexes rebuild the graph once without
+ *  re-parsing anything. */
+const GRAPH_BUILD_VERSION = "graph-v6";
 /** Bumped when the parsers change what they read from Vue, Svelte and Astro
  *  files or from Vue component options. An index made before re-parses, once
  *  and even when unchanged, every component file (1.10.0 and earlier kept
@@ -1771,7 +1773,7 @@ export async function buildGraphGeneration(
       /** Decorator names as written (`Component`, `Injectable`); TS/JS and Python. */
       decorators?: string[];
       /** Angular `@Component` classes: the element selector and template file. */
-      component?: { selector?: string; templateUrl?: string };
+      component?: { selector?: string; templateUrl?: string; fields?: Record<string, string> };
       /** Java, C# and C++ callables: parameters a call must / may pass (-1 = any). */
       paramMin?: number;
       paramMax?: number;
@@ -2383,7 +2385,7 @@ export async function buildGraphGeneration(
 
   // Generate IDs in memory so nodes and edges can be atomically swapped into
   // the live graph only after the complete snapshot has been assembled.
-  const nodeIds = allNodeInputs.map(() => crypto.randomUUID());
+  const nodeIds: string[] = allNodeInputs.map(() => crypto.randomUUID());
 
   // ── Build edges ──
   // Maps for node lookup
@@ -2995,12 +2997,14 @@ export async function buildGraphGeneration(
   // `templateUrl` file belongs to it. Both come from `@Component({...})`.
   const angularSelectors = new Map<string, string | null>();
   const angularTemplateOwners = new Map<string, Array<{ filePath: string; className: string }>>();
+  // `${file}\0${class}` → the component's typed fields (`cart` → `CartService`).
+  const angularFieldTypes = new Map<string, Record<string, string>>();
   for (const [filePath, parsed] of parsedFiles) {
     if (!OXC_GRAPH_LANGUAGES.has(parsed.language ?? "")) continue;
     for (const symbol of parsed.definedSymbols) {
-      const component = (symbol as { component?: { selector?: string; templateUrl?: string } })
-        .component;
+      const component = symbol.component;
       if (!component) continue;
+      if (component.fields) angularFieldTypes.set(`${filePath}\0${symbol.name}`, component.fields);
       const nodeId = symbolNodeIdsByFileAndName.get(`${filePath}\0${symbol.name}`);
       if (nodeId && component.selector) {
         for (const selector of elementSelectors(component.selector)) {
@@ -3023,12 +3027,16 @@ export async function buildGraphGeneration(
   }
   /**
    * A call from an Angular template: `<app-cart>` (callee `<app-cart>`) links
-   * to the component with that selector; in a `templateUrl` file, `addItem()`
-   * links to the owning component's `addItem` method and both leave from
-   * that component. An HTML file no single component owns links nothing.
+   * to the component with that selector. In a `templateUrl` file, `addItem()`
+   * links to the owning component's `addItem` method, and `cart.total()` to
+   * `total` on the class the component's `cart` field holds
+   * (`CartService.total`, typed by its declaration or `inject(CartService)`);
+   * both leave from that component. An inline template's field calls come
+   * as `ng:cart.total` from the component itself. An HTML file no single
+   * component owns links nothing.
    */
   const resolveAngularTemplateCall = (
-    call: { calleeName: string; filePath: string },
+    call: { calleeName: string; callerName: string; filePath: string },
     callerNodeId: string,
   ): { from: string; to: string } | null => {
     const isTemplateFile = parsedFiles.get(call.filePath)?.language === "html";
@@ -3041,12 +3049,27 @@ export async function buildGraphGeneration(
       const ownerNodeId = symbolNodeIdsByFileAndName.get(`${owner.filePath}\0${owner.className}`);
       if (!ownerNodeId) return null;
       from = ownerNodeId;
+    } else if (call.calleeName.startsWith("ng:")) {
+      owner = { filePath: call.filePath, className: call.callerName };
     }
-    const to = call.calleeName.startsWith("<")
-      ? angularSelectors.get(call.calleeName.slice(1, -1))
-      : owner
-        ? symbolNodeIdsByFileAndName.get(`${owner.filePath}\0${owner.className}.${call.calleeName}`)
-        : undefined;
+    const name = call.calleeName.startsWith("ng:") ? call.calleeName.slice(3) : call.calleeName;
+    let to: string | null | undefined;
+    if (name.startsWith("<")) {
+      to = angularSelectors.get(name.slice(1, -1));
+    } else if (owner && !name.includes(".")) {
+      to = symbolNodeIdsByFileAndName.get(`${owner.filePath}\0${owner.className}.${name}`);
+    } else if (owner) {
+      // `cart.total`: only a field's own method; longer paths stay unlinked.
+      const [field, method, ...rest] = name.split(".");
+      const type = angularFieldTypes.get(`${owner.filePath}\0${owner.className}`)?.[field!];
+      if (type && method && rest.length === 0) {
+        to = resolveTypedReceiverCall({
+          calleeName: `${field}.${method}`,
+          filePath: owner.filePath,
+          receiverType: type,
+        });
+      }
+    }
     return to && to !== from ? { from, to } : null;
   };
 
@@ -3061,7 +3084,11 @@ export async function buildGraphGeneration(
           ? symbolNodeIdsByFileAndIndex.get(`${call.filePath}\0${callerIndex}`)
           : symbolNodeIdsByFileAndName.get(`${call.filePath}\0${call.callerName}`);
     if (!callerNodeId) continue;
-    if (call.calleeName.startsWith("<") || parsedFiles.get(call.filePath)?.language === "html") {
+    if (
+      call.calleeName.startsWith("<") ||
+      call.calleeName.startsWith("ng:") ||
+      parsedFiles.get(call.filePath)?.language === "html"
+    ) {
       const edge = resolveAngularTemplateCall(call, callerNodeId);
       if (edge) {
         allEdges.push({
@@ -3277,6 +3304,47 @@ export async function buildGraphGeneration(
           allEdges.push({ fromNodeId, toNodeId, type: kind });
       }
     }
+  }
+
+  // Route nodes: web routes (Express, Next.js, NestJS, FastAPI) linked to the
+  // symbols that handle them. A failure here never costs the rest of the graph.
+  try {
+    const routeStart = Date.now();
+    const documentsByPath = new Map(documents.map((doc) => [doc.path, doc]));
+    const routeGraph = await buildRouteGraph({
+      documentPaths: documentsByPath.keys(),
+      parsedFiles,
+      readDocument: async (relativePath) => {
+        const doc = documentsByPath.get(relativePath);
+        if (!doc) return null;
+        try {
+          return await readFileWithinLimit(
+            doc.absolutePath,
+            fileSizeLimitFor(relativePath, sizeLimits),
+          );
+        } catch {
+          return null;
+        }
+      },
+      resolveModuleSpecifier,
+      resolvePythonModule: (fromFile, modulePath) =>
+        pythonResolver?.resolveModule(fromFile, modulePath) ?? null,
+      resolveUniqueModuleExport,
+      symbolNodeIdsByFileAndName,
+      fileNodeIdsByPath,
+    });
+    for (const node of routeGraph.nodes) {
+      allNodeInputs.push(node.input);
+      nodeIds.push(node.id);
+    }
+    allEdges.push(...routeGraph.edges);
+    process.stderr.write(
+      `[t] routes: ${Date.now() - routeStart}ms (${routeGraph.nodes.length} route nodes)\n`,
+    );
+  } catch (error) {
+    process.stderr.write(
+      `[openez] route detection skipped: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
   }
 
   // One edge per (from, to, type), the last one winning — except that a call

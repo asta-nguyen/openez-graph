@@ -252,7 +252,7 @@ describe("parsed_documents module-binding payload", () => {
     expect(doc).not.toBeNull();
 
     const cached = repo.getParsedDocument(doc!.id);
-    expect(cached?.parserVersion).toBe("oxc-v12");
+    expect(cached?.parserVersion).toBe("oxc-v13");
     const payload = JSON.parse(cached!.imports!);
     expect(Array.isArray(payload)).toBe(false);
     expect(payload.paths).toEqual(["./dep.js"]);
@@ -293,7 +293,7 @@ describe("parsed_documents module-binding payload", () => {
 
     await buildGraphGeneration(workspace.id, workspaceRoot, 1, 1);
     const reparsed = repo.getParsedDocument(doc!.id);
-    expect(reparsed?.parserVersion).toBe("oxc-v12");
+    expect(reparsed?.parserVersion).toBe("oxc-v13");
     expect(JSON.parse(reparsed!.imports!).importBindings).toContainEqual({
       local: "depFn",
       module: "./dep.js",

@@ -68,6 +68,7 @@ import {
   startChangePlan,
 } from "./setup-config";
 import { registerPromptHookCommand } from "./prompt-hook-command";
+import { registerRouteCommands } from "./route-command";
 import { registerUninstallCommand } from "./uninstall-command";
 import { registerUpgradeCommand } from "./upgrade-command";
 
@@ -700,6 +701,7 @@ registerUninstallCommand(program);
 registerPromptHookCommand(program);
 registerUpgradeCommand(program, pkg.version);
 registerReportCommand(program);
+registerRouteCommands(program);
 
 // ── openez list ──
 

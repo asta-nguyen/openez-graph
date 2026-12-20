@@ -48,6 +48,22 @@ describe("Angular template references", () => {
     expect(template.slice(save.start, save.start + 4)).toBe("save");
   });
 
+  it("names calls on a field by their path, not on template variables", () => {
+    const template = [
+      "<p>{{ cart.total() }} {{ cart?.count() }} {{ user!.name() }}</p>",
+      '<li *ngFor="let row of rows()">{{ row.label() }}</li>',
+      "@for (item of items(); track item.id) { {{ item.price() }} }",
+      '<input #search (keyup)="search.focus(); find(search.value)" />',
+      "{{ load().then(done) }}",
+    ].join("\n");
+    expect(
+      angularTemplateReferences(template)
+        .filter((reference) => reference.kind === "call")
+        .map((reference) => reference.name)
+        .sort(),
+    ).toEqual(["cart.count", "cart.total", "find", "items", "load", "rows", "user.name"]);
+  });
+
   it("matches element selectors only", () => {
     expect(elementSelectors("app-badge, [appBadge], button.primary, x-y")).toEqual([
       "app-badge",
@@ -113,16 +129,21 @@ describe("Angular components in the graph", () => {
     const cart = "src/app/cart.component.ts";
     expect(calls).toEqual(
       [
-        // Inline template: a selector tag and two member calls.
+        // Inline template: a selector tag, two member calls and
+        // `cart?.clear()` on a constructor-injected field.
         `${app}#AppComponent -> ${cart}#CartComponent`,
+        `${app}#AppComponent -> src/app/cart.service.ts#CartService.clear`,
         `${app}#AppComponent -> ${app}#AppComponent.reset`,
         `${app}#AppComponent -> ${app}#AppComponent.title`,
-        // templateUrl file: member calls and a selector tag, from the owner.
-        // `cart.total()` calls a member of a value and is left out.
+        // templateUrl file: member calls, a selector tag, and `cart.total()`
+        // on the `inject(CartService)` field, all from the owner.
         `${cart}#CartComponent -> src/app/badge.component.ts#BadgeComponent`,
+        `${cart}#CartComponent -> src/app/cart.service.ts#CartService.total`,
         `${cart}#CartComponent -> ${cart}#CartComponent.addItem`,
         `${cart}#CartComponent -> ${cart}#CartComponent.count`,
         `${cart}#CartComponent -> ${cart}#CartComponent.isEmpty`,
+        // ListComponent: `cart` in `let cart of carts` is the loop variable,
+        // not the field, so its `cart.total()` links nothing.
         // Plain TypeScript, through constructor injection and inject().
         `${cart}#CartComponent.addItem -> src/app/cart.service.ts#CartService.add`,
         `${cart}#CartComponent.addItem -> src/app/cart.service.ts#CartService.total`,
@@ -131,6 +152,8 @@ describe("Angular components in the graph", () => {
     expect(imports).toEqual(
       [
         `${app} -> src/app/app.component.css`,
+        `${app} -> src/app/cart.service.ts`,
+        "src/app/list.component.ts -> src/app/cart.service.ts",
         `${cart} -> src/app/cart.component.html`,
         `${cart} -> src/app/cart.service.ts`,
       ].sort(),

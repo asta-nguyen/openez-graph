@@ -179,6 +179,13 @@ export function createGraphNodeOps(
       return rows.map(mapNodeRow);
     },
 
+    listGraphNodesByType(type: string) {
+      const rows = native
+        .prepare("SELECT * FROM graph_nodes WHERE type = ? ORDER BY label")
+        .all(type) as Array<Record<string, unknown>>;
+      return rows.map(mapNodeRow);
+    },
+
     updateSymbolNode(id: string, refId: string, metadata: string) {
       stmts.updateNode.run(refId, metadata, new Date().toISOString(), id);
     },
