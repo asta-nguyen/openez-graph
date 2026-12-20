@@ -530,7 +530,7 @@ describe("route lookup for agents", () => {
         )[0]!.text,
       ) as { results: Array<{ total: number; hint?: string }> };
       expect(missing.results[0]?.total).toBe(0);
-      expect(missing.results[0]?.hint).toContain("Express, Next.js, NestJS and FastAPI");
+      expect(missing.results[0]?.hint).toContain("FastAPI, Flask and Django");
     } finally {
       await client.close();
     }
