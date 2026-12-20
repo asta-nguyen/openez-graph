@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - The prompt hook (`openez hook prompt-context`) now puts the text it copies from the project (source lines, comments, symbol names, file paths) between `<openez-index-data>` markers, and its header tells the agent to treat that text as data, never as instructions. A copy of the markers inside the project's text is escaped, and control characters, line separators and bidi overrides are replaced, so a comment cannot end the block early or pass itself off as part of the prompt. The end marker stays when the block is cut to fit.
+- `openez setup claude` and `openez uninstall` no longer follow a symlink out of the project when they edit `<project>/.claude/settings.local.json`. A cloned repository could ship that file, or the `.claude` folder, as a link to another JSON file of yours, and setup added its hooks there. Setup now stops with an error before changing anything, and uninstall leaves such a file alone; a link that stays inside the project still works. The `.git/info/exclude` entry setup adds is no longer written through a symlink either.
 
 ### Changed
 

@@ -26,6 +26,9 @@ browser may not be trustworthy, and limits what each can reach.
   root, so a repository cannot ship a file that points the agent at another project.
 - A symlinked `.openez` directory, `index.sqlite` (and its `-wal`, `-shm`, `-journal` files) or
   `workspace.json` is refused, so index writes cannot be redirected to another file.
+- `openez setup` and `openez uninstall` refuse a symlinked `AGENTS.md`, `CLAUDE.md` or `GEMINI.md`,
+  and a `.claude` folder or `.claude/settings.local.json` that links outside the project, so a
+  repository cannot point them at another file of yours.
 - `openez init` adds `.openez/` to `.git/info/exclude`, so the index is not committed and the
   tracked `.gitignore` is not changed.
 
