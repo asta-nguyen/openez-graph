@@ -38,6 +38,8 @@ const FILES: Record<string, string> = {
     'import { total } from "./cart";\n\nexport function checkout() {\n  return total(5);\n}\n',
   "src/shapes.ts":
     "export class Shape {\n  area() {\n    return 0;\n  }\n}\n\nexport class Square extends Shape {\n  area() {\n    return 4;\n  }\n}\n",
+  "src/scene.ts":
+    "export function render() {\n  return 1;\n}\n\nexport class Scene {\n  render() {\n    return render();\n  }\n}\n",
   "tests/money.test.ts": 'import { roundCents } from "../src/money";\n\nroundCents(1.5);\n',
   "tests/cart.test.ts": [
     'import { total } from "../src/cart";',
@@ -218,6 +220,40 @@ describe("impact, affected tests and call paths", () => {
     const result = await callPath({ workspaceId, from: "total", to: "roundCents" });
     expect(result.length).toBe(1);
     expect(result.totalPaths).toBe(1);
+  });
+
+  test("call path from a file to a symbol it defines walks from its other symbols", async () => {
+    const result = await callPath({ workspaceId, from: "src/scene.ts", to: "src/scene.ts#render" });
+    expect(result.found).toBe(true);
+    expect(result.length).toBe(1);
+    expect(result.paths[0]!.map((step) => step.label)).toEqual(["Scene.render", "render"]);
+  });
+
+  test("impact of a top-level change lists the files that import it", async () => {
+    const git = (command: string) => execSync(command, { cwd: workspaceRoot, stdio: "ignore" });
+    git("git init");
+    fs.appendFileSync(path.join(workspaceRoot, ".git/info/exclude"), ".openez/\n");
+    git("git config user.name 'Tester'");
+    git("git config user.email 'tester@example.com'");
+    git("git add . && git commit -m initial");
+    fs.appendFileSync(path.join(workspaceRoot, "src/money.ts"), "\nexport const CENTS = 100;\n");
+    await indexWorkspace({ workspaceId, mode: "incremental" });
+    await ensureGraphReady(workspaceId);
+
+    const impact = await codeImpact({ workspaceId, diff: true });
+    expect(impact.changed).toContainEqual({
+      label: "src/money.ts",
+      path: "src/money.ts",
+      scope: "file",
+    });
+    const importers = impact.affected
+      .filter((entry) => entry.relation === "imports")
+      .map((entry) => entry.path);
+    expect(importers).toEqual(["src/cart.ts", "src/tax.ts", "tests/money.test.ts"]);
+
+    await expect(codeImpact({ workspaceId, ref: "HEAD", staged: true })).rejects.toThrow(
+      /Cannot combine a git ref with staged changes/,
+    );
   });
 
   test("call path reports the reverse direction and unknown names", async () => {

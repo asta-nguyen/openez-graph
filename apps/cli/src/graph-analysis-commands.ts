@@ -189,12 +189,14 @@ function changedSummary(changed: GraphNodeRef[]): string {
 }
 
 function noteLines(result: {
-  ambiguous?: Array<{ reference: string; matches: number }>;
+  ambiguous?: Array<{ reference: string; matches: number; seeded: number }>;
   unresolved?: string[];
   warnings?: string[];
 }): string[] {
   const lines: string[] = [];
   for (const entry of result.ambiguous ?? []) {
+    // Past the seed cap, the core adds a warning that says how many were used.
+    if (entry.seeded < entry.matches) continue;
     lines.push(
       `'${entry.reference}' matches ${entry.matches} symbols; all were used. Pass path#symbol to pick one.`,
     );
@@ -368,16 +370,24 @@ export function registerGraphAnalysisCommands(program: Command): void {
       ),
   )
     .option("-d, --depth <number>", "call hops to follow (max 20)", "8")
-    .option("-l, --limit <number>", "most test files to list", "200")
+    .option("-l, --limit <number>", "most test files to list (default 200, 1000 with --list)")
     .option("--no-imports", "leave out test files that only import a changed file")
     .option("--list", "print only the test file paths, one per line")
     .action(
       async (
         targets: string[],
-        options: ChangeOptions & { depth: string; limit: string; imports: boolean; list?: boolean },
+        options: ChangeOptions & {
+          depth: string;
+          limit?: string;
+          imports: boolean;
+          list?: boolean;
+        },
       ) => {
         const depth = Math.min(20, positiveInteger(options.depth, "--depth", options));
-        const limit = Math.min(1000, positiveInteger(options.limit, "--limit", options));
+        const limit = Math.min(
+          1000,
+          positiveInteger(options.limit ?? (options.list ? "1000" : "200"), "--limit", options),
+        );
         const references = changeTargets(targets, options);
         const workspace = await resolveReadWorkspace(options.path, options);
         const result = await prepare(workspace.id, options, () =>
@@ -398,6 +408,11 @@ export function registerGraphAnalysisCommands(program: Command): void {
           // Paths only, for piping into a test runner; notes stay off stdout.
           if (result.tests.length > 0) console.log(formatTests(result, true));
           for (const line of noteLines(result)) console.error(line);
+          if (result.tests.length < result.total) {
+            console.error(
+              `Listed ${result.tests.length} of ${result.total} test files; raise --limit to list them all.`,
+            );
+          }
           if (exitCode !== EXIT_CODES.ok) process.exitCode = exitCode;
           return;
         }

@@ -1,8 +1,14 @@
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 
 import { createRegistryRepository, createWorkspaceRepository } from "@openez-graph/db";
 
-import { analyzeDiffContext, type BlobParser } from "./diff-context";
+import {
+  analyzeDiffContext,
+  parseGitDiffHunks,
+  type BlobParser,
+  type ChangedHunkRange,
+} from "./diff-context";
 import { resolveMaxFileBytes } from "./file-size-limits";
 import { findCallLine, isTestPath, MODULE_CALLER_LABEL, shortName } from "./graph";
 import { createSourceReader } from "./source-lines";
@@ -33,6 +39,9 @@ const ALLOWED_EDGE_TYPES = new Set(["calls", "extends", "implements", "imports",
 const MAX_WALK_NODES = 20_000;
 /** Most symbols one reference may seed (a common bare name matches many). */
 const MAX_SEEDS_PER_REFERENCE = 20;
+/** Routes kept into each node when rebuilding shortest paths; `totalPaths`
+ *  counts paths through these only, so it is a lower bound past this. */
+const MAX_PATH_PARENTS = 64;
 const SQL_BATCH = 500;
 
 interface LoadedNode {
@@ -203,12 +212,20 @@ function normalizeReference(reference: string, rootPath: string): string {
   return value.replace(/\\/g, "/").replace(/^\.\//, "");
 }
 
+/** A reference that named several symbols. All of them are seeds, up to
+ *  `seeded`; when `seeded < matches` the rest were left out. */
+export interface AmbiguousReference {
+  reference: string;
+  matches: number;
+  seeded: number;
+}
+
 interface ResolvedSeeds {
   /** Node ids to start from. */
   ids: string[];
   /** Files named directly (their symbols and top-level code are seeds). */
   files: string[];
-  ambiguous: Array<{ reference: string; matches: number }>;
+  ambiguous: AmbiguousReference[];
   unresolved: string[];
 }
 
@@ -230,8 +247,11 @@ async function resolveReferences(
     const nodes = repo.findGraphNodes(reference, 200);
     const symbols = nodes.filter((node) => node.type === "symbol");
     if (symbols.length > 0) {
-      for (const node of symbols.slice(0, MAX_SEEDS_PER_REFERENCE)) ids.add(String(node.id));
-      if (symbols.length > 1) ambiguous.push({ reference: raw, matches: symbols.length });
+      const seeded = symbols.slice(0, MAX_SEEDS_PER_REFERENCE);
+      for (const node of seeded) ids.add(String(node.id));
+      if (symbols.length > 1) {
+        ambiguous.push({ reference: raw, matches: symbols.length, seeded: seeded.length });
+      }
       continue;
     }
     const fileNodes = nodes.filter((node) => node.type === "file");
@@ -253,9 +273,29 @@ async function resolveReferences(
 }
 
 interface DiffSeeds extends ResolvedSeeds {
+  /** Changed files whose top-level code (outside every symbol) changed. */
+  topLevelFiles: string[];
   changedFiles: string[];
   deletedSymbols: GraphNodeRef[];
   warnings: string[];
+}
+
+/** `git diff -U0` with the same scope as analyzeDiffContext (which has
+ *  already validated the ref), or "" when git fails. */
+function exactDiff(rootPath: string, options: { ref?: string; staged?: boolean }): string {
+  const args = ["diff", "--no-color", "-U0", "--src-prefix=a/", "--dst-prefix=b/"];
+  if (options.staged) args.push("--staged");
+  else args.push(options.ref ?? "HEAD");
+  try {
+    return execFileSync("git", args, {
+      cwd: rootPath,
+      encoding: "utf8",
+      maxBuffer: 10 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch {
+    return "";
+  }
 }
 
 /** Seeds from the git diff: the symbols whose lines changed. Symbols that the
@@ -272,13 +312,42 @@ async function resolveDiffSeeds(
     limit: 0,
     parseBlob: options.parseBlob,
   });
+  // git diff's hunks include 3 context lines, so a symbol next to a change
+  // would count as changed. The same diff without context gives the exact
+  // lines; symbols are kept only where they overlap those.
+  const exact = new Map(
+    parseGitDiffHunks(exactDiff(rootPath, options)).map((file) => [file.filePath, file]),
+  );
+  const overlaps = (
+    ranges: ChangedHunkRange[] | undefined,
+    symbol: { startLine: number; endLine: number },
+  ) =>
+    !ranges ||
+    ranges.some((range) => range.start <= symbol.endLine && range.end >= symbol.startLine);
+
   const ids = new Set<string>();
   const unresolved: string[] = [];
   const deletedSymbols: GraphNodeRef[] = [];
+  const topLevelFiles: string[] = [];
   for (const file of report.files) {
-    const names = new Set<string>(file.affectedSymbols.map((symbol) => symbol.name));
+    const exactFile = exact.get(file.filePath);
+    const changedSymbols = file.affectedSymbols.filter((symbol) =>
+      overlaps(exactFile?.ranges, symbol),
+    );
+    const names = new Set<string>(changedSymbols.map((symbol) => symbol.name));
+    // A changed line that no changed symbol holds is top-level code:
+    // constants, exports, imports or module-level statements.
+    const outsideSymbols = (exactFile?.ranges ?? file.changedLineRanges).some(
+      (range) =>
+        !changedSymbols.some(
+          (symbol) => symbol.startLine <= range.start && symbol.endLine >= range.end,
+        ),
+    );
+    if (file.status !== "deleted" && outsideSymbols) topLevelFiles.push(file.filePath);
     for (const old of file.oldSymbols ?? []) {
-      if (old.changeType === "modified") names.add(old.name);
+      if (old.changeType === "modified" && overlaps(exactFile?.oldRanges, old)) {
+        names.add(old.name);
+      }
     }
     for (const deleted of file.deletedSymbols ?? []) {
       deletedSymbols.push({
@@ -312,6 +381,7 @@ async function resolveDiffSeeds(
     ambiguous: [],
     unresolved,
     changedFiles: report.files.map((file) => file.filePath),
+    topLevelFiles,
     deletedSymbols,
     warnings,
   };
@@ -360,6 +430,9 @@ async function resolveChangeTargets(
 ): Promise<DiffSeeds & { mode: "targets" | "diff" }> {
   const targets = (input.targets ?? []).filter((target) => target.trim().length > 0);
   const useDiff = Boolean(input.diff || input.ref || input.staged);
+  if (input.ref && input.staged) {
+    throw new Error("Cannot combine a git ref with staged changes");
+  }
   if (targets.length === 0 && !useDiff) {
     throw new Error("Pass at least one symbol or file, or use the git diff (diff, ref or staged).");
   }
@@ -369,12 +442,20 @@ async function resolveChangeTargets(
   if (useDiff) {
     return { mode: "diff", ...(await resolveDiffSeeds(repo, rootPath, input)) };
   }
+  const resolved = await resolveReferences(repo, rootPath, targets);
+  const warnings = resolved.ambiguous
+    .filter((entry) => entry.seeded < entry.matches)
+    .map(
+      (entry) =>
+        `'${entry.reference}' matches ${entry.matches} symbols; only the first ${entry.seeded} were used. Pass path#symbol to pick one.`,
+    );
   return {
     mode: "targets",
-    ...(await resolveReferences(repo, rootPath, targets)),
+    ...resolved,
+    topLevelFiles: [],
     changedFiles: [],
     deletedSymbols: [],
-    warnings: [],
+    warnings,
   };
 }
 
@@ -385,7 +466,8 @@ export interface ImpactEntry extends GraphNodeRef {
   depth: number;
   /** The node one hop closer to the change (`path#symbol`, or a path for top-level code). */
   via: string;
-  /** Edge from this node to `via`: calls, extends or implements. */
+  /** Edge from this node to `via`: calls, extends, implements, or imports
+   *  (a file importing a changed file, one hop only). */
   relation: string;
   test?: true;
 }
@@ -395,7 +477,7 @@ export interface CodeImpactResult {
   changed: GraphNodeRef[];
   changedFiles?: string[];
   deletedSymbols?: GraphNodeRef[];
-  ambiguous?: Array<{ reference: string; matches: number }>;
+  ambiguous?: AmbiguousReference[];
   unresolved?: string[];
   depthLimit: number;
   /** Every affected node found, before `limit`. */
@@ -449,6 +531,55 @@ export async function codeImpact(
     if (entry.path && isTestPath(entry.path)) entry.test = true;
     entries.push(entry);
   }
+  // A file named directly, or one whose top-level code changed, also affects
+  // the files that import it (one hop: an import is not a call chain).
+  const importedFiles = [...new Set([...seeds.files, ...seeds.topLevelFiles])];
+  for (let index = 0; index < importedFiles.length; index += SQL_BATCH) {
+    const batch = importedFiles.slice(index, index + SQL_BATCH);
+    const rows = await repo.queryRaw(
+      `SELECT importer.id AS id, importer.label AS importer, target.label AS target
+         FROM graph_edges e
+         JOIN graph_nodes importer ON importer.id = e.from_node_id
+         JOIN graph_nodes target ON target.id = e.to_node_id
+        WHERE e.type = 'imports' AND target.type = 'file'
+          AND target.label IN (${placeholders(batch.length)})
+        ORDER BY importer.label`,
+      batch,
+    );
+    for (const row of rows) {
+      const id = String(row.id);
+      if (walk.visits.has(id) || seedSet.has(id)) continue;
+      walk.visits.set(id, { depth: 1, parents: [] });
+      const importer = String(row.importer);
+      const entry: ImpactEntry = {
+        label: importer,
+        path: importer,
+        scope: "file",
+        depth: 1,
+        via: String(row.target),
+        relation: "imports",
+      };
+      if (isTestPath(importer)) entry.test = true;
+      entries.push(entry);
+    }
+  }
+  if (seeds.topLevelFiles.length > 0) {
+    const fileNodes = await repo.queryRaw(
+      `SELECT id FROM graph_nodes WHERE type = 'file'
+          AND label IN (${placeholders(seeds.topLevelFiles.length)})`,
+      seeds.topLevelFiles,
+    );
+    for (const row of fileNodes) {
+      const id = String(row.id);
+      if (!nodes.has(id)) {
+        const loaded = await loadNodes(repo, [id]);
+        const node = loaded.get(id);
+        if (node) nodes.set(id, node);
+      }
+      if (!seeds.ids.includes(id)) seeds.ids.push(id);
+    }
+  }
+
   entries.sort(
     (a, b) =>
       a.depth - b.depth ||
@@ -493,7 +624,11 @@ export async function codeImpact(
     byDepth: [...byDepthMap].map(([depth, count]) => ({ depth, count })),
     affected: entries.slice(0, limit),
     files: files.slice(0, limit),
-    truncated: walk.truncated || entries.length > limit || files.length > limit,
+    truncated:
+      walk.truncated ||
+      entries.length > limit ||
+      files.length > limit ||
+      seeds.ambiguous.some((entry) => entry.seeded < entry.matches),
   };
   if (seeds.mode === "diff") result.changedFiles = seeds.changedFiles;
   if (seeds.deletedSymbols.length > 0) result.deletedSymbols = seeds.deletedSymbols;
@@ -529,7 +664,7 @@ export interface AffectedTestFile {
 export interface AffectedTestsResult {
   changed: GraphNodeRef[];
   changedFiles?: string[];
-  ambiguous?: Array<{ reference: string; matches: number }>;
+  ambiguous?: AmbiguousReference[];
   unresolved?: string[];
   depthLimit: number;
   total: number;
@@ -660,7 +795,10 @@ export async function affectedTests(
     depthLimit,
     total: tests.length,
     tests: tests.slice(0, limit),
-    truncated: walk.truncated || tests.length > limit,
+    truncated:
+      walk.truncated ||
+      tests.length > limit ||
+      seeds.ambiguous.some((entry) => entry.seeded < entry.matches),
   };
   if (seeds.mode === "diff") result.changedFiles = seeds.changedFiles;
   if (seeds.ambiguous.length > 0) result.ambiguous = seeds.ambiguous;
@@ -688,12 +826,13 @@ export interface CallPathResult {
   length?: number;
   /** Shortest paths, at most `limit`, each from a `from` symbol to a `to` symbol. */
   paths: CallPathStep[][];
-  /** Shortest paths found before `limit` (counting stops at 1000). */
+  /** Shortest paths found before `limit`: a lower bound, since counting
+   *  stops at 1000 and keeps at most 64 routes into each node. */
   totalPaths?: number;
   /** Set when no path leads from `from` to `to` but one leads back. */
   reverse?: { found: true; length: number };
   maxDepth: number;
-  ambiguous?: Array<{ reference: string; matches: number }>;
+  ambiguous?: AmbiguousReference[];
   unresolved?: string[];
   truncated: boolean;
   hint?: string;
@@ -743,29 +882,45 @@ export async function callPath(input: {
     return base;
   }
 
+  // A symbol that both references name (a file and a symbol it defines, or a
+  // bare name that also matches a member) is not a 0-hop answer: walk from
+  // the other starts to the other targets. Only when both name exactly the
+  // same symbols is the answer 0 hops.
+  const sourceSet = new Set(source.ids);
   const targetSet = new Set(target.ids);
-  const walk = await walkEdges(repo, source.ids, {
+  let sourceIds = source.ids;
+  let targetIds = target.ids.filter((id) => !sourceSet.has(id));
+  if (targetIds.length === 0) {
+    const otherSources = source.ids.filter((id) => !targetSet.has(id));
+    sourceIds = otherSources.length > 0 ? otherSources : source.ids;
+    targetIds = target.ids;
+  }
+  const walk = await walkEdges(repo, sourceIds, {
     direction: "out",
     edgeTypes,
     maxDepth,
-    stopAt: targetSet,
+    maxParents: MAX_PATH_PARENTS,
+    stopAt: new Set(targetIds),
   });
   base.truncated = walk.truncated;
-  const reachedTargets = target.ids.filter((id) => walk.visits.has(id));
+  const reachedTargets = targetIds.filter((id) => walk.visits.has(id));
   if (reachedTargets.length === 0) {
-    const back = await walkEdges(repo, target.ids, {
+    const back = await walkEdges(repo, targetIds, {
       direction: "out",
       edgeTypes,
       maxDepth,
       maxParents: 1,
-      stopAt: new Set(source.ids),
+      stopAt: new Set(sourceIds),
     });
-    const backDepths = source.ids
+    const backDepths = sourceIds
       .map((id) => back.visits.get(id)?.depth)
       .filter((depth): depth is number => depth !== undefined);
     if (backDepths.length > 0) {
       base.reverse = { found: true, length: Math.min(...backDepths) };
       base.hint = `No path from '${input.from}' to '${input.to}', but '${input.to}' reaches '${input.from}'. Swap them to see that path.`;
+    } else if (walk.truncated || back.truncated) {
+      base.truncated = true;
+      base.hint = `The search stopped after ${MAX_WALK_NODES} nodes before finding a path, so a longer path may still exist. Lower maxDepth or name narrower symbols.`;
     } else {
       base.hint = `No path within ${maxDepth} hops. Calls through dynamic dispatch, callbacks or unresolved imports are not in the graph.`;
     }
