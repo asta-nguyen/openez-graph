@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- The prompt hook (`openez hook prompt-context`) now puts the text it copies from the project (source lines, comments, symbol names, file paths) between `<openez-index-data>` markers, and its header tells the agent to treat that text as data, never as instructions. A copy of the markers inside the project's text is escaped, and control characters, line separators and bidi overrides are replaced, so a comment cannot end the block early or pass itself off as part of the prompt. The end marker stays when the block is cut to fit.
+
 ### Changed
 
 - The dashboard's graph page opens on a file-level view: each indexed file and the imports between them, without symbols. On the OpenEZ repository that is 390 nodes instead of 2,433, so large projects no longer end up as one tangled ball. When a project has more files than the page can draw, the most connected ones are kept. **Full graph** in the page header switches back to every node type.
