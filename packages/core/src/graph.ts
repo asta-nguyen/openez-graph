@@ -80,7 +80,8 @@ export async function graphNeighbors(input: {
 const TEST_PATH =
   /(^|\/)(__tests__|tests?|spec|__mocks__)\/|\.(test|spec)\.[^/]+$|(^|\/)test_[^/]+\.py$|_test\.(go|py)$/;
 
-function isTestPath(filePath: string): boolean {
+/** True for a path that looks like a test file (`tests/`, `*.test.ts`, `test_x.py`, `x_test.go`, ...). */
+export function isTestPath(filePath: string): boolean {
   return TEST_PATH.test(filePath);
 }
 
@@ -379,7 +380,7 @@ function escapeRegExp(value: string): string {
 }
 
 /** Last segment of a qualified label: `Scene.render` → `render`. */
-function shortName(label: string): string {
+export function shortName(label: string): string {
   const parts = label.split(/::|\.|#/);
   return parts[parts.length - 1] || label;
 }
@@ -401,7 +402,7 @@ function definitionPattern(name: string): RegExp {
 
 /** First line in `[start, end]` that calls `name`, else undefined. A recursive
  *  function's own declaration line is skipped, so its self-call is shown. */
-function findCallLine(
+export function findCallLine(
   lines: string[] | null,
   name: string,
   start?: number,

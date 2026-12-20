@@ -86,7 +86,8 @@ parse. The program and the indexes stay: `openez remove <path>` deletes a projec
 
 - **Claude Code**: a UserPromptSubmit hook and a once-per-session PreToolUse reminder (before grep)
   in the project's `.claude/settings.local.json`, and allow rules for the read-only OpenEZ tools and
-  `openez query`/`callers`/`callees`/`outline`/`context` in `~/.claude/settings.json`. `memory_write`, `index_workspace`
+  `openez query`/`callers`/`callees`/`outline`/`context`/`impact`/`tests`/`path` in
+  `~/.claude/settings.json`. `memory_write`, `index_workspace`
   and `remove_workspace` still ask for permission.
 - **Codex**: a SessionStart reminder in `~/.codex/hooks.json`. Codex runs it only after you trust it:
   open Codex and run `/hooks`.
@@ -164,6 +165,9 @@ openez callees <symbol>         # symbols a symbol calls, with where each is def
 openez outline <file>           # code_outline from the shell: a file's functions, classes, exports (--json)
 openez context <symbol>         # code_context from the shell: callers, callees, related files (--json for snippets)
 openez diff [ref]               # review git diff with affected AST symbols & callers (--staged, --json)
+openez impact <symbol|file...>  # what a change reaches, by depth (--diff, --ref, --staged, --depth, --json)
+openez tests <symbol|file...>   # test files to run for a change (--diff, --stdin, --list, --json)
+openez path <from> <to>     # shortest call chains between two symbols (--max-depth, --json)
 openez list                     # list registered workspaces
 openez setup claude             # wire up Claude Code
 openez setup codex              # wire up Codex
@@ -218,6 +222,9 @@ Valid config keys: `embedding.provider`, `embedding.openai_api_key`, `embedding.
 | `code_context`    | Get budgeted symbol context with callers, callees, and related files (limit: 50/workspace, max 200)                                                                     |
 | `diff_context`    | Analyze git diff changes and retrieve affected AST symbols & caller/callee dependencies                                                                                 |
 | `graph_neighbors` | Traverse graph edges from a node or label                                                                                                                               |
+| `code_impact`     | What a change reaches: callers of callers and subtypes of the given symbols, files or git diff, each once at its shortest distance                                      |
+| `affected_tests`  | Test files to run for a change: tests that call into it, import a changed file, or changed themselves                                                                   |
+| `call_path`       | How one symbol reaches another: shortest call chains with the line of each call                                                                                         |
 | `memory_recall`   | Recall active memory entries and technical decisions                                                                                                                    |
 | `memory_write`    | Write a memory entry (notes, decisions, patterns)                                                                                                                       |
 | `index_workspace` | Trigger indexing for a workspace                                                                                                                                        |

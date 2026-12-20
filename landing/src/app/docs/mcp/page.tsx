@@ -208,6 +208,9 @@ export default function McpDocsPage() {
                 <li>
                   <span className="text-foreground">Single-workspace tools</span> (
                   <code className="font-mono">code_outline</code>,{" "}
+                  <code className="font-mono">code_impact</code>,{" "}
+                  <code className="font-mono">affected_tests</code>,{" "}
+                  <code className="font-mono">call_path</code>,{" "}
                   <code className="font-mono">memory_write</code>,{" "}
                   <code className="font-mono">index_workspace</code>,{" "}
                   <code className="font-mono">remove_workspace</code>) take one{" "}
