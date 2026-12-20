@@ -36,6 +36,7 @@ import {
   getRecentIndexRuns,
   getRegistryWorkspace,
   getWorkspaceCounts,
+  getWorkspaceFileGraph,
   getWorkspaceGraphOptimized,
   getWorkspaceMemory,
   insertWorkspaceMemory,
@@ -507,78 +508,156 @@ app.post("/api/workspaces/:id/index", async (c) => {
 });
 
 // Workspace graph
+type GraphViewNode = {
+  id: string;
+  label: string;
+  type: string;
+  refId?: string | null;
+  metadata: Record<string, unknown>;
+};
+type GraphViewEdge = { id: string; source: string; target: string; type: string; weight: number };
+
+/** Shapes graph rows into the payload the graph page renders. */
+function graphViewPayload(
+  workspace: { id: string; name: string },
+  view: "files" | "full" | "focus",
+  nodeRows: GraphViewNode[],
+  edgeRows: GraphViewEdge[],
+  totals: { totalNodes: number; totalEdges: number },
+  extra: Record<string, unknown> = {},
+) {
+  const validIds = new Set(nodeRows.map((n) => n.id));
+  const edges = edgeRows.filter((e) => validIds.has(e.source) && validIds.has(e.target));
+
+  const degreeMap = new Map<string, number>();
+  for (const edge of edges) {
+    degreeMap.set(edge.source, (degreeMap.get(edge.source) ?? 0) + 1);
+    degreeMap.set(edge.target, (degreeMap.get(edge.target) ?? 0) + 1);
+  }
+
+  const nodes = nodeRows.map((node) => ({
+    id: node.id,
+    label: node.label,
+    type: node.type,
+    degree: degreeMap.get(node.id) ?? 0,
+    metadata: node.metadata,
+    path: typeof node.metadata?.path === "string" ? node.metadata.path : undefined,
+    startLine: typeof node.metadata?.startLine === "number" ? node.metadata.startLine : undefined,
+    endLine: typeof node.metadata?.endLine === "number" ? node.metadata.endLine : undefined,
+    refId: node.refId ?? null,
+  }));
+
+  return {
+    workspaceId: workspace.id,
+    workspaceName: workspace.name,
+    view,
+    nodes,
+    edges,
+    nodeTypes: [...new Set(nodes.map((n) => n.type))].sort(),
+    edgeTypes: [...new Set(edges.map((e) => e.type))].sort(),
+    totalNodes: totals.totalNodes,
+    totalEdges: totals.totalEdges,
+    displayedNodes: nodes.length,
+    displayedEdges: edges.length,
+    ...extra,
+  };
+}
+
+/** A `limit`-style query value as a whole number from 1 to `max`; `fallback` when absent or invalid. */
+function clampLimit(raw: string | undefined, max: number, fallback = max): number {
+  const value = parseInt(raw ?? "", 10);
+  return Number.isFinite(value) ? Math.min(Math.max(value, 1), max) : fallback;
+}
+
+function graphError(c: Context, error: unknown) {
+  return c.json(
+    {
+      status: "failed",
+      error: error instanceof Error ? error.message : String(error),
+    },
+    500,
+  );
+}
+
+// `view=files` (default): file nodes and the imports between them.
+// `view=full`: every node type, capped for the canvas renderer.
 app.get("/api/workspaces/:id/graph", async (c) => {
   const id = c.req.param("id");
   const workspace = getRegistryWorkspace(id);
   if (!workspace) return c.json(null);
+  const view = c.req.query("view") === "full" ? "full" : "files";
 
   try {
     await ensureGraphReady(id);
 
     // ponytail: canvas-first ceiling; move to WebGL/streaming for larger full graphs.
-    const maxNodes = Math.min(parseInt(c.req.query("limit") ?? "25000", 10) || 25000, 25000);
-    const maxEdges = Math.min(parseInt(c.req.query("edgeLimit") ?? "75000", 10) || 75000, 75000);
+    const maxNodes = clampLimit(c.req.query("limit"), 25000);
+    const maxEdges = clampLimit(c.req.query("edgeLimit"), 75000);
 
-    const {
-      nodes: nodeRows,
-      edges: edgeRows,
-      totalNodeCount,
-      totalEdgeCount,
-    } = getWorkspaceGraphOptimized(workspace.rootPath, maxNodes, maxEdges);
+    const result =
+      view === "files"
+        ? getWorkspaceFileGraph(workspace.rootPath, maxNodes, maxEdges)
+        : getWorkspaceGraphOptimized(workspace.rootPath, maxNodes, maxEdges);
 
-    const degreeMap = new Map<string, number>();
-    for (const edge of edgeRows) {
-      degreeMap.set(edge.source, (degreeMap.get(edge.source) ?? 0) + 1);
-      degreeMap.set(edge.target, (degreeMap.get(edge.target) ?? 0) + 1);
-    }
+    return c.json(
+      graphViewPayload(workspace, view, result.nodes, result.edges, {
+        totalNodes: result.totalNodeCount,
+        totalEdges: result.totalEdgeCount,
+      }),
+    );
+  } catch (error) {
+    return graphError(c, error);
+  }
+});
 
-    const validIds = new Set(nodeRows.map((n) => n.id));
+// Neighbourhood of one node: `node` is a node id, a file path, a symbol name or
+// `path#symbol`; `depth` is 1 or 2 hops.
+app.get("/api/workspaces/:id/graph/focus", async (c) => {
+  const id = c.req.param("id");
+  const workspace = getRegistryWorkspace(id);
+  if (!workspace) return c.json(null);
+  const node = (c.req.query("node") ?? "").trim();
+  if (!node) return c.json({ error: "node is required." }, 400);
+  const depth = c.req.query("depth") === "2" ? 2 : 1;
+  const limit = clampLimit(c.req.query("limit"), 200, 50);
 
-    const nodes = nodeRows.map((node) => ({
-      id: node.id,
-      label: node.label,
-      type: node.type,
-      degree: degreeMap.get(node.id) ?? 0,
-      metadata: node.metadata,
-      path: typeof node.metadata?.path === "string" ? node.metadata.path : undefined,
-      startLine: typeof node.metadata?.startLine === "number" ? node.metadata.startLine : undefined,
-      endLine: typeof node.metadata?.endLine === "number" ? node.metadata.endLine : undefined,
-      refId: node.refId,
+  try {
+    await ensureGraphReady(id);
+    const repo = createWorkspaceRepository(workspace.rootPath);
+    const seeds = repo.findGraphNodes(node, limit).map((row) => String(row.id));
+    const neighbourhood =
+      seeds.length > 0 ? await repo.graphNeighbors(node, depth, limit) : { nodes: [], edges: [] };
+
+    const nodes = neighbourhood.nodes.map((row) => ({
+      id: String(row.id),
+      label: String(row.label),
+      type: String(row.type),
+      refId: row.ref_id ? String(row.ref_id) : null,
+      metadata:
+        typeof row.metadata === "object" && row.metadata !== null
+          ? (row.metadata as Record<string, unknown>)
+          : {},
+    }));
+    const edges = neighbourhood.edges.map((row) => ({
+      id: String(row.id),
+      source: String(row.from_node_id),
+      target: String(row.to_node_id),
+      type: String(row.type),
+      weight: Number(row.weight ?? 1),
     }));
 
-    const edges = edgeRows
-      .filter((e) => validIds.has(e.source) && validIds.has(e.target))
-      .map((edge) => ({
-        id: edge.id,
-        source: edge.source,
-        target: edge.target,
-        type: edge.type,
-        weight: edge.weight,
-      }));
-
-    const nodeTypes = [...new Set(nodes.map((n) => n.type))].sort();
-    const edgeTypes = [...new Set(edges.map((e) => e.type))].sort();
-
-    return c.json({
-      workspaceId: id,
-      workspaceName: workspace.name,
-      nodes,
-      edges,
-      nodeTypes,
-      edgeTypes,
-      totalNodes: totalNodeCount,
-      totalEdges: totalEdgeCount,
-      displayedNodes: nodes.length,
-      displayedEdges: edges.length,
-    });
-  } catch (error) {
     return c.json(
-      {
-        status: "failed",
-        error: error instanceof Error ? error.message : String(error),
-      },
-      500,
+      graphViewPayload(
+        workspace,
+        "focus",
+        nodes,
+        edges,
+        { totalNodes: nodes.length, totalEdges: edges.length },
+        { focus: { query: node, depth, seedIds: seeds } },
+      ),
     );
+  } catch (error) {
+    return graphError(c, error);
   }
 });
 

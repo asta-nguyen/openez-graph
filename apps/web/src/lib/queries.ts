@@ -7,6 +7,7 @@ import type {
   QueryMetrics,
   WorkspaceDetail,
   WorkspaceGraphData,
+  WorkspaceGraphView,
   WorkspaceListItem,
 } from "./api";
 import { api, apiFetch } from "./api";
@@ -34,10 +35,16 @@ export const workspaceQueryOptions = (id: string) =>
     queryFn: () => api.getWorkspace(id),
   });
 
-export const workspaceGraphQueryOptions = (id: string) =>
+export const workspaceGraphQueryOptions = (id: string, view: WorkspaceGraphView = "files") =>
   queryOptions<WorkspaceGraphData>({
-    queryKey: ["workspace-graph", id],
-    queryFn: () => api.getWorkspaceGraph(id),
+    queryKey: ["workspace-graph", id, view],
+    queryFn: () => api.getWorkspaceGraph(id, view),
+  });
+
+export const workspaceGraphFocusQueryOptions = (id: string, node: string, depth: 1 | 2) =>
+  queryOptions<WorkspaceGraphData>({
+    queryKey: ["workspace-graph", id, "focus", node, depth],
+    queryFn: () => api.getWorkspaceGraphFocus(id, node, depth),
   });
 
 export const documentsQueryOptions = (page: number, pageSize: number) =>

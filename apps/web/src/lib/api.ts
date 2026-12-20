@@ -140,9 +140,12 @@ export interface GraphEdgeData {
   weight: number;
 }
 
+export type WorkspaceGraphView = "files" | "full";
+
 export interface WorkspaceGraphData {
   workspaceId: string;
   workspaceName: string;
+  view: WorkspaceGraphView | "focus";
   nodes: GraphNodeData[];
   edges: GraphEdgeData[];
   nodeTypes: string[];
@@ -151,6 +154,8 @@ export interface WorkspaceGraphData {
   totalEdges: number;
   displayedNodes: number;
   displayedEdges: number;
+  /** Set on a focus view: what was asked for and the node ids it matched. */
+  focus?: { query: string; depth: number; seedIds: string[] };
 }
 
 export interface QueryResult {
@@ -221,7 +226,12 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ pinned }),
     }),
-  getWorkspaceGraph: (id: string) => request<WorkspaceGraphData>(`/workspaces/${id}/graph`),
+  getWorkspaceGraph: (id: string, view: WorkspaceGraphView = "files") =>
+    request<WorkspaceGraphData>(`/workspaces/${id}/graph?view=${view}`),
+  getWorkspaceGraphFocus: (id: string, node: string, depth: 1 | 2 = 1) =>
+    request<WorkspaceGraphData>(
+      `/workspaces/${id}/graph/focus?${new URLSearchParams({ node, depth: String(depth) })}`,
+    ),
   getDocuments: (params: { limit?: number; offset?: number } = {}) => {
     const qs = new URLSearchParams();
     if (params.limit) qs.set("limit", String(params.limit));

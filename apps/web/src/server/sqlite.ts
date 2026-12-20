@@ -837,57 +837,91 @@ export function getWorkspaceQueryMetrics(rootPath: string, recentLimit = 10): We
   };
 }
 
-// Optimized combined query for graph page - fetches nodes and edges in parallel
-export function getWorkspaceGraphOptimized(
-  rootPath: string,
-  maxNodes: number,
-  maxEdges: number,
-): {
+interface CappedGraph {
   nodes: WebGraphNode[];
   edges: WebGraphEdge[];
   totalNodeCount: number;
   totalEdgeCount: number;
-} {
+}
+
+/**
+ * Nodes and edges for the graph page, capped for the canvas renderer. Over the cap it keeps
+ * the most connected nodes (degree over the edges in scope, then node type, then label) and,
+ * among their edges, those whose less connected end has the higher degree, so a cut graph
+ * keeps its hubs and the links between them. `nodeType`/`edgeType` narrow the scope.
+ */
+function getCappedGraph(
+  rootPath: string,
+  maxNodes: number,
+  maxEdges: number,
+  scope: { nodeType?: string; edgeType?: string; skipSelfLoops?: boolean } = {},
+): CappedGraph {
   const db = getWorkspaceDb(rootPath);
+  const nodeFilter = scope.nodeType ? "WHERE type = ?" : "";
+  const nodeArgs = scope.nodeType ? [scope.nodeType] : [];
+  const edgeFilter = scope.edgeType ? "WHERE type = ?" : "";
+  const edgeArgs = scope.edgeType ? [scope.edgeType] : [];
 
-  // Use prepared statements for better performance
-  const countStmt = db.prepare("SELECT COUNT(*) AS count FROM graph_nodes");
-  const edgeCountStmt = db.prepare("SELECT COUNT(*) AS count FROM graph_edges");
-  const nodesStmt = db.prepare(`
-    SELECT * FROM graph_nodes
-    ORDER BY
-      CASE type ${typeOrderCase} ELSE 999 END,
-      created_at DESC
-    LIMIT ?
-  `);
-  const edgesStmt = db.prepare(`
-    SELECT ge.* FROM graph_edges ge
-    WHERE ge.from_node_id IN (
-      SELECT id FROM graph_nodes
-      ORDER BY
-        CASE type ${typeOrderCase} ELSE 999 END,
-        created_at DESC
-      LIMIT ?
-    )
-    AND ge.to_node_id IN (
-      SELECT id FROM graph_nodes
-      ORDER BY
-        CASE type ${typeOrderCase} ELSE 999 END,
-        created_at DESC
-      LIMIT ?
-    )
-    LIMIT ?
-  `);
+  const totalNodeCount = (
+    db.prepare(`SELECT COUNT(*) AS count FROM graph_nodes ${nodeFilter}`).get(...nodeArgs) as {
+      count: number;
+    }
+  ).count;
+  const totalEdgeCount = (
+    db.prepare(`SELECT COUNT(*) AS count FROM graph_edges ${edgeFilter}`).get(...edgeArgs) as {
+      count: number;
+    }
+  ).count;
 
-  // Execute all queries
-  const countResult = countStmt.get() as { count: number };
-  const edgeCountResult = edgeCountStmt.get() as { count: number };
-  const nodeRows = nodesStmt.all(maxNodes) as Array<Record<string, unknown>>;
-  const edgeRows = edgesStmt.all(maxNodes, maxNodes, maxEdges) as Array<Record<string, unknown>>;
+  // `selected` is the kept node set; edges are filtered and capped in SQL as well, so a large
+  // workspace never loads every node or edge.
+  const selected = `WITH degree AS (
+         SELECT node_id, COUNT(*) AS count FROM (
+           SELECT from_node_id AS node_id FROM graph_edges ${edgeFilter}
+           UNION ALL
+           SELECT to_node_id AS node_id FROM graph_edges ${edgeFilter}
+         ) GROUP BY node_id
+       ),
+       selected AS (
+         SELECT graph_nodes.id, coalesce(degree.count, 0) AS degree FROM graph_nodes
+           LEFT JOIN degree ON degree.node_id = graph_nodes.id
+          ${scope.nodeType ? "WHERE graph_nodes.type = ?" : ""}
+          ORDER BY coalesce(degree.count, 0) DESC,
+                   CASE graph_nodes.type ${typeOrderCase} ELSE 999 END,
+                   graph_nodes.label
+          LIMIT ?
+       )`;
+  const selectedArgs = [...edgeArgs, ...edgeArgs, ...nodeArgs, Math.max(0, Math.floor(maxNodes))];
+
+  const nodeRows = db
+    .prepare(
+      `${selected}
+       SELECT graph_nodes.* FROM selected
+         JOIN graph_nodes ON graph_nodes.id = selected.id
+        ORDER BY selected.degree DESC,
+                 CASE graph_nodes.type ${typeOrderCase} ELSE 999 END,
+                 graph_nodes.label`,
+    )
+    .all(...selectedArgs) as Array<Record<string, unknown>>;
+
+  const edgeRows = db
+    .prepare(
+      `${selected}
+       SELECT ge.id, ge.from_node_id, ge.to_node_id, ge.type, ge.weight FROM graph_edges ge
+         JOIN selected source ON source.id = ge.from_node_id
+         JOIN selected target ON target.id = ge.to_node_id
+        WHERE ${scope.skipSelfLoops ? "ge.from_node_id <> ge.to_node_id" : "1"}
+          ${scope.edgeType ? "AND ge.type = ?" : ""}
+        ORDER BY min(source.degree, target.degree) DESC, ge.rowid
+        LIMIT ?`,
+    )
+    .all(...selectedArgs, ...edgeArgs, Math.max(0, Math.floor(maxEdges))) as Array<
+    Record<string, unknown>
+  >;
 
   return {
-    totalNodeCount: countResult.count,
-    totalEdgeCount: edgeCountResult.count,
+    totalNodeCount,
+    totalEdgeCount,
     nodes: nodeRows.map((row) => ({
       id: String(row.id),
       label: String(row.label),
@@ -903,4 +937,29 @@ export function getWorkspaceGraphOptimized(
       weight: Number(row.weight ?? 1),
     })),
   };
+}
+
+/** Every node type, capped for the canvas renderer (see getCappedGraph). */
+export function getWorkspaceGraphOptimized(
+  rootPath: string,
+  maxNodes: number,
+  maxEdges: number,
+): CappedGraph {
+  return getCappedGraph(rootPath, maxNodes, maxEdges);
+}
+
+// File-level graph for the default graph page: file nodes and the `imports` edges between
+// them. Symbols stay out, so even a large workspace fits the canvas renderer. When the file
+// count exceeds `maxNodes`, the most connected files are kept.
+export function getWorkspaceFileGraph(
+  rootPath: string,
+  maxNodes: number,
+  maxEdges: number,
+): CappedGraph {
+  return getCappedGraph(rootPath, maxNodes, maxEdges, {
+    nodeType: "file",
+    edgeType: "imports",
+    // A file importing itself draws nothing in this view.
+    skipSelfLoops: true,
+  });
 }
