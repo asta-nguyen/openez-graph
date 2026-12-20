@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- `openez upgrade` accepts only plain release versions (`1.11.0`, `1.11.0-beta.2`) from `--to`, the npm registry and the GitHub release redirect. Before, anything after a `-` or `+` passed, such as `1.0.0-x/../../other`, and went into the download URL.
+
 ### Changed
 
 - The dashboard's graph page opens on a file-level view: each indexed file and the imports between them, without symbols. On the OpenEZ repository that is 390 nodes instead of 2,433, so large projects no longer end up as one tangled ball. When a project has more files than the page can draw, the most connected ones are kept. **Full graph** in the page header switches back to every node type.

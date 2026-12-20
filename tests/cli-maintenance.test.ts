@@ -20,6 +20,7 @@ import {
 } from "../apps/cli/src/setup-instructions";
 import {
   parseSha256Sums,
+  isReleaseVersion,
   releaseArchiveName,
   replaceExecutable,
   upgradePlan,
@@ -462,6 +463,26 @@ describe("openez upgrade", () => {
     expect(upgradePlan({ channel: "source", location: "x" }, "1.11.0").instruction).toContain(
       "git pull",
     );
+  });
+
+  test("accepts only plain release versions for upgrade", () => {
+    for (const version of ["1.11.0", "1.11.0-beta.2", "1.0.0+build.5", "10.20.30-rc.1+sha.abc"]) {
+      expect(`${version}: ${isReleaseVersion(version)}`).toBe(`${version}: true`);
+    }
+    for (const version of [
+      "v1.11.0",
+      "1.11",
+      "1.0.0-x&calc",
+      "1.0.0-a|b",
+      '1.0.0-"x"',
+      "1.0.0-x/../../evil",
+      "1.0.0-a..b",
+      "1.0.0 ",
+      "1.0.0-",
+      "",
+    ]) {
+      expect(`${version}: ${isReleaseVersion(version)}`).toBe(`${version}: false`);
+    }
   });
 
   test("release asset names and SHA256SUMS parsing match the release", () => {
