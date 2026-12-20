@@ -5,7 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
 
-import { getDefaultSettings, isStandaloneExecutable } from "@openez-graph/config";
+import {
+  getDefaultSettings,
+  getOpenezVersion,
+  INDEX_VERSION_META_KEY,
+  isStandaloneExecutable,
+} from "@openez-graph/config";
 import {
   DEFAULT_SERIAL_PARSE_BYTES,
   fastTokenCounter,
@@ -1548,6 +1553,9 @@ export async function indexWorkspace(input: {
         chunksWritten,
         embeddingsWritten: 0,
       });
+      // Record which release last updated this index, for `openez status` and `openez upgrade`.
+      const openezVersion = getOpenezVersion();
+      if (openezVersion) repo.setMeta(INDEX_VERSION_META_KEY, openezVersion);
 
       await invalidatePartialGraph();
 

@@ -2,7 +2,12 @@ import os from "node:os";
 import path from "node:path";
 
 import { resolveCliInvocation } from "./resolve-cli";
-import { MCP_SERVER_LABEL, resolveProjectDir, upsertJsonMcpServer } from "./setup-config";
+import {
+  MCP_SERVER_LABEL,
+  resolveProjectDir,
+  upsertJsonMcpServer,
+  isPlanningChanges,
+} from "./setup-config";
 import { installAgentInstructions } from "./setup-instructions";
 
 /**
@@ -22,6 +27,8 @@ export async function setupCursor(rootPath: string): Promise<void> {
   const configPath = getCursorMcpConfigPath();
   upsertJsonMcpServer(configPath, "mcpServers", { type: "stdio", command, args }, label);
   const instructionsPath = installAgentInstructions(resolvedPath, "AGENTS.md");
+
+  if (isPlanningChanges()) return;
 
   console.log(`Grok Build (Cursor) MCP server configured: '${label}'`);
   console.log("  Mode:    shared multi-workspace MCP (global)");

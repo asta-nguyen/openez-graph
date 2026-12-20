@@ -9,6 +9,7 @@ import {
   removeJsonMcpServer,
   resolveProjectDir,
   upsertJsonMcpServer,
+  isPlanningChanges,
 } from "./setup-config";
 import { installAgentInstructions } from "./setup-instructions";
 
@@ -43,6 +44,8 @@ export async function setupDevin(rootPath: string): Promise<void> {
 
   const instructionsPath = installAgentInstructions(resolvedPath, "AGENTS.md");
   installSessionStartHook(settingsPath);
+
+  if (isPlanningChanges()) return;
 
   console.log(`Devin CLI MCP server configured: '${label}'`);
   console.log("  Mode:    shared multi-workspace MCP (user scope)");
