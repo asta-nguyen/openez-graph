@@ -51,6 +51,7 @@ import {
   otherDefinitionLines,
   positiveInteger,
   printQueryResult,
+  queryAction,
   quietly,
   resolveReadWorkspace,
 } from "./query-output";
@@ -530,25 +531,27 @@ program
   .option("-t, --max-tokens <number>", "token budget for the answer", "4000")
   .option("-j, --json", "print the full result as JSON")
   .option("-v, --verbose", "show indexing and retrieval logs")
-  .action(async (questionParts: string[], options) => {
-    const maxTokens = positiveInteger(options.maxTokens, "--max-tokens", options);
-    const workspace = await resolveReadWorkspace(options.path, options);
-    const result = await quietly(Boolean(options.verbose), async () => {
-      await indexWorkspace({ workspaceId: workspace.id, mode: "incremental" });
-      return codeQuery({
-        workspaceId: workspace.id,
-        query: questionParts.join(" "),
-        maxTokens,
-        ensureGraph: ensureGraphReady,
+  .action(
+    queryAction(async (questionParts: string[], options) => {
+      const maxTokens = positiveInteger(options.maxTokens, "--max-tokens", options);
+      const workspace = await resolveReadWorkspace(options.path, options);
+      const result = await quietly(Boolean(options.verbose), async () => {
+        await indexWorkspace({ workspaceId: workspace.id, mode: "incremental" });
+        return codeQuery({
+          workspaceId: workspace.id,
+          query: questionParts.join(" "),
+          maxTokens,
+          ensureGraph: ensureGraphReady,
+        });
       });
-    });
-    if (!result.answerContext && result.sources.length === 0) {
-      failQuery(options, "not_found", "No results. Try other words, or grep for exact strings.", {
-        query: questionParts.join(" "),
-      });
-    }
-    printQueryResult(options, result, result.answerContext);
-  });
+      if (!result.answerContext && result.sources.length === 0) {
+        failQuery(options, "not_found", "No results. Try other words, or grep for exact strings.", {
+          query: questionParts.join(" "),
+        });
+      }
+      printQueryResult(options, result, result.answerContext);
+    }),
+  );
 
 program
   .command("callers")
@@ -558,83 +561,85 @@ program
   .option("-l, --limit <number>", "most callers to list (max 200)", "200")
   .option("-j, --json", "print JSON")
   .option("-v, --verbose", "show indexing logs")
-  .action(async (symbol: string, options) => {
-    const limit = Math.min(200, positiveInteger(options.limit, "--limit", options));
-    const workspace = await resolveReadWorkspace(options.path, options);
-    const card = await quietly(Boolean(options.verbose), async () => {
-      await indexWorkspace({ workspaceId: workspace.id, mode: "incremental" });
-      await ensureGraphReady(workspace.id);
-      return symbolCard({
-        workspaceId: workspace.id,
-        reference: symbol,
-        maxTokens: 0,
-        listLimit: limit,
-        readLines: createSourceReader(workspace.rootPath, await resolveMaxFileBytes()),
+  .action(
+    queryAction(async (symbol: string, options) => {
+      const limit = Math.min(200, positiveInteger(options.limit, "--limit", options));
+      const workspace = await resolveReadWorkspace(options.path, options);
+      const card = await quietly(Boolean(options.verbose), async () => {
+        await indexWorkspace({ workspaceId: workspace.id, mode: "incremental" });
+        await ensureGraphReady(workspace.id);
+        return symbolCard({
+          workspaceId: workspace.id,
+          reference: symbol,
+          maxTokens: 0,
+          listLimit: limit,
+          readLines: createSourceReader(workspace.rootPath, await resolveMaxFileBytes()),
+        });
       });
-    });
-    if (!card) {
-      failQuery(
-        options,
-        "not_found",
-        `No symbol '${symbol}' in the index. Try 'openez query ${symbol}'.`,
-        { symbol },
+      if (!card) {
+        failQuery(
+          options,
+          "not_found",
+          `No symbol '${symbol}' in the index. Try 'openez query ${symbol}'.`,
+          { symbol },
+        );
+      }
+      // Top-level code that calls several times is listed once per call site.
+      const callers = card.callers.flatMap((caller) =>
+        (caller.callLines && caller.callLines.length > 0
+          ? caller.callLines
+          : [caller.callLine ?? caller.startLine]
+        ).map((line) => ({
+          label: caller.label,
+          path: caller.path,
+          line,
+          // The call's argument count fits this many overloads (Java, C#, C++).
+          ...(caller.overloads ? { overloads: caller.overloads } : {}),
+        })),
       );
-    }
-    // Top-level code that calls several times is listed once per call site.
-    const callers = card.callers.flatMap((caller) =>
-      (caller.callLines && caller.callLines.length > 0
-        ? caller.callLines
-        : [caller.callLine ?? caller.startLine]
-      ).map((line) => ({
-        label: caller.label,
-        path: caller.path,
-        line,
-        // The call's argument count fits this many overloads (Java, C#, C++).
-        ...(caller.overloads ? { overloads: caller.overloads } : {}),
-      })),
-    );
-    // Several symbols share the name: the most-called one is shown, the rest are listed, and
-    // the exit code is 3 so a script never takes the one listed for the only one.
-    const ambiguous = card.otherDefinitions.length > 0;
-    printQueryResult(
-      options,
-      {
-        symbol: card.symbol.label,
-        definition: card.definition,
-        total: card.totalCallers,
-        callers,
-        ...(ambiguous
-          ? {
-              ambiguous: true,
-              definitionCount: card.definitionCount,
-              otherDefinitions: card.otherDefinitions,
-            }
-          : {}),
-      },
-      () => {
-        const where = `${card.definition.path}:${card.definition.startLine ?? "?"}`;
-        const shown =
-          card.callers.length < card.totalCallers
-            ? `${card.callers.length} of ${card.totalCallers}`
-            : `${card.totalCallers}`;
-        const lines = [
-          `${card.symbol.label} (${where}): ${shown} caller${card.totalCallers === 1 ? "" : "s"}, ${callers.length} call site${callers.length === 1 ? "" : "s"}`,
-          ...callers.map(
-            (caller) =>
-              `${caller.path ?? "?"}:${caller.line ?? "?"} ${caller.label}${caller.overloads ? ` (fits ${caller.overloads} overloads)` : ""}`,
-          ),
-        ];
-        if (ambiguous) {
-          lines.push(
-            "",
-            ...otherDefinitionLines(symbol, card.definitionCount, card.otherDefinitions),
-          );
-        }
-        return lines.join("\n");
-      },
-      { ambiguous },
-    );
-  });
+      // Several symbols share the name: the most-called one is shown, the rest are listed, and
+      // the exit code is 3 so a script never takes the one listed for the only one.
+      const ambiguous = card.otherDefinitions.length > 0;
+      printQueryResult(
+        options,
+        {
+          symbol: card.symbol.label,
+          definition: card.definition,
+          total: card.totalCallers,
+          callers,
+          ...(ambiguous
+            ? {
+                ambiguous: true,
+                definitionCount: card.definitionCount,
+                otherDefinitions: card.otherDefinitions,
+              }
+            : {}),
+        },
+        () => {
+          const where = `${card.definition.path}:${card.definition.startLine ?? "?"}`;
+          const shown =
+            card.callers.length < card.totalCallers
+              ? `${card.callers.length} of ${card.totalCallers}`
+              : `${card.totalCallers}`;
+          const lines = [
+            `${card.symbol.label} (${where}): ${shown} caller${card.totalCallers === 1 ? "" : "s"}, ${callers.length} call site${callers.length === 1 ? "" : "s"}`,
+            ...callers.map(
+              (caller) =>
+                `${caller.path ?? "?"}:${caller.line ?? "?"} ${caller.label}${caller.overloads ? ` (fits ${caller.overloads} overloads)` : ""}`,
+            ),
+          ];
+          if (ambiguous) {
+            lines.push(
+              "",
+              ...otherDefinitionLines(symbol, card.definitionCount, card.otherDefinitions),
+            );
+          }
+          return lines.join("\n");
+        },
+        { ambiguous },
+      );
+    }),
+  );
 
 registerGraphCommands(program);
 

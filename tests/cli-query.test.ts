@@ -182,6 +182,29 @@ describe("CLI query, callers, callees, outline and context", () => {
     expect(JSON.parse(result.stdout).error.code).toBe("error");
   });
 
+  test("an unexpected failure still prints a JSON error under --json", () => {
+    // A directory where the registry database should be makes every lookup fail.
+    const brokenRegistry = path.join(tempRoot, "registry-dir");
+    fs.mkdirSync(brokenRegistry);
+    for (const args of [
+      ["query", "roundCents"],
+      ["callers", "roundCents"],
+      ["callees", "total"],
+      ["outline", "src/cart.ts"],
+      ["context", "roundCents"],
+    ]) {
+      const result = spawnSync(process.execPath, [CLI, ...args, "--json"], {
+        cwd: workspaceRoot,
+        encoding: "utf8",
+        env: { ...process.env, AI_MEMORY_REGISTRY_DB_PATH: brokenRegistry },
+      });
+      expect(result.status).toBe(1);
+      const error = JSON.parse(result.stdout).error;
+      expect(error.code).toBe("error");
+      expect(error.message).not.toStartWith("Error: ");
+    }
+  });
+
   test("outside a workspace it points to grep instead", () => {
     const elsewhere = path.join(tempRoot, "elsewhere");
     fs.mkdirSync(elsewhere);

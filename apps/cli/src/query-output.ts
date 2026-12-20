@@ -49,7 +49,9 @@ export function failQuery(
 ): never {
   // Written synchronously: process.exit can drop output still queued for a pipe.
   if (options.json) {
-    fs.writeSync(1, `${JSON.stringify({ error: { code, message, ...details } }, null, 2)}\n`);
+    // The JSON code already says it failed, so the message drops the text-mode "Error: " prefix.
+    const text = message.replace(/^Error: /, "");
+    fs.writeSync(1, `${JSON.stringify({ error: { code, message: text, ...details } }, null, 2)}\n`);
   } else {
     fs.writeSync(2, `${message}\n`);
   }
@@ -71,6 +73,33 @@ export function printQueryResult(
     options.json ? JSON.stringify(data, null, 2) : typeof text === "function" ? text() : text,
   );
   if (ambiguous) process.exitCode = EXIT_CODES.ambiguous;
+}
+
+/**
+ * Wraps a query command's action so an unexpected failure (an unreadable index, a registry
+ * error) still follows the output rules: under `--json` it prints a JSON error on stdout and
+ * exits 1, instead of reaching the CLI's plain-text handler. Commander passes the options object
+ * second to last, before the command itself. Errors the argument parser reports before the
+ * action runs (a missing argument, an unknown option) stay plain text on stderr, with exit 1.
+ */
+export function queryAction<Args extends unknown[]>(
+  action: (...args: Args) => Promise<void>,
+): (...args: Args) => Promise<void> {
+  return async (...args: Args) => {
+    const options = (args[args.length - 2] ?? {}) as QueryOutputOptions;
+    try {
+      await action(...args);
+    } catch (error) {
+      if (process.env.OPENEZ_DEBUG === "1" && error instanceof Error) {
+        fs.writeSync(2, `${error.stack}\n`);
+      }
+      failQuery(
+        options,
+        "error",
+        `Error: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  };
 }
 
 /** Parses a positive whole number option, or fails with exit code 1. */
