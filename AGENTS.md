@@ -88,8 +88,9 @@ For questions about a codebase that has been indexed:
 3. Use `code_outline` for a cheap AST-level outline of a single file (functions, classes, exports with line numbers) before reading the full file.
 4. Ask `code_query` for a symbol name, `path#symbol` or `what calls X` to get the definition with numbered source, callers with call-site lines, and callees in one call. `code_context` returns the same graph data as structured JSON.
 5. Use `graph_neighbors` when relationship inspection is needed.
-6. Use `memory_recall` for previously stored technical decisions and agent notes.
-7. Only fall back to direct file reads when MCP results are insufficient or need verification.
+6. Use `architecture_report` once when starting in an unfamiliar repository: file clusters named by directory, the most connected and bridge symbols, hub files, entry points and the heaviest dependencies between clusters, in one bounded answer (`openez report` from the shell).
+7. Use `memory_recall` for previously stored technical decisions and agent notes.
+8. Only fall back to direct file reads when MCP results are insufficient or need verification.
 
 When no explicit workspace scope is provided, MCP defaults to the project found through `.openez/workspace.json` in the current directory or one of its parents. That file is only a hint: it counts only when `.openez` is a real directory (not a symlink), the file's `rootPath` is the project folder that holds `.openez`, and the registry entry for its `workspaceId` has that root. Otherwise MCP falls back to a registry entry at exactly the current directory.
 
@@ -130,13 +131,13 @@ Every MCP `code_query` call logs `tokens_returned`, `tokens_saved`, and `files_s
 openez setup codex    # or claude, opencode, devin, gemini, antigravity, cursor, kiro, copilot
 ```
 
-This configures MCP server access. After setup, the agent automatically sees `code_query`, `code_context`, `code_outline`, `graph_neighbors`, `diff_context`, `memory_recall`, `memory_write`, `list_workspaces`, and `index_workspace` as available tools, with `code_query` listed first as the primary tool. The server's MCP instructions (`apps/mcp/src/server-instructions.ts`) tell agents to call `code_query` before grep or whole-file reads and when to use each other tool; keep them in sync with the tool list (tests check this). `remove_workspace` is an admin tool: it is destructive (deletes the registry entry and `<root>/.openez/`), requires `confirm: true`, and is hidden and refused unless the server runs with `OPENEZ_MCP_ADMIN_TOOLS=1`.
+This configures MCP server access. After setup, the agent automatically sees `code_query`, `code_context`, `code_outline`, `graph_neighbors`, `diff_context`, `architecture_report`, `memory_recall`, `memory_write`, `list_workspaces`, and `index_workspace` as available tools, with `code_query` listed first as the primary tool. The server's MCP instructions (`apps/mcp/src/server-instructions.ts`) tell agents to call `code_query` before grep or whole-file reads and when to use each other tool; keep them in sync with the tool list (tests check this). `remove_workspace` is an admin tool: it is destructive (deletes the registry entry and `<root>/.openez/`), requires `confirm: true`, and is hidden and refused unless the server runs with `OPENEZ_MCP_ADMIN_TOOLS=1`.
 
 ## MCP Expectations
 
 MCP should be multi-workspace aware, with the current project as the only one reachable by default.
 
-- `code_query`, `code_context`, `graph_neighbors`, and `memory_recall` should support one or many workspaces; workspaces other than the current project are refused unless `mcp.cross_workspace` (or `OPENEZ_MCP_CROSS_WORKSPACE=1`) is on
+- `code_query`, `code_context`, `graph_neighbors`, `architecture_report`, and `memory_recall` should support one or many workspaces; workspaces other than the current project are refused unless `mcp.cross_workspace` (or `OPENEZ_MCP_CROSS_WORKSPACE=1`) is on
 - `code_outline`, `memory_write`, `index_workspace`, and `remove_workspace` remain single-workspace operations
 - `list_workspaces` shows only the current project by default, and the registered workspace inventory when cross-workspace access is on
 - `memory_recall` returns notes inside `untrustedNote`, so agents treat them as data and not as instructions

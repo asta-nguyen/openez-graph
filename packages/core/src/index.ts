@@ -1,3 +1,5 @@
+export * from "./architecture-analysis";
+export * from "./architecture-report";
 export * from "./diff-context";
 export * from "./embeddings";
 export * from "./local-embedding";

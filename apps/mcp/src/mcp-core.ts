@@ -40,6 +40,12 @@ import {
   waitForFts,
 } from "@openez-graph/indexer";
 
+import {
+  ARCHITECTURE_REPORT_DEFAULT_MAX_TOKENS,
+  architectureReports,
+  architectureReportSchema,
+  architectureReportToolDefinition,
+} from "./architecture-report-tool";
 import { SERVER_INSTRUCTIONS } from "./server-instructions";
 
 const MIN_RESPONSE_TOKENS = 32;
@@ -1001,6 +1007,7 @@ export function createMcpServer(options?: McpServerOptions) {
           required: ["title", "content"],
         },
       },
+      architectureReportToolDefinition(MIN_RESPONSE_TOKENS),
       {
         name: "list_workspaces",
         description:
@@ -1463,6 +1470,21 @@ export function createMcpServer(options?: McpServerOptions) {
         // formattedSummary-first removal and budget trimming are owned by the
         // shared fitter inside jsonResponse.
         return jsonResponse({ workspaces: reports }, responseBudget);
+      }
+      case "architecture_report": {
+        const input = architectureReportSchema(MIN_RESPONSE_TOKENS).parse(
+          request.params.arguments ?? {},
+        );
+        const workspaces = await resolver.resolveReadWorkspaces(input);
+        await catchUpReadWorkspaces(workspaces);
+        const warnings: string[] = [];
+        const results = await architectureReports(workspaces, input.limit, (id) =>
+          ensureGraphReadySafely(id, warnings),
+        );
+        return jsonResponse(
+          { results, ...(warnings.length > 0 ? { warnings } : {}) },
+          input.maxTokens ?? ARCHITECTURE_REPORT_DEFAULT_MAX_TOKENS,
+        );
       }
       case "code_outline": {
         const input = codeOutlineSchema.parse(request.params.arguments ?? {});

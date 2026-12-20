@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- An architecture report for an agent new to a repository: the `architecture_report` MCP tool and `openez report` (`--json`, `--limit`). In one small answer (about 1,800 tokens by default) it lists clusters of files that import or call each other, found by community detection and named by their main directory, the most connected symbols and the ones that sit on the most call paths, hub files, likely entry points, and the heaviest dependencies between clusters. Test files are kept out of the structure and counted with the cluster they test. The result is reused while the graph is unchanged.
 - A focus view on the graph page. Type a file path or symbol name in the search box and press Enter, or choose **Show neighbours** on a selected node, to see that node with its direct neighbours; **2 hops** widens it. The view's address can be bookmarked or shared (`?focus=...&depth=2`).
 
 ### Fixed
