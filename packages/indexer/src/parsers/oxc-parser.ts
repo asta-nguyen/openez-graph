@@ -226,6 +226,16 @@ function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
               results.push(methodAst);
             }
           }
+          // A Vue Options API component (`export default { methods: … }`,
+          // `export default defineComponent({…})`) names its members the same way.
+          const options = vueOptionsObject(decl);
+          if (options) {
+            for (const memberAst of extractVueOptionMembers(options, "default", source)) {
+              memberAst.symbol.exported = true;
+              memberAst.defaultExport = true;
+              results.push(memberAst);
+            }
+          }
         }
       }
       continue;
@@ -257,6 +267,25 @@ function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
               },
               node: bodyNode,
             });
+            continue;
+          }
+          // `const TodoList = defineComponent({ methods: … })`: the component
+          // and its members (`TodoList.addItem`).
+          const options = vueOptionsObject(decl.init as OxcNode | undefined);
+          if (options) {
+            const exported = node.exportKind === "value" || (node as any).exported;
+            results.push({
+              symbol: {
+                name: declName,
+                symbolType: "variable",
+                type: "variable",
+                exported,
+                startLine: lineAt(source, decl.start),
+                endLine: lineAt(source, decl.end),
+              },
+              node: decl.init as OxcNode,
+            });
+            results.push(...extractVueOptionMembers(options, declName, source));
           }
         }
       }
@@ -392,6 +421,114 @@ function extractClassMethods(classNode: OxcNode, className: string, source: stri
   }
 
   return methods;
+}
+
+// ── Vue Options API ──
+
+/** Keys that mark a plain object literal as Vue component options. */
+const VUE_OPTION_KEYS = new Set(
+  (
+    "methods computed watch data props emits setup components directives mixins extends " +
+    "provide inject render template beforeCreate created beforeMount mounted beforeUpdate " +
+    "updated beforeUnmount unmounted beforeDestroy destroyed activated deactivated " +
+    "errorCaptured renderTracked renderTriggered serverPrefetch"
+  ).split(" "),
+);
+
+/** Calls whose object argument is component options. */
+const VUE_COMPONENT_FACTORIES = new Set(["defineComponent", "defineNuxtComponent", "Vue.extend"]);
+
+function propertyKeyName(property: OxcNode): string | null {
+  if (property.type !== "Property" || property.computed === true) return null;
+  const key = property.key as OxcNode | undefined;
+  if (key?.type === "Identifier" && typeof key.name === "string") return key.name;
+  if (key?.type === "Literal" && typeof key.value === "string") return key.value;
+  return null;
+}
+
+function isFunctionNode(node: OxcNode | undefined): boolean {
+  return node?.type === "FunctionExpression" || node?.type === "ArrowFunctionExpression";
+}
+
+/**
+ * The options object of a Vue component written with the Options API:
+ * `defineComponent({...})`, `Vue.extend({...})`, or an object literal with a
+ * Vue option key (`methods`, `computed`, `data`, `mounted`, …).
+ */
+function vueOptionsObject(node: OxcNode | undefined | null): OxcNode | null {
+  if (!node) return null;
+  if (node.type === "ObjectExpression") {
+    const keys = ((node.properties ?? []) as OxcNode[]).map(propertyKeyName);
+    return keys.some((key) => key !== null && VUE_OPTION_KEYS.has(key)) ? node : null;
+  }
+  if (node.type === "CallExpression") {
+    const name = calleeName(node.callee as OxcNode);
+    const options = (node.arguments ?? [])[0] as OxcNode | undefined;
+    if (name && VUE_COMPONENT_FACTORIES.has(name) && options?.type === "ObjectExpression") {
+      return options;
+    }
+  }
+  return null;
+}
+
+/**
+ * Methods, computed properties, watchers and other function-valued options
+ * (`data`, `setup`, lifecycle hooks) of a Vue options object, as method
+ * symbols named `<component>.<name>`; watchers are `<component>.watch.<key>`.
+ * A computed with `get`/`set` is one symbol over its getter (or setter), a
+ * watcher with `handler` one over its handler. `this.save()` inside any of
+ * them names `<component>.save`, like a class method.
+ */
+function extractVueOptionMembers(options: OxcNode, prefix: string, source: string): SymbolAst[] {
+  const members: SymbolAst[] = [];
+  const addedNames = new Set<string>();
+  const add = (name: string, property: OxcNode, fn: OxcNode): void => {
+    if (addedNames.has(name)) return;
+    addedNames.add(name);
+    members.push({
+      symbol: {
+        name,
+        symbolType: "method",
+        type: "method",
+        exported: false,
+        startLine: lineAt(source, property.start),
+        endLine: lineAt(source, property.end),
+      },
+      node: fn,
+    });
+  };
+  for (const property of (options.properties ?? []) as OxcNode[]) {
+    const key = propertyKeyName(property);
+    if (!key) continue;
+    const value = property.value as OxcNode | undefined;
+    if (value && isFunctionNode(value)) {
+      add(`${prefix}.${key}`, property, value);
+      continue;
+    }
+    if (value?.type !== "ObjectExpression") continue;
+    if (key !== "methods" && key !== "computed" && key !== "watch") continue;
+    for (const member of (value.properties ?? []) as OxcNode[]) {
+      const memberName = propertyKeyName(member);
+      const memberValue = member.value as OxcNode | undefined;
+      if (!memberName || !memberValue) continue;
+      const name = key === "watch" ? `${prefix}.watch.${memberName}` : `${prefix}.${memberName}`;
+      if (isFunctionNode(memberValue)) {
+        add(name, member, memberValue);
+      } else if (memberValue.type === "ObjectExpression" && key !== "methods") {
+        // `{ get() {}, set(v) {} }` for computed, `{ handler() {}, deep }` for watch.
+        const inner = new Map<string, OxcNode>();
+        for (const part of (memberValue.properties ?? []) as OxcNode[]) {
+          const partName = propertyKeyName(part);
+          if (partName && isFunctionNode(part.value as OxcNode | undefined)) {
+            inner.set(partName, part.value as OxcNode);
+          }
+        }
+        const fn = key === "watch" ? inner.get("handler") : (inner.get("get") ?? inner.get("set"));
+        if (fn) add(name, member, fn);
+      }
+    }
+  }
+  return members;
 }
 
 /**
