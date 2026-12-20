@@ -66,6 +66,7 @@ function startWorkerLayout(
   worker.onerror = (event) => {
     event.preventDefault();
     if (disposed || fallback) return;
+    console.warn("Graph layout worker failed; laying out on the main thread.", event.message);
     worker.terminate();
     fallback = startMainThreadLayout(nodes, links, width, height, onTick);
   };

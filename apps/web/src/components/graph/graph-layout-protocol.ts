@@ -13,8 +13,7 @@ export type LayoutRequest =
     }
   | { type: "dragstart"; generation: number; index: number; x: number; y: number }
   | { type: "drag"; generation: number; index: number; x: number; y: number }
-  | { type: "dragend"; generation: number; index: number }
-  | { type: "stop" };
+  | { type: "dragend"; generation: number; index: number };
 
 /** Positions in node order as x, y pairs, posted after each batch of ticks. */
 export type LayoutResponse = {

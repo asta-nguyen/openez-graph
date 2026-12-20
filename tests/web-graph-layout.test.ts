@@ -77,7 +77,7 @@ describe("graph layout worker", () => {
       const timer = setTimeout(() => reject(new Error("layout did not settle")), 20_000);
       worker.onmessage = (event: MessageEvent<LayoutResponse>) => {
         ticks.push(event.data);
-        if (event.data.done) {
+        if (event.data.done && event.data.generation === 2) {
           clearTimeout(timer);
           resolve();
         }

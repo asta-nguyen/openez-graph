@@ -65,8 +65,5 @@ scope.onmessage = (event) => {
       if (message.generation !== generation) return;
       layout?.dragEnd(message.index);
       break;
-    case "stop":
-      layout = null;
-      break;
   }
 };

@@ -854,7 +854,7 @@ function getCappedGraph(
   rootPath: string,
   maxNodes: number,
   maxEdges: number,
-  scope: { nodeType?: string; edgeType?: string } = {},
+  scope: { nodeType?: string; edgeType?: string; skipSelfLoops?: boolean } = {},
 ): CappedGraph {
   const db = getWorkspaceDb(rootPath);
   const nodeFilter = scope.nodeType ? "WHERE type = ?" : "";
@@ -910,7 +910,8 @@ function getCappedGraph(
        SELECT ge.id, ge.from_node_id, ge.to_node_id, ge.type, ge.weight FROM graph_edges ge
          JOIN selected source ON source.id = ge.from_node_id
          JOIN selected target ON target.id = ge.to_node_id
-        ${scope.edgeType ? "WHERE ge.type = ?" : ""}
+        WHERE ${scope.skipSelfLoops ? "ge.from_node_id <> ge.to_node_id" : "1"}
+          ${scope.edgeType ? "AND ge.type = ?" : ""}
         ORDER BY min(source.degree, target.degree) DESC, ge.rowid
         LIMIT ?`,
     )
@@ -955,5 +956,10 @@ export function getWorkspaceFileGraph(
   maxNodes: number,
   maxEdges: number,
 ): CappedGraph {
-  return getCappedGraph(rootPath, maxNodes, maxEdges, { nodeType: "file", edgeType: "imports" });
+  return getCappedGraph(rootPath, maxNodes, maxEdges, {
+    nodeType: "file",
+    edgeType: "imports",
+    // A file importing itself draws nothing in this view.
+    skipSelfLoops: true,
+  });
 }

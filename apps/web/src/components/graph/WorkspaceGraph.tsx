@@ -210,6 +210,8 @@ export function WorkspaceGraph({
     return () => {
       layout.dispose();
       if (layoutRef.current === layout) layoutRef.current = null;
+      // A drag in progress belongs to the old graph; its node index means nothing to the next.
+      draggingNodeRef.current = null;
     };
   }, [nodes, edges]);
 
