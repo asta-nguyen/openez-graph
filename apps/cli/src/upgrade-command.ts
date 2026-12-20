@@ -45,8 +45,9 @@ export function parseSha256Sums(text: string): Record<string, string> {
 }
 
 /** The version of the latest GitHub release, from the redirect of /releases/latest. */
-async function latestGithubVersion(): Promise<string> {
+async function latestGithubVersion(init: RequestInit = {}): Promise<string> {
   const response = await fetch(`https://github.com/${REPO}/releases/latest`, {
+    ...init,
     redirect: "manual",
   });
   const location = response.headers.get("location") ?? response.url;
@@ -56,18 +57,22 @@ async function latestGithubVersion(): Promise<string> {
 }
 
 /** The version npm installs as `latest`. */
-async function latestNpmVersion(): Promise<string> {
-  const response = await fetch(`https://registry.npmjs.org/${NPM_PACKAGE}/latest`);
+async function latestNpmVersion(init: RequestInit = {}): Promise<string> {
+  const response = await fetch(`https://registry.npmjs.org/${NPM_PACKAGE}/latest`, init);
   if (!response.ok) throw new Error(`npm registry answered ${response.status} for ${NPM_PACKAGE}.`);
   const body = (await response.json()) as { version?: string };
   if (!body.version) throw new Error(`npm registry gave no version for ${NPM_PACKAGE}.`);
   return body.version;
 }
 
-async function latestVersionFor(install: InstallInfo): Promise<string> {
+/** The latest version for this channel; `init` passes options such as an abort signal to fetch. */
+export async function latestVersionFor(
+  install: InstallInfo,
+  init: RequestInit = {},
+): Promise<string> {
   return install.channel === "npm" || install.channel === "npx"
-    ? latestNpmVersion()
-    : latestGithubVersion();
+    ? latestNpmVersion(init)
+    : latestGithubVersion(init);
 }
 
 async function download(url: string, file: string): Promise<void> {

@@ -38,6 +38,10 @@ browser may not be trustworthy, and limits what each can reach.
   `paths` naming another project are refused, and `list_workspaces` shows only the current
   project. Turn cross-project access on with `openez config set mcp.cross_workspace true` or
   `OPENEZ_MCP_CROSS_WORKSPACE=1`.
+- The optional prompt hook (`openez setup <agent> --prompt-context`) adds text from the project's
+  files to the agent's context only between `<openez-index-data>` markers, with a header saying
+  it is data, not instructions. Copies of the markers inside that text are escaped and control
+  and bidi characters are replaced, so code or a file name cannot close the block early.
 - `remove_workspace` is hidden and refused unless the server runs with
   `OPENEZ_MCP_ADMIN_TOOLS=1`.
 - `memory_recall` returns each note inside `untrustedNote` with a notice, because notes were

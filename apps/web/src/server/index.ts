@@ -1058,6 +1058,18 @@ export interface WebServerOptions {
   port?: number;
   /** Also accept requests from the Vite dev server on port 5173. Defaults to OPENEZ_WEB_DEV=1. */
   dev?: boolean;
+  /**
+   * Says whether a newer openez is out, for the notice in the sidebar. The CLI passes its
+   * once-a-day check; without it (dev server) the dashboard shows no notice.
+   */
+  updateNotice?: () => Promise<UpdateNotice | null>;
+}
+
+/** A newer release and the command that installs it, as the dashboard shows them. */
+export interface UpdateNotice {
+  current: string;
+  latest: string;
+  command: string;
 }
 
 export function createWebServer(options: WebServerOptions = {}) {
@@ -1069,6 +1081,16 @@ export function createWebServer(options: WebServerOptions = {}) {
   // run before every route, the shared API routes included.
   const server = new Hono();
   useSecurityChecks(server, serverPort, devMode);
+  const updateNotice = options.updateNotice;
+  server.get("/api/update", async (c) => {
+    let notice: UpdateNotice | null = null;
+    try {
+      notice = updateNotice ? await updateNotice() : null;
+    } catch {
+      notice = null;
+    }
+    return c.json({ notice });
+  });
   server.route("/", app);
 
   const embedded = embeddedWebFiles();
