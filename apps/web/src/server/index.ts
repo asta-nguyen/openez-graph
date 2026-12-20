@@ -882,8 +882,8 @@ app.get("/api/metrics", (c) => {
     const metrics = getWorkspaceQueryMetrics(ws.rootPath, 10);
     return c.json({ ...metrics, workspaceId: ws.id, workspaceName: ws.name });
   } catch (error) {
-    // A failed read is an error, not a workspace with no queries: zeros here would read as
-    // "no savings" on the dashboard.
+    // A failed read is an error, not a workspace with no queries: the Benchmark page and the
+    // overview show it instead of zeros that would read as "no savings".
     return c.json(
       {
         error: `Could not read query metrics: ${error instanceof Error ? error.message : String(error)}`,

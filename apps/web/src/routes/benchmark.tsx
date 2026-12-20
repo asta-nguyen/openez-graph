@@ -72,7 +72,9 @@ function BenchmarkPage() {
           onChange={(e) => navigate({ search: { workspaceId: e.target.value || undefined } })}
           className="w-auto min-w-48"
         >
-          {!selectedId && <option value="">Select a workspace</option>}
+          {!workspaceList.some((ws) => ws.id === selectedId) && (
+            <option value="">Select a workspace</option>
+          )}
           {workspaceList.map((ws) => (
             <option key={ws.id} value={ws.id}>
               {ws.name}
