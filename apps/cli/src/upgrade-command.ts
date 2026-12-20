@@ -80,12 +80,12 @@ function sha256(file: string): string {
   return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 }
 
-function run(command: string, args: string[], options: { quiet?: boolean } = {}) {
+function run(command: string, args: string[], options: { quiet?: boolean; shell?: boolean } = {}) {
   return spawnSync(command, args, {
     encoding: "utf8",
     stdio: options.quiet ? "pipe" : "inherit",
-    // Scoop and npm are .cmd/.ps1 shims on Windows, which only a shell resolves.
-    shell: process.platform === "win32",
+    // Only for commands whose arguments need no quoting: a shell joins them with spaces.
+    shell: options.shell ?? false,
   });
 }
 
@@ -319,7 +319,11 @@ export function registerUpgradeCommand(program: Command, currentVersion: string)
       }
       if (plan.run) {
         console.log(`Running: ${plan.run.join(" ")}`);
-        const result = run(plan.run[0]!, plan.run.slice(1));
+        // Scoop and the package managers are .cmd/.ps1 shims on Windows, which only a shell
+        // resolves; their arguments here are fixed words and a version number.
+        const result = run(plan.run[0]!, plan.run.slice(1), {
+          shell: process.platform === "win32",
+        });
         if (result.status !== 0) {
           console.error(
             `Error: '${plan.run.join(" ")}' failed${result.error ? `: ${result.error.message}` : ""}.`,
