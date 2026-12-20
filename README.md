@@ -265,6 +265,13 @@ one is shown and the others are listed; pass `path:line` to pick one).
 
 Run `openez --help` or `openez <command> --help` for all options.
 
+When a newer release is out, openez says so in one line on stderr after a command run at a
+terminal, in `openez doctor` and in the dashboard sidebar, with the command that updates this
+install (`openez upgrade`, or the npm, pnpm, Bun or Scoop command). It never updates by itself. The
+latest version is looked up at most once a day (from npm for npm installs, from GitHub releases
+otherwise) and kept in `~/.openez/update-check.json`. There is no lookup in CI, for `--json` output,
+the MCP server or agent hooks, and `OPENEZ_NO_UPDATE_CHECK=1` turns it off.
+
 ### Diff scopes
 
 ```bash

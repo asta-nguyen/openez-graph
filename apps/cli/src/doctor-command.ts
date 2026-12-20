@@ -26,6 +26,7 @@ import { displayPath } from "./plan-output";
 import { resolveCliInvocation } from "./resolve-cli";
 import { setupProjectRoot } from "./setup-config";
 import { hasAgentInstructions } from "./setup-instructions";
+import { checkForUpdate, type UpdateStatus } from "./update-check";
 
 // ── openez doctor ──
 // Checks the install, the runtime, the registry and index of the current project, and what
@@ -191,6 +192,41 @@ export interface DoctorOptions {
   path?: string;
   agents?: AgentId[];
   version: string;
+  /** Looks up whether a newer release is out; defaults to the once-a-day check. */
+  checkUpdate?: () => Promise<UpdateStatus>;
+}
+
+/** The doctor line for the new-version check, or null when there is nothing to compare. */
+export function updateCheckLine(status: UpdateStatus): DoctorCheck | null {
+  switch (status.state) {
+    case "outdated":
+      return {
+        section: "openez",
+        level: "warn",
+        message: `openez ${status.latest} is available (you have ${status.current})`,
+        fix: status.command,
+      };
+    case "current":
+      return {
+        section: "openez",
+        level: "ok",
+        message: `up to date (latest release: ${status.latest})`,
+      };
+    case "unknown":
+      return {
+        section: "openez",
+        level: "info",
+        message: "could not look up the latest release (offline?); tried at most once a day",
+      };
+    case "disabled":
+      return {
+        section: "openez",
+        level: "info",
+        message: `new-version check off: ${status.reason}`,
+      };
+    case "unsupported":
+      return null;
+  }
 }
 
 export async function runDoctor(options: DoctorOptions): Promise<DoctorCheck[]> {
@@ -201,6 +237,13 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorCheck[]> 
     level: "ok",
     message: `openez ${options.version} (${install.channel}${install.packageManager && install.packageManager !== "npm" ? ` via ${install.packageManager}` : ""}): ${displayPath(install.location)}`,
   });
+  const update = updateCheckLine(
+    await (
+      options.checkUpdate ??
+      (() => checkForUpdate({ current: options.version, install, timeoutMs: 3000 }))
+    )(),
+  );
+  if (update) checks.push(update);
 
   if (isStandaloneExecutable()) {
     checks.push({ section: "openez", level: "ok", message: "runtime: standalone executable" });

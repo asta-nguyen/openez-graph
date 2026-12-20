@@ -5,6 +5,7 @@ import type {
   EmbeddingConfigResponse,
   MemoryRow,
   QueryMetrics,
+  UpdateNotice,
   WorkspaceDetail,
   WorkspaceGraphData,
   WorkspaceGraphView,
@@ -87,3 +88,11 @@ export const metricsQueryOptions = (workspaceId?: string) =>
     queryFn: () => api.getMetrics(workspaceId),
     staleTime: 30_000,
   });
+
+/** Whether a newer openez is out. The server looks it up at most once a day; ask once per page load. */
+export const updateNoticeQueryOptions = queryOptions<UpdateNotice | null>({
+  queryKey: ["update-notice"],
+  queryFn: async () => (await api.getUpdateNotice()).notice,
+  staleTime: Infinity,
+  retry: false,
+});
