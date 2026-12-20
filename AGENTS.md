@@ -64,11 +64,20 @@ openez routes [query]       which handler serves a web route ("POST /orders/42")
 openez remove [path]        remove workspace from registry and delete its .openez data dir (--id, -y; alias: rm)
 openez prune                list registry entries whose directory is gone (e.g. deleted worktrees); -y removes them
 openez serve --mcp
-openez setup codex          (--dry-run / --print-config write nothing)
+openez setup codex          (--dry-run / --print-config write nothing; --prompt-context adds the prompt hook)
 openez doctor               check install, index and agent setup
 openez uninstall [agents]   remove what setup wrote (--dry-run, --yes)
 openez upgrade              update through the install channel (--check)
 ```
+
+`openez setup claude|codex|gemini --prompt-context` adds an opt-in prompt hook that runs
+`openez hook prompt-context --agent <id>` (`packages/core/src/prompt-context.ts`,
+`apps/cli/src/prompt-hook-command.ts`). It adds index lookups only for code-shaped names and file
+paths the prompt names, never for plain-language prompts; it reads the existing index and graph
+without indexing or building them, prints nothing on any error or after `--time-limit` (3 s), and
+always exits 0. Without the flag, setup keeps the hook if it is already there; `--no-prompt-context`
+removes it. Uninstall and doctor find it by the `hook prompt-context` arguments. It stays off by
+default until a headless agent A/B shows a gain (`benchmarks/prompt-context/README.md`).
 
 The query commands (`query`, `callers`, `callees`, `outline`, `context`) share their output rules in
 `apps/cli/src/query-output.ts`: `--json` prints one JSON document on stdout, errors included, and the
