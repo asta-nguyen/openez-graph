@@ -3,7 +3,12 @@ import path from "node:path";
 
 import { installCopilotSessionStartHook } from "./agent-hooks";
 import { resolveCliInvocation } from "./resolve-cli";
-import { MCP_SERVER_LABEL, resolveProjectDir, upsertJsonMcpServer } from "./setup-config";
+import {
+  MCP_SERVER_LABEL,
+  resolveProjectDir,
+  upsertJsonMcpServer,
+  isPlanningChanges,
+} from "./setup-config";
 import { installAgentInstructions } from "./setup-instructions";
 
 /** Copilot CLI's config directory: `$COPILOT_HOME`, or `~/.copilot` when it is unset. */
@@ -32,6 +37,8 @@ export async function setupCopilot(rootPath: string): Promise<void> {
   );
   const instructionsPath = installAgentInstructions(resolvedPath, "AGENTS.md");
   const hookPath = installCopilotSessionStartHook(path.join(copilotHome, "hooks"));
+
+  if (isPlanningChanges()) return;
 
   console.log(`GitHub Copilot MCP server configured: '${label}'`);
   console.log("  Mode:    shared multi-workspace MCP (user level)");

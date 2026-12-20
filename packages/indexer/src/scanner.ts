@@ -17,6 +17,7 @@ import {
 } from "./ignore-rules";
 import {
   codeExtensions,
+  componentExtensions,
   configExtensions,
   markdownExtensions,
   scriptExtensions,
@@ -28,6 +29,7 @@ import {
 
 const DEFAULT_INCLUDE_PATTERNS = [
   ...Array.from(codeExtensions.keys()).map((ext) => `**/*${ext}`),
+  ...Array.from(componentExtensions.keys()).map((ext) => `**/*${ext}`),
   ...Array.from(configExtensions.keys()).map((ext) => `**/*${ext}`),
   ...Array.from(markdownExtensions).map((ext) => `**/*${ext}`),
   ...Array.from(styleExtensions.keys()).map((ext) => `**/*${ext}`),
@@ -39,6 +41,7 @@ const DEFAULT_INCLUDE_PATTERNS = [
 
 const ALLOWED_EXTENSIONS = new Set([
   ...codeExtensions.keys(),
+  ...componentExtensions.keys(),
   ...configExtensions.keys(),
   ...markdownExtensions,
   ...styleExtensions.keys(),
@@ -170,6 +173,7 @@ serviceaccount*.json
 const SOURCE_EXTENSIONS = new Set(
   [
     ...[...codeExtensions.keys()].filter((ext) => ext !== ".sql"),
+    ...componentExtensions.keys(),
     ...markdownExtensions,
     ...styleExtensions.keys(),
     ...templateExtensions.keys(),

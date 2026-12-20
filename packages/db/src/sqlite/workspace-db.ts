@@ -5,7 +5,7 @@ import { getEmbeddedFile } from "@openez-graph/config";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 
 import * as schema from "./schema";
-import { createNativeDatabase } from "./database-loader";
+import { createNativeDatabase, openNativeDatabaseReadonly } from "./database-loader";
 import {
   composeFtsSearchTextSql,
   repairChunksFts,
@@ -547,4 +547,33 @@ function getWorkspaceTableDefinitions(): string[] {
       parsed_at INTEGER NOT NULL
     )`,
   ];
+}
+
+/** Path of a workspace's index database: `<root>/.openez/index.sqlite`. */
+export function getWorkspaceIndexPath(rootPath: string): string {
+  return path.join(rootPath, WORKSPACE_DB_DIR_NAME, WORKSPACE_DB_FILE_NAME);
+}
+
+/**
+ * Reads a workspace index's `index_meta` table read-only: nothing is created, migrated or
+ * locked for writing. Returns null when there is no index, or it cannot be read.
+ */
+export function readWorkspaceIndexMeta(rootPath: string): Record<string, string> | null {
+  const dbPath = getWorkspaceIndexPath(rootPath);
+  if (!fs.existsSync(dbPath)) return null;
+  let sqlite: ReturnType<typeof openNativeDatabaseReadonly> | undefined;
+  try {
+    sqlite = openNativeDatabaseReadonly(dbPath);
+    const rows = sqlite.prepare("SELECT key, value FROM index_meta").all() as Array<{
+      key: string;
+      value: string;
+    }>;
+    return Object.fromEntries(rows.map((row) => [row.key, String(row.value)]));
+  } catch {
+    return null;
+  } finally {
+    try {
+      sqlite?.close();
+    } catch {}
+  }
 }

@@ -150,9 +150,10 @@ export function parseEmbedding(value: unknown): number[] {
 const MIN_COSINE_SIMILARITY = 0.3;
 const CODE_FILE_BOOST = 0.05;
 
-// Source files of every parsed language (see codeExtensions in the indexer).
+// Source files of every parsed language (see codeExtensions and componentExtensions
+// in the indexer).
 const CODE_FILE =
-  /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|py|go|rs|rb|rake|gemspec|cpp|cc|cxx|c\+\+|hpp|hh|hxx|h\+\+|h|C|c|cs|csx|java|zig|php|kt|kts|swift|dart|sql)$/;
+  /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|py|go|rs|rb|rake|gemspec|cpp|cc|cxx|c\+\+|hpp|hh|hxx|h\+\+|h|C|c|cs|csx|java|zig|php|kt|kts|swift|dart|sql|vue|svelte|astro)$/;
 
 function isCodeFile(path: string): boolean {
   return CODE_FILE.test(path);
