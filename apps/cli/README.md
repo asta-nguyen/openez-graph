@@ -229,7 +229,7 @@ Valid config keys: `embedding.provider`, `embedding.openai_api_key`, `embedding.
 | `list_workspaces` | List all registered workspaces                                                                                                                                          |
 | `code_context`    | Get budgeted symbol context with callers, callees, and related files (limit: 50/workspace, max 200)                                                                     |
 | `diff_context`    | Analyze git diff changes and retrieve affected AST symbols & caller/callee dependencies                                                                                 |
-| `code_routes`     | Which handler serves a web route (`POST /orders/42`), or every route: Express, Hono, Next.js, NestJS, FastAPI, Flask, Django                                            |
+| `code_routes`     | Which handler serves a web route (`POST /orders/42`), or every route: Express, Hono, Next.js, NestJS, FastAPI, Flask, Django, Django REST framework                     |
 | `graph_neighbors` | Traverse graph edges from a node or label                                                                                                                               |
 | `code_impact`     | What a change reaches: callers of callers and subtypes of the given symbols, files or git diff, each once at its shortest distance                                      |
 | `affected_tests`  | Test files to run for a change: tests that call into it, import a changed file, or changed themselves                                                                   |

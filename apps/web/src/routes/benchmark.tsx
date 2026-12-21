@@ -156,7 +156,7 @@ function BenchmarkPage() {
         </div>
       </header>
 
-      <section className="grid gap-0 overflow-hidden rounded-lg border sm:grid-cols-2 xl:grid-cols-4">
+      <section className="grid grid-cols-1 gap-0 overflow-hidden rounded-lg border sm:grid-cols-2 xl:grid-cols-4">
         {cards.map(({ label, value, detail, icon: Icon }, index) => (
           <div
             key={label}

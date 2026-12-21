@@ -53,7 +53,7 @@ import { SERVER_INSTRUCTIONS } from "./server-instructions";
 const MIN_RESPONSE_TOKENS = 32;
 
 const ROUTES_NOT_FOUND_HINT =
-  "No matching route. Route detection covers Express, Hono, Next.js, NestJS, FastAPI, Flask and Django; for other frameworks, or paths built at runtime, use code_query.";
+  "No matching route. Route detection covers Express, Hono, Next.js, NestJS, FastAPI, Flask, Django and Django REST framework; for other frameworks, or paths built at runtime, use code_query.";
 
 const codeQuerySchema = z.object({
   workspaceIds: z.array(z.string()).optional(),
@@ -910,7 +910,7 @@ export function createMcpServer(options?: McpServerOptions) {
       {
         name: "code_routes",
         description:
-          "Find which handler serves a web route: pass 'POST /orders/42' (a real request path matches patterns like /orders/:id, /orders/{id}, /orders/[id] and /orders/<int:id>), '/orders', a bare method, or a word from a path or handler name; leave query empty to list every route. Returns method, full path (router mount prefixes and global prefixes applied), the declaring file and line, middleware, and the handler symbol with its location. Covers Express, Hono, Next.js (App and Pages Router), NestJS, FastAPI, Flask and Django. Supports one or many workspaces.",
+          "Find which handler serves a web route: pass 'POST /orders/42' (a real request path matches patterns like /orders/:id, /orders/{id}, /orders/[id] and /orders/<int:id>), '/orders', a bare method, or a word from a path or handler name; leave query empty to list every route. Returns method, full path (router mount prefixes and global prefixes applied), the declaring file and line, middleware, and the handler symbol with its location. Covers Express, Hono, Next.js (App and Pages Router), NestJS, FastAPI, Flask, Django and Django REST framework routers. Supports one or many workspaces.",
         inputSchema: {
           type: "object",
           properties: {

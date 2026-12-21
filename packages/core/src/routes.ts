@@ -2,7 +2,7 @@ import { createRegistryRepository, createWorkspaceRepository } from "@openez-gra
 
 /**
  * Lookup over the `route` nodes the graph builder writes for web frameworks (Express,
- * Hono, Next.js, NestJS, FastAPI, Flask, Django): which handler serves `POST /orders/42`, or every route whose
+ * Hono, Next.js, NestJS, FastAPI, Flask, Django, Django REST framework): which handler serves `POST /orders/42`, or every route whose
  * path mentions `orders`.
  */
 
@@ -18,6 +18,7 @@ export interface RouteDefinition {
   handlerText?: string;
   middleware?: string[];
   unmounted?: boolean;
+  note?: string;
 }
 
 export interface RouteMatch {
@@ -36,6 +37,8 @@ export interface RouteMatch {
   middleware?: string[];
   /** The route sits on a router no file mounts, so its path may lack a prefix. */
   unmounted?: boolean;
+  /** A remark on the handler, such as a viewset action inherited from Django REST framework. */
+  note?: string;
 }
 
 export interface RouteLookupResult {
@@ -74,14 +77,15 @@ function isCatchAllSegment(segment: string): boolean {
   );
 }
 
-/** A placeholder for a prefix the code computes (`${settings.API_V1_STR}`): one or more segments. */
+/** A placeholder for a prefix the code computes (`${settings.API_V1_STR}`): any number of segments. */
 function isCodeSegment(segment: string): boolean {
   return /^\$\{[^{}]+\}$/.test(segment);
 }
 
 /**
  * Scores how well a request path matches a route path: literal segment matches count 3,
- * parameter matches 2, a catch-all or a computed prefix 1. Returns null when they do not match.
+ * parameter matches 2, a catch-all or a computed prefix 1 (0 when the prefix matches no segment).
+ * Returns null when they do not match.
  */
 export function matchRoutePath(routePath: string, requestPath: string): number | null {
   const route = routePath.split("/").filter(Boolean);
@@ -93,19 +97,21 @@ export function matchRoutePath(routePath: string, requestPath: string): number |
       const optional = segment.startsWith("[[") || segment.startsWith("{*");
       return request.length > j || optional ? 1 : null;
     }
+    if (isCodeSegment(segment)) {
+      // The computed value is unknown and may be empty (`BASE_PATH = ""`).
+      let best: number | null = null;
+      for (let k = j; k <= request.length; k++) {
+        const rest = match(i + 1, k);
+        const score = rest === null ? null : rest + (k > j ? 1 : 0);
+        if (score !== null && (best === null || score > best)) best = score;
+      }
+      return best;
+    }
     const wanted = request[j];
     if (wanted === undefined) return null;
     if (segment === wanted) {
       const rest = match(i + 1, j + 1);
       return rest === null ? null : rest + 3;
-    }
-    if (isCodeSegment(segment)) {
-      let best: number | null = null;
-      for (let k = j + 1; k <= request.length; k++) {
-        const rest = match(i + 1, k);
-        if (rest !== null && (best === null || rest + 1 > best)) best = rest + 1;
-      }
-      return best;
     }
     if (isParamSegment(segment) || segment.toLowerCase() === wanted.toLowerCase()) {
       const rest = match(i + 1, j + 1);
@@ -168,6 +174,7 @@ function toMatch(method: string, routePath: string, definition: RouteDefinition)
     ...(definition.handlerText ? { handlerText: definition.handlerText } : {}),
     ...(definition.middleware?.length ? { middleware: definition.middleware } : {}),
     ...(definition.unmounted ? { unmounted: true } : {}),
+    ...(definition.note ? { note: definition.note } : {}),
   };
 }
 
@@ -259,6 +266,7 @@ export function formatRouteLine(route: RouteMatch): string {
     route.framework,
     route.middleware?.length ? `middleware: ${route.middleware.join(", ")}` : null,
     route.unmounted ? "router not mounted anywhere; path may lack a prefix" : null,
+    route.note ?? null,
     /\$\{[^{}]+\}/.test(route.path) ? "${...} is a prefix computed in code" : null,
   ].filter(Boolean);
   return `${route.method} ${route.path} -> ${target} [${notes.join("; ")}]`;

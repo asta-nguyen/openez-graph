@@ -18,6 +18,9 @@
  *   `add_url_rule(rule, view_func=...)`, including `MethodView.as_view()`.
  * - Django: `urlpatterns` with `path`, `re_path` and `url`, `include()` prefixes across
  *   URLconfs, and class-based views split into one route per method the class defines.
+ * - Django REST framework: `router.register(prefix, ViewSet)` on a `DefaultRouter` or
+ *   `SimpleRouter` whose `urls` a URLconf mounts, with the list and detail routes the viewset
+ *   supports (its own methods and the DRF mixins it extends) and its `@action` routes.
  *
  * Detection is syntactic and conservative: paths come from string literals (a prefix computed
  * in code becomes a `${expr}` placeholder segment), and a handler
@@ -37,7 +40,8 @@ export type RouteFramework =
   | "nestjs"
   | "fastapi"
   | "flask"
-  | "django";
+  | "django"
+  | "drf";
 
 /** `handler` serves a request; `page` renders a page (Next.js). */
 export type RouteKind = "handler" | "page";
@@ -52,6 +56,8 @@ export type RouteHandlerRef =
   | { kind: "export"; name: string }
   /** An inline function written at the route itself. */
   | { kind: "inline"; line: number }
+  /** A symbol already located: `name` (then `member`) in `filePath` (DRF viewsets). */
+  | { kind: "symbol"; filePath: string; name: string; member?: string }
   /**
    * A Python name reached through the route file's imports: each candidate is a module path
    * (resolved from the route file), a name in that module and an optional member (`Cls.get`).
@@ -85,6 +91,8 @@ export interface RouteDeclaration {
    * and so on, the graph builder turns the route into one route per method.
    */
   expandMethods?: boolean;
+  /** A short remark shown with the route, such as an action a viewset inherits. */
+  note?: string;
 }
 
 export const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"];
@@ -1482,8 +1490,22 @@ export interface DjangoPattern {
   include?: { module: string } | { dotted: string };
 }
 
+/** One `router.register(prefix, ViewSet)` call. */
+export interface DrfRegistration {
+  /** The prefix as a route (`articles`, `users/<user_pk>/posts`). */
+  prefix: string;
+  line: number;
+  /** The viewset, as the URLconf names it. */
+  viewset: RouteHandlerRef | null;
+  viewsetText: string;
+}
+
 export interface DjangoUrlFacts {
   patterns: DjangoPattern[];
+  /** Django REST framework routers built at module level, by variable name. */
+  drfRouters: Map<string, DrfRegistration[]>;
+  /** `router.urls` mounted into `urlpatterns`: the router's dotted name under `route`. */
+  routerMounts: Array<{ route: string; router: string; line: number }>;
   imports: Map<string, { module: string; imported: string }>;
 }
 
@@ -1501,34 +1523,102 @@ export function djangoRegexRoute(regex: string): string {
     .replace(/\\\//g, "/");
 }
 
+/**
+ * Records a module-level `router = DefaultRouter()` or `router.register(prefix, ViewSet)`.
+ * Returns true when the statement was one of them.
+ */
+function collectDrfRouter(statement: PyStatement, facts: DjangoUrlFacts): boolean {
+  const head = statement.blanked.trimStart();
+  const offset = statement.blanked.length - head.length;
+  const created = /^([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*((?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*))\s*\(/.exec(
+    head,
+  );
+  if (created) {
+    // DefaultRouter, SimpleRouter and routers built on them. Nested routers
+    // (drf-nested-routers) add a parent lookup to every path, so they are left out.
+    if (!/Router$/.test(created[3]!) || /^Nested/.test(created[3]!)) return false;
+    facts.drfRouters.set(created[1]!, []);
+    return true;
+  }
+  const register = /^([A-Za-z_]\w*)\s*\.\s*register\s*\(/.exec(head);
+  if (!register) return false;
+  const registrations = facts.drfRouters.get(register[1]!);
+  if (!registrations) return false;
+  const args = pythonArguments(statement, offset + register[0].length - 1);
+  if (!args) return true;
+  const { positional, keywords } = splitPythonArgs(args);
+  const prefix = pythonString(positional[0] ?? keywords.get("prefix") ?? "");
+  const viewsetText = (positional[1] ?? keywords.get("viewset") ?? "").trim();
+  if (prefix === null || !viewsetText) return true;
+  registrations.push({
+    prefix: djangoRegexRoute(prefix),
+    line: statement.line,
+    viewset: pythonHandlerRef(viewsetText, facts.imports)?.handler ?? null,
+    viewsetText: viewsetText.replace(/\s+/g, " ").slice(0, 80),
+  });
+  return true;
+}
+
 /** Collects the `urlpatterns` of a Django URLconf: routes with their views, and includes. */
 export function extractDjangoUrlFacts(
   source: string,
   bindings: RouteImportBinding[] = extractPythonBindings(source),
 ): DjangoUrlFacts {
-  const facts: DjangoUrlFacts = { patterns: [], imports: moduleImports(bindings) };
+  const facts: DjangoUrlFacts = {
+    patterns: [],
+    drfRouters: new Map(),
+    routerMounts: [],
+    imports: moduleImports(bindings),
+  };
+  // Module-level pattern lists by name: `urlpatterns`, and lists it includes by name
+  // (`_patterns = [...]` then `path(BASE_PATH, include(_patterns))`).
+  type ListEntry =
+    | { kind: "pattern"; pattern: DjangoPattern }
+    | { kind: "mount"; route: string; router: string; line: number };
+  const lists = new Map<string, ListEntry[]>();
+  const entriesOf = (name: string) => {
+    let entries = lists.get(name);
+    if (!entries) lists.set(name, (entries = []));
+    return entries;
+  };
   for (const statement of pythonStatements(source)) {
     if (statement.indent !== 0) continue;
-    const head = /^urlpatterns\s*(?::[^=]+)?\+?=\s*/.exec(statement.blanked);
+    if (collectDrfRouter(statement, facts)) continue;
+    const head = /^([A-Za-z_]\w*)\s*(?::[^=]+)?\+?=\s*/.exec(statement.blanked);
     if (!head) continue;
+    const listName = head[1]!;
+    const rest = statement.blanked.slice(head[0].length);
+    const named = listName === "urlpatterns";
+    if (!named && !/^[[(]/.test(rest.trimStart()) && !/\.urls\b/.test(rest)) continue;
+    const entries = entriesOf(listName);
+    // `urlpatterns += router.urls`, `urlpatterns = [...] + router.urls`
+    for (const concat of statement.blanked.matchAll(/(?:=|\+)\s*([A-Za-z_][\w.]*)\.urls\b/g)) {
+      entries.push({ kind: "mount", route: "", router: concat[1]!, line: statement.line });
+    }
+    // The first list or tuple, inside a wrapping call (`format_suffix_patterns([...])`).
     let open = head[0].length;
-    while (
-      open < statement.blanked.length &&
-      statement.blanked[open] !== "[" &&
-      statement.blanked[open] !== "("
-    ) {
+    while (open < statement.blanked.length) {
+      const char = statement.blanked[open]!;
+      if (char === "[") break;
+      if (char === "(" && !/[\w.]$/.test(statement.blanked.slice(0, open).trimEnd())) break;
       open++;
     }
     if (open >= statement.blanked.length) continue;
     for (const element of pythonListElements(statement, open)) {
       const elementHead = element.blanked.trimStart();
       const offset = element.blanked.length - elementHead.length;
+      const splat = /^\*\s*([A-Za-z_][\w.]*)\.urls\s*$/.exec(elementHead);
+      if (splat) {
+        entries.push({ kind: "mount", route: "", router: splat[1]!, line: element.line });
+        continue;
+      }
       const call = /^(path|re_path|url)\s*\(/.exec(elementHead);
       if (!call) continue;
       const args = pythonArguments(element, offset + call[0].length - 1);
       if (!args || args.length < 2) continue;
       const { positional, keywords } = splitPythonArgs(args);
-      const raw = pythonString(positional[0] ?? keywords.get("route") ?? "");
+      // A route computed in code (`settings.BASE_PATH`) becomes a placeholder segment.
+      const raw = pythonPrefix(positional[0] ?? keywords.get("route") ?? "");
       if (raw === null) continue;
       const route = call[1] === "path" ? raw : djangoRegexRoute(raw);
       const viewText = (positional[1] ?? keywords.get("view") ?? "").trim();
@@ -1539,26 +1629,216 @@ export function extractDjangoUrlFacts(
           .trim()
           .replace(/^\(\s*/, "");
         const module = pythonString(target);
-        if (module !== null)
-          facts.patterns.push({ route, line: element.line, include: { module } });
-        else if (/^[A-Za-z_][\w.]*$/.test(target)) {
-          facts.patterns.push({ route, line: element.line, include: { dotted: target } });
+        if (module !== null) {
+          entries.push({
+            kind: "pattern",
+            pattern: { route, line: element.line, include: { module } },
+          });
+        } else if (/^[A-Za-z_][\w.]*$/.test(target)) {
+          // `include(router.urls)`: a DRF router when the name resolves to one.
+          const router = /^([A-Za-z_][\w.]*)\.urls$/.exec(target);
+          if (router && router[1] !== "admin.site") {
+            entries.push({ kind: "mount", route, router: router[1]!, line: element.line });
+          }
+          entries.push({
+            kind: "pattern",
+            pattern: { route, line: element.line, include: { dotted: target } },
+          });
         }
         continue;
       }
       // `admin.site.urls` and `router.urls` are URLconfs of their own, not views.
       if (/\.urls$/.test(viewText)) continue;
       const view = pythonHandlerRef(viewText, facts.imports);
-      facts.patterns.push({
-        route,
-        line: element.line,
-        ...(view ? { handler: view.handler } : {}),
-        handlerText: viewText.replace(/\s+/g, " ").slice(0, 80),
-        ...(view?.expand ? { expandMethods: true } : {}),
+      entries.push({
+        kind: "pattern",
+        pattern: {
+          route,
+          line: element.line,
+          ...(view ? { handler: view.handler } : {}),
+          handlerText: viewText.replace(/\s+/g, " ").slice(0, 80),
+          ...(view?.expand ? { expandMethods: true } : {}),
+        },
       });
     }
   }
+
+  // Flatten from `urlpatterns`, following includes of the file's own lists.
+  const expand = (name: string, prefix: string, seen: Set<string>) => {
+    for (const entry of lists.get(name) ?? []) {
+      if (entry.kind === "mount") {
+        facts.routerMounts.push({ ...entry, route: `${prefix}/${entry.route}` });
+        continue;
+      }
+      const { pattern } = entry;
+      const local =
+        pattern.include && "dotted" in pattern.include && lists.has(pattern.include.dotted)
+          ? pattern.include.dotted
+          : null;
+      if (local) {
+        if (!seen.has(local)) {
+          expand(local, `${prefix}/${pattern.route}`, new Set([...seen, local]));
+        }
+        continue;
+      }
+      facts.patterns.push(prefix ? { ...pattern, route: `${prefix}/${pattern.route}` } : pattern);
+    }
+  };
+  expand("urlpatterns", "", new Set(["urlpatterns"]));
   return facts;
+}
+
+// ── Django REST framework viewsets ──
+
+/** A viewset `@action`: its own path segment and the methods it answers. */
+export interface DrfExtraAction {
+  name: string;
+  detail: boolean;
+  urlPath: string;
+  /** HTTP method -> method name (`@action` itself, then `@<action>.mapping.<verb>`). */
+  methods: Array<{ method: string; handler: string }>;
+  line: number;
+}
+
+/** What one Python class declares that a DRF router reads. */
+export interface PyClassFacts {
+  line: number;
+  /** Base classes as written (`viewsets.ModelViewSet`). */
+  bases: string[];
+  /** Methods defined in the class body. */
+  methods: Set<string>;
+  actions: DrfExtraAction[];
+  /** Class-level `name = "string"` attributes (`lookup_field`). */
+  attributes: Map<string, string>;
+}
+
+/** Classes of one Python file with their bases, methods, `@action`s and string attributes. */
+export function extractPythonClasses(source: string): Map<string, PyClassFacts> {
+  const classes = new Map<string, PyClassFacts>();
+  const stack: Array<{ facts: PyClassFacts; indent: number; bodyIndent?: number }> = [];
+  let pending: Array<
+    | { kind: "action"; detail: boolean; methods: string[]; urlPath: string | null; line: number }
+    | { kind: "mapping"; action: string; method: string }
+  > = [];
+  for (const statement of pythonStatements(source)) {
+    while (stack.length > 0 && stack[stack.length - 1]!.indent >= statement.indent) stack.pop();
+    const head = statement.blanked.trimStart();
+    const offset = statement.blanked.length - head.length;
+    const top = stack[stack.length - 1];
+    if (top && top.bodyIndent === undefined) top.bodyIndent = statement.indent;
+    const member = top !== undefined && top.bodyIndent === statement.indent;
+
+    const classMatch = /^class\s+([A-Za-z_]\w*)\s*(\()?/.exec(head);
+    if (classMatch) {
+      const args = classMatch[2]
+        ? (pythonArguments(statement, offset + classMatch[0].length - 1) ?? [])
+        : [];
+      const facts: PyClassFacts = {
+        line: statement.line,
+        bases: splitPythonArgs(args).positional.map((base) => base.replace(/\s+/g, "")),
+        methods: new Set(),
+        actions: [],
+        attributes: new Map(),
+      };
+      if (!classes.has(classMatch[1]!)) classes.set(classMatch[1]!, facts);
+      stack.push({ facts, indent: statement.indent });
+      pending = [];
+      continue;
+    }
+    if (!member) continue;
+    const facts = top.facts;
+
+    if (head.startsWith("@")) {
+      const mapping = /^@\s*([A-Za-z_]\w*)\s*\.\s*mapping\s*\.\s*([a-z]+)\b/.exec(head);
+      if (mapping) {
+        pending.push({ kind: "mapping", action: mapping[1]!, method: mapping[2]!.toUpperCase() });
+        continue;
+      }
+      const action =
+        /^@\s*(?:[A-Za-z_]\w*\s*\.\s*)?(action|detail_route|list_route)\b\s*(\()?/.exec(head);
+      if (!action) continue;
+      const args = action[2]
+        ? (pythonArguments(statement, offset + action[0].length - 1) ?? [])
+        : [];
+      const { keywords } = splitPythonArgs(args);
+      const detail =
+        action[1] === "detail_route" ||
+        (action[1] === "action" && keywords.get("detail")?.trim() === "True");
+      const methods = pythonStringList(keywords.get("methods") ?? '["get"]') ?? ["get"];
+      const urlPath = keywords.has("url_path") ? pythonString(keywords.get("url_path")!) : null;
+      pending.push({ kind: "action", detail, methods, urlPath, line: statement.line });
+      continue;
+    }
+
+    const def = /^(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/.exec(head);
+    if (def) {
+      const name = def[1]!;
+      facts.methods.add(name);
+      for (const decorator of pending) {
+        if (decorator.kind === "action") {
+          facts.actions.push({
+            name,
+            detail: decorator.detail,
+            urlPath: djangoRegexRoute(decorator.urlPath ?? name),
+            methods: decorator.methods.map((method) => ({
+              method: method.toUpperCase(),
+              handler: name,
+            })),
+            line: decorator.line,
+          });
+        } else {
+          facts.actions
+            .find((action) => action.name === decorator.action)
+            ?.methods.push({ method: decorator.method, handler: name });
+        }
+      }
+      pending = [];
+      continue;
+    }
+    pending = [];
+    const attribute = /^([A-Za-z_]\w*)\s*(?::[^=]+)?=(?!=)\s*([\s\S]*)$/.exec(
+      statement.text.trim(),
+    );
+    if (attribute) {
+      const value = pythonString(attribute[2]!);
+      if (value !== null) facts.attributes.set(attribute[1]!, value);
+    }
+  }
+  return classes;
+}
+
+/** Router actions of a viewset in the order DRF lists them, with the route each sits on. */
+const DRF_LIST_ACTIONS: Array<[string, string]> = [
+  ["GET", "list"],
+  ["POST", "create"],
+];
+const DRF_DETAIL_ACTIONS: Array<[string, string]> = [
+  ["GET", "retrieve"],
+  ["PUT", "update"],
+  ["PATCH", "partial_update"],
+  ["DELETE", "destroy"],
+];
+
+/** Actions the DRF base classes provide, for a base that is not a workspace class. */
+const DRF_BASE_ACTIONS: Record<string, string[]> = {
+  ModelViewSet: ["list", "create", "retrieve", "update", "partial_update", "destroy"],
+  ReadOnlyModelViewSet: ["list", "retrieve"],
+  ListModelMixin: ["list"],
+  CreateModelMixin: ["create"],
+  RetrieveModelMixin: ["retrieve"],
+  UpdateModelMixin: ["update", "partial_update"],
+  DestroyModelMixin: ["destroy"],
+};
+
+/** Where a viewset's action comes from: a workspace class, or a DRF base class. */
+type DrfActionOwner = { filePath: string; className: string } | { inherited: string };
+
+interface DrfViewSet {
+  filePath: string;
+  className: string;
+  actions: Map<string, DrfActionOwner>;
+  extra: Map<string, DrfExtraAction & { owner: { filePath: string; className: string } }>;
+  lookup: string;
 }
 
 // ── Mount prefixes ──
@@ -1711,9 +1991,12 @@ export async function extractWorkspaceRoutes(
       if (usesFramework || nextFile) candidates.push({ file, nextFile });
     } else if (
       file.language === "python" &&
-      file.importPaths.some((specifier) =>
-        /^(?:fastapi|flask)(?:\.|$)|^django\.(?:urls|conf\.urls)(?:\.|$)/.test(specifier),
-      )
+      (/(?:^|\/)urls\.py$/.test(file.filePath) ||
+        file.importPaths.some((specifier) =>
+          /^(?:fastapi|flask)(?:\.|$)|^django\.(?:urls|conf\.urls)(?:\.|$)|^rest_framework(?:\.routers)?$/.test(
+            specifier,
+          ),
+        ))
     ) {
       candidates.push({ file, nextFile: null });
     }
@@ -1726,7 +2009,12 @@ export async function extractWorkspaceRoutes(
       if (source === null || source === undefined) return;
       if (file.language === "python") {
         const bindings = file.importBindings ?? extractPythonBindings(source);
-        if (file.importPaths.some((specifier) => /^django\./.test(specifier))) {
+        if (
+          /(?:^|\/)urls\.py$/.test(file.filePath) ||
+          file.importPaths.some((specifier) =>
+            /^django\.|^rest_framework(?:\.routers)?$/.test(specifier),
+          )
+        ) {
           djangoFacts.set(file.filePath, extractDjangoUrlFacts(source, bindings));
         }
         if (file.importPaths.some((specifier) => /^(?:fastapi|flask)(?:\.|$)/.test(specifier))) {
@@ -1964,6 +2252,34 @@ export async function extractWorkspaceRoutes(
       rest.length ? joinModule(base, rest.join(".")) : base,
     );
   };
+  // Follow includes and router imports into modules that were not read yet (a DRF
+  // `api/urls.py` that imports only a custom router class, a `routers.py`).
+  const pythonFiles = new Map(
+    input.files.filter((file) => file.language === "python").map((file) => [file.filePath, file]),
+  );
+  const djangoPending = [...djangoFacts.keys()];
+  while (djangoPending.length > 0) {
+    const fromFile = djangoPending.pop()!;
+    const facts = djangoFacts.get(fromFile)!;
+    const targets = [
+      ...facts.patterns.flatMap((pattern) =>
+        pattern.include ? [resolveDjangoInclude(fromFile, pattern.include)] : [],
+      ),
+      ...facts.routerMounts.map(
+        (mount) =>
+          resolvePythonName(input.resolvePythonModule, fromFile, facts.imports, mount.router)
+            ?.filePath ?? null,
+      ),
+    ];
+    for (const target of targets) {
+      if (!target || djangoFacts.has(target) || !pythonFiles.has(target)) continue;
+      const source = await input.readFile(target);
+      if (source === null) continue;
+      const bindings = pythonFiles.get(target)!.importBindings ?? extractPythonBindings(source);
+      djangoFacts.set(target, extractDjangoUrlFacts(source, bindings));
+      djangoPending.push(target);
+    }
+  }
   const djangoIncoming = new Map<string, Array<{ parent: string; prefix: string }>>();
   for (const [filePath, facts] of djangoFacts) {
     for (const pattern of facts.patterns) {
@@ -1995,5 +2311,254 @@ export async function extractWorkspaceRoutes(
     }
   }
 
+  routes.push(...(await drfRoutes(input, djangoFacts, djangoPrefixes)));
+  return routes;
+}
+
+/** Module path after an import binding, for `name.rest` names. */
+function bindingModule(binding: { module: string; imported: string }, rest: string[]): string {
+  const base =
+    binding.imported === "*" ? binding.module : joinModule(binding.module, binding.imported);
+  return rest.length ? joinModule(base, rest.join(".")) : base;
+}
+
+/** A dotted Python name in `fromFile` -> the workspace file that defines it and its name there. */
+function resolvePythonName(
+  resolvePythonModule: ExtractWorkspaceRoutesInput["resolvePythonModule"],
+  fromFile: string,
+  imports: Map<string, { module: string; imported: string }>,
+  dotted: string,
+): { filePath: string; name: string } | null {
+  const parts = dotted.split(".");
+  const name = parts.pop()!;
+  if (parts.length === 0) {
+    const binding = imports.get(name);
+    if (!binding) return { filePath: fromFile, name };
+    if (binding.imported === "*") return null;
+    const filePath = resolvePythonModule(fromFile, binding.module);
+    return filePath ? { filePath, name: binding.imported } : null;
+  }
+  const [first, ...rest] = parts as [string, ...string[]];
+  const binding = imports.get(first);
+  if (!binding) return null;
+  const filePath = resolvePythonModule(fromFile, bindingModule(binding, rest));
+  return filePath ? { filePath, name } : null;
+}
+
+/**
+ * Django REST framework: each router `urls` mounted into a URLconf, expanded into the list,
+ * detail and `@action` routes of every viewset registered on it. A router that no URLconf
+ * mounts still lists its routes, marked unmounted.
+ */
+async function drfRoutes(
+  input: ExtractWorkspaceRoutesInput,
+  djangoFacts: Map<string, DjangoUrlFacts>,
+  djangoPrefixes: Map<string, string[]>,
+): Promise<RouteDeclaration[]> {
+  const routes: RouteDeclaration[] = [];
+  if (![...djangoFacts.values()].some((facts) => facts.drfRouters.size > 0)) return routes;
+
+  const pythonFiles = new Map(
+    input.files.filter((file) => file.language === "python").map((file) => [file.filePath, file]),
+  );
+  const resolveName = (
+    fromFile: string,
+    imports: Map<string, { module: string; imported: string }>,
+    dotted: string,
+  ) => resolvePythonName(input.resolvePythonModule, fromFile, imports, dotted);
+  // Routers: the file and variable each `router.urls` mount points at.
+  const resolveRouter = (fromFile: string, dotted: string) => {
+    const facts = djangoFacts.get(fromFile);
+    if (!facts) return null;
+    if (!dotted.includes(".") && facts.drfRouters.has(dotted)) {
+      return { filePath: fromFile, name: dotted };
+    }
+    const target = resolveName(fromFile, facts.imports, dotted);
+    return target && djangoFacts.get(target.filePath)?.drfRouters.has(target.name) ? target : null;
+  };
+  const mounts = new Map<string, Array<{ prefix: string }>>();
+  for (const [filePath, facts] of djangoFacts) {
+    for (const mount of facts.routerMounts) {
+      const router = resolveRouter(filePath, mount.router);
+      if (!router) continue;
+      const key = `${router.filePath}\0${router.name}`;
+      const list = mounts.get(key) ?? [];
+      for (const prefix of djangoPrefixes.get(filePath) ?? [""]) {
+        const full = joinRoutePath(prefix, mount.route);
+        if (list.length < MAX_PREFIXES && !list.some((entry) => entry.prefix === full)) {
+          list.push({ prefix: full });
+        }
+      }
+      mounts.set(key, list);
+    }
+  }
+
+  // Viewset classes, read once per file.
+  const classCache = new Map<
+    string,
+    Promise<{
+      classes: Map<string, PyClassFacts>;
+      imports: Map<string, { module: string; imported: string }>;
+    } | null>
+  >();
+  const classesOf = (filePath: string) => {
+    let cached = classCache.get(filePath);
+    if (!cached) {
+      cached = (async () => {
+        const source = await input.readFile(filePath);
+        if (source === null) return null;
+        const bindings = pythonFiles.get(filePath)?.importBindings ?? extractPythonBindings(source);
+        return { classes: extractPythonClasses(source), imports: moduleImports(bindings) };
+      })();
+      classCache.set(filePath, cached);
+    }
+    return cached;
+  };
+  /** Actions, extra actions and lookup of a class, following its bases (first base wins). */
+  const analyzed = new Map<string, Promise<DrfViewSet | null>>();
+  const analyze = (
+    filePath: string,
+    className: string,
+    ancestors: ReadonlySet<string> = new Set(),
+  ): Promise<DrfViewSet | null> => {
+    const key = `${filePath}\0${className}`;
+    // A class that is its own base, directly or through others, adds nothing.
+    if (ancestors.has(key) || ancestors.size >= 8) return Promise.resolve(null);
+    let cached = analyzed.get(key);
+    if (!cached) {
+      cached = analyzeClass(filePath, className, new Set([...ancestors, key]));
+      analyzed.set(key, cached);
+    }
+    return cached;
+  };
+  const analyzeClass = async (
+    filePath: string,
+    className: string,
+    ancestors: ReadonlySet<string>,
+  ): Promise<DrfViewSet | null> => {
+    const file = await classesOf(filePath);
+    const facts = file?.classes.get(className);
+    if (!file || !facts) return null;
+    const result: DrfViewSet = {
+      filePath,
+      className,
+      actions: new Map(),
+      extra: new Map(),
+      lookup: "",
+    };
+    for (const base of [...facts.bases].reverse()) {
+      const baseName = base.split(".").pop()!;
+      const target = resolveName(filePath, file.imports, base);
+      const inherited = target ? await analyze(target.filePath, target.name, ancestors) : null;
+      if (inherited) {
+        for (const [action, owner] of inherited.actions) result.actions.set(action, owner);
+        for (const [name, action] of inherited.extra) result.extra.set(name, action);
+        if (inherited.lookup) result.lookup = inherited.lookup;
+      } else {
+        for (const action of DRF_BASE_ACTIONS[baseName] ?? []) {
+          result.actions.set(action, { inherited: baseName });
+        }
+      }
+    }
+    for (const [, action] of [...DRF_LIST_ACTIONS, ...DRF_DETAIL_ACTIONS]) {
+      if (facts.methods.has(action)) result.actions.set(action, { filePath, className });
+    }
+    for (const action of facts.actions) {
+      result.extra.set(action.name, { ...action, owner: { filePath, className } });
+    }
+    const lookup = facts.attributes.get("lookup_url_kwarg") ?? facts.attributes.get("lookup_field");
+    if (lookup) result.lookup = lookup;
+    return result;
+  };
+  const viewsetOf = async (fromFile: string, ref: RouteHandlerRef | null) => {
+    if (!ref) return null;
+    if (ref.kind === "local") {
+      return ref.name.includes(".") ? null : analyze(fromFile, ref.name);
+    }
+    if (ref.kind !== "python") return null;
+    for (const candidate of ref.candidates) {
+      if (candidate.member) continue;
+      const filePath = input.resolvePythonModule(fromFile, candidate.module);
+      if (!filePath) continue;
+      const viewset = await analyze(filePath, candidate.name);
+      if (viewset) return viewset;
+    }
+    return null;
+  };
+
+  for (const [filePath, facts] of djangoFacts) {
+    for (const [name, registrations] of facts.drfRouters) {
+      const routerMounts = mounts.get(`${filePath}\0${name}`);
+      const prefixes = routerMounts?.map((mount) => mount.prefix) ?? [""];
+      for (const registration of registrations) {
+        const viewset = await viewsetOf(filePath, registration.viewset);
+        const base = {
+          framework: "drf" as const,
+          kind: "handler" as const,
+          filePath,
+          line: registration.line,
+          ...(routerMounts ? {} : { unmounted: true }),
+        };
+        for (const prefix of prefixes) {
+          const listPath = joinRoutePath(prefix, registration.prefix);
+          if (!viewset) {
+            // The viewset is not a workspace class: one route per path, any method.
+            for (const routePath of [listPath, joinRoutePath(listPath, "<pk>")]) {
+              routes.push({
+                ...base,
+                method: "ANY",
+                path: routePath,
+                ...(registration.viewset ? { handler: registration.viewset } : {}),
+                handlerText: registration.viewsetText,
+              });
+            }
+            continue;
+          }
+          const detailPath = joinRoutePath(listPath, `<${viewset.lookup || "pk"}>`);
+          const push = (method: string, routePath: string, action: string) => {
+            const owner = viewset.actions.get(action);
+            if (!owner) return;
+            routes.push({
+              ...base,
+              method,
+              path: routePath,
+              handler:
+                "inherited" in owner
+                  ? { kind: "symbol", filePath: viewset.filePath, name: viewset.className }
+                  : {
+                      kind: "symbol",
+                      filePath: owner.filePath,
+                      name: owner.className,
+                      member: action,
+                    },
+              handlerText: `${viewset.className}.${action}`,
+              ...("inherited" in owner
+                ? { note: `${action}() inherited from ${owner.inherited}` }
+                : {}),
+            });
+          };
+          for (const [method, action] of DRF_LIST_ACTIONS) push(method, listPath, action);
+          for (const [method, action] of DRF_DETAIL_ACTIONS) push(method, detailPath, action);
+          for (const action of viewset.extra.values()) {
+            const routePath = joinRoutePath(action.detail ? detailPath : listPath, action.urlPath);
+            for (const { method, handler } of action.methods) {
+              routes.push({
+                ...base,
+                method,
+                path: routePath,
+                handler: {
+                  kind: "symbol",
+                  filePath: action.owner.filePath,
+                  name: action.owner.className,
+                  member: handler,
+                },
+                handlerText: `${viewset.className}.${handler}`,
+              });
+            }
+          }
+        }
+      }
+    }
+  }
   return routes;
 }

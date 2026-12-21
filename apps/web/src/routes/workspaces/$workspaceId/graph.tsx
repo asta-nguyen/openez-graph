@@ -1,6 +1,7 @@
 import { createFileRoute, Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { GraphClient } from "../../../components/graph/GraphClient";
+import { GraphPageFrame } from "../../../components/graph/GraphPageFrame";
 import { StatusBadge } from "../../../components/status-badge";
 import {
   workspaceQueryOptions,
@@ -91,7 +92,7 @@ function WorkspaceGraphPage() {
     graphData?.nodes.find((n) => n.id === graphData.focus?.seedIds[0])?.label ?? focus;
 
   return (
-    <div className="-m-6 flex h-svh flex-col overflow-hidden bg-[#171717]">
+    <GraphPageFrame>
       <div className="z-20 border-b border-white/10 bg-[#202020]/95 backdrop-blur-xl">
         <div className="flex items-center justify-between gap-4 px-3 py-2">
           <div className="flex min-w-0 items-center gap-4">
@@ -197,7 +198,7 @@ function WorkspaceGraphPage() {
           onFocusNode={focusOn}
         />
       ) : null}
-    </div>
+    </GraphPageFrame>
   );
 }
 
