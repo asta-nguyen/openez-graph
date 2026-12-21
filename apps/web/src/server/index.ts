@@ -50,7 +50,13 @@ import {
   setRegistryWorkspacePinned,
 } from "./sqlite";
 
-import { LOCAL_EMBEDDING_MODELS, codeQuery, normalizeMemoryInput } from "@openez-graph/core";
+import {
+  LOCAL_EMBEDDING_MODELS,
+  codeQuery,
+  loadRankRules,
+  normalizeMemoryInput,
+  sinkLowered,
+} from "@openez-graph/core";
 import {
   createRegistryRepository,
   createWorkspaceRepository,
@@ -696,7 +702,12 @@ app.post("/api/query", async (c) => {
       (async () => {
         if (!workspace) return [];
         const repo = createWorkspaceRepository(workspace.rootPath);
-        const ftsHits = await repo.fullTextSearch(query, 3);
+        // Paths lowered by `~` lines in .openezignore come last, as in the results.
+        const ftsHits = sinkLowered(
+          await repo.fullTextSearch(query, 10),
+          loadRankRules(workspace.rootPath),
+          (hit) => hit.path,
+        ).slice(0, 3);
         const paths = [...new Set(ftsHits.map((h) => h.path))];
         return Promise.all(paths.map((p) => repo.graphNeighbors(p, 1)));
       })(),

@@ -1233,7 +1233,13 @@ export function createMcpServer(options?: McpServerOptions) {
                 rootPath: workspace.rootPath,
               })),
             )
-            .sort((left, right) => right.score - left.score);
+            // Sources lowered by `~` lines in .openezignore stay after the others across
+            // workspaces too; scores only compare within one workspace's ranking.
+            .sort(
+              (left, right) =>
+                Number(left.lowered ?? false) - Number(right.lowered ?? false) ||
+                right.score - left.score,
+            );
 
           const staleFiles = results.flatMap(({ workspace, result }) =>
             (result.staleFiles ?? []).map((file) => ({ ...file, workspaceId: workspace.id })),

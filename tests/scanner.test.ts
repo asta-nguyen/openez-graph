@@ -400,6 +400,58 @@ describe("scanWorkspaceFiles", () => {
     }
   });
 
+  it("keeps paths on ~ lines in .openezignore indexed on both scan paths", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "openez-scan-"));
+    try {
+      fs.mkdirSync(path.join(root, "tests", "fixtures"), { recursive: true });
+      fs.mkdirSync(path.join(root, "src"));
+      fs.writeFileSync(path.join(root, "tests", "fixtures", "sample.ts"), "export const a = 1;\n");
+      fs.writeFileSync(path.join(root, "src", "keep.ts"), "export const keep = 1;\n");
+      fs.writeFileSync(path.join(root, "~lock.md"), "# Lock\n");
+      fs.writeFileSync(path.join(root, "old.md"), "# Old\n");
+      fs.writeFileSync(
+        path.join(root, ".openezignore"),
+        "~tests/fixtures/\n~ old.md\n\\~lock.md\n",
+      );
+
+      for (const include of [undefined, "**/*.ts\n**/*.md"]) {
+        const files = await scanWorkspaceFiles({ rootPath: root, include });
+        // `\~lock.md` is a skip pattern for a name that starts with `~`.
+        expect(files.map((f) => f.relativePath)).toEqual([
+          "old.md",
+          "src/keep.ts",
+          "tests/fixtures/sample.ts",
+        ]);
+      }
+    } finally {
+      rmTempDir(root);
+    }
+  });
+
+  it("does not read a .openezignore that links outside the project", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "openez-scan-"));
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "openez-scan-outside-"));
+    try {
+      fs.mkdirSync(path.join(root, "src"));
+      fs.writeFileSync(path.join(root, "src", "keep.ts"), "export const keep = 1;\n");
+      fs.writeFileSync(path.join(root, "src", "other.ts"), "export const other = 1;\n");
+      fs.writeFileSync(path.join(outside, "patterns"), "src/other.ts\n");
+      fs.symlinkSync(path.join(outside, "patterns"), path.join(root, ".openezignore"));
+      const files = await scanWorkspaceFiles({ rootPath: root, include: "**/*.ts" });
+      expect(files.map((f) => f.relativePath)).toEqual(["src/keep.ts", "src/other.ts"]);
+
+      // A link to a file inside the project is still read.
+      fs.rmSync(path.join(root, ".openezignore"));
+      fs.writeFileSync(path.join(root, "src", "ignore-list"), "src/other.ts\n");
+      fs.symlinkSync(path.join(root, "src", "ignore-list"), path.join(root, ".openezignore"));
+      const inside = await scanWorkspaceFiles({ rootPath: root, include: "**/*.ts" });
+      expect(inside.map((f) => f.relativePath)).toEqual(["src/keep.ts"]);
+    } finally {
+      rmTempDir(root);
+      rmTempDir(outside);
+    }
+  });
+
   it("includes Ruby, CoffeeScript, CSS, SCSS, Slim, Haml files", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "openez-scan-"));
     try {

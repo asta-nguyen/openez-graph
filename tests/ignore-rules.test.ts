@@ -169,3 +169,11 @@ describe("createIgnoreMatcher with nested .gitignore files", () => {
     expect(isIgnored("src/index.ts")).toBe(false);
   });
 });
+
+describe("escaped ~", () => {
+  test("\\~ is a skip pattern for a name that starts with ~", () => {
+    const rules = parseIgnoreLines("\\~$*\n");
+    expect(lastMatch(rules, "docs/~$report.md", false)).toBe(true);
+    expect(lastMatch(rules, "docs/report.md", false)).toBe(undefined);
+  });
+});

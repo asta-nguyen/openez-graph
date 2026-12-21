@@ -5,6 +5,7 @@ import { resolveMaxFileBytes } from "./file-size-limits";
 import { embeddingStorageModel, formatEmbeddingInput, getEmbeddingProvider } from "./embeddings";
 import type { EmbeddingProvider } from "./embeddings";
 import { symbolCard } from "./graph";
+import { loadRankRules, sinkLowered, type RankRules } from "./rank-rules";
 import { reciprocalRankFusion } from "./rrf";
 import {
   createSourceReader,
@@ -708,6 +709,34 @@ export async function graphExpand(
     .slice(0, limit);
 }
 
+/**
+ * Scales the scores of lowered entries (already at the end of `entries`) to below the lowest
+ * score of the others, keeping their order. Unchanged when nothing or everything is lowered.
+ */
+export function lowerScores<T extends { item: { path: string }; score: number }>(
+  entries: T[],
+  rules: RankRules,
+): T[] {
+  if (rules.empty) return entries;
+  const isLowered = (entry: T) => rules.isLowered(entry.item.path);
+  const normal = entries.filter((entry) => !isLowered(entry));
+  const lowered = entries.filter(isLowered);
+  if (normal.length === 0 || lowered.length === 0) return entries;
+  const floor = Math.min(...normal.map((entry) => entry.score));
+  const top = Math.max(...lowered.map((entry) => entry.score));
+  if (!(floor > 0) || !(top > 0)) {
+    // Scores that are not positive cannot be scaled; step down from the floor instead.
+    return entries.map((entry, index) =>
+      isLowered(entry) ? { ...entry, score: floor - 1 - index * 1e-6 } : entry,
+    );
+  }
+  // The top lowered score lands at half the floor; the rest keep their ratios.
+  const scale = (floor / top) * 0.5;
+  return entries.map((entry) =>
+    isLowered(entry) ? { ...entry, score: entry.score * scale } : entry,
+  );
+}
+
 interface CodeQueryBaseInput {
   workspaceId: string;
   query: string;
@@ -809,11 +838,19 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
     lists.map((list) => list.weight),
     (item) => item.path,
   );
+  // `~` lines in .openezignore: those paths stay in the results but after the others, and are
+  // not used as graph seeds.
+  const rankRules = loadRankRules(workspace.rootPath);
+  const pathOfEntry = (entry: { item: { path: string } }) => entry.item.path;
+  fused = sinkLowered(fused, rankRules, pathOfEntry);
 
   if (!input.skipGraphExpand) {
     const graphResults = await graphExpand(
       workspace.rootPath,
-      fused.slice(0, Math.min(finalLimit, 5)).map((entry) => entry.item.id),
+      fused
+        .filter((entry) => !rankRules.isLowered(entry.item.path))
+        .slice(0, Math.min(finalLimit, 5))
+        .map((entry) => entry.item.id),
       retrieval.graphHops,
       retrieval.maxGraphNeighbors,
     );
@@ -881,6 +918,10 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
     ];
   }
 
+  // The graph and relation stages may lift a lowered path again. Their scores are scaled below
+  // the lowest other score too, since callers merging several workspaces sort by score.
+  fused = lowerScores(sinkLowered(fused, rankRules, pathOfEntry), rankRules);
+
   const readLines = createSourceReader(workspace.rootPath, await resolveMaxFileBytes(registry));
 
   // A query that names a symbol gets a symbol card first: where it is defined,
@@ -918,7 +959,10 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
     seenPaths.add(entry.item.path);
   }
 
-  const sources = selected.map((chunk) => sourceFromChunk(chunk, "retrieved-context"));
+  const sources = selected.map((chunk) => {
+    const source = sourceFromChunk(chunk, "retrieved-context");
+    return rankRules.isLowered(chunk.path) ? { ...source, lowered: true } : source;
+  });
   if (card) {
     const definition = {
       path: card.definition.path,
