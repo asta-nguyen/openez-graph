@@ -17,7 +17,8 @@ export interface CodeQueryResult {
     estimatedTokensSaved: number;
     candidateFiles: number;
     selectedFiles: number;
-    method: "selected-full-files-minus-retrieval-payload";
+    /** `not-measured`: the caller did not ask for the savings, so both counts are 0. */
+    method: "selected-full-files-minus-retrieval-payload" | "not-measured";
   };
   /** Result files that changed on disk after they were indexed. */
   staleFiles?: Array<{ path: string; state: "changed" | "deleted" }>;

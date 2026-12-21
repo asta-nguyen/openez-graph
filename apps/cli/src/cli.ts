@@ -605,6 +605,8 @@ program
           workspaceId: workspace.id,
           query: questionParts.join(" "),
           maxTokens,
+          // Only --json prints the metrics, so only then count the selected files' tokens.
+          measureSavings: Boolean(options.json),
           ensureGraph: ensureGraphReady,
         });
       });

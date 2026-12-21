@@ -749,6 +749,13 @@ interface CodeQueryBaseInput {
    * Searches from the web UI and `openez query` are made by a person.
    */
   recordMetrics?: boolean;
+  /**
+   * Work out `metrics.selectedFullFileTokens` and `estimatedTokensSaved`: the exact token count
+   * of every selected file, whole. Defaults to `recordMetrics`. The MCP server sets it, since it
+   * logs the savings itself; other callers skip the counting and get 0 with method
+   * `not-measured`.
+   */
+  measureSavings?: boolean;
 }
 
 export type CodeQueryInput = CodeQueryBaseInput &
@@ -777,6 +784,55 @@ async function findStaleFiles(
     if (state) stale.push({ path: filePath, state });
   }
   return stale;
+}
+
+/**
+ * What an agent would read without OpenEZ: each selected file whole, as it is on disk now,
+ * counted with the same tokenizer as the response. Summing stored chunk counts overstated it,
+ * because a class and each of its methods (and nested functions) are separate chunks over the
+ * same lines, split chunks overlap, and stored counts are chars/4. A file that can no longer be
+ * read adds nothing. Counting is the slow part, so a file that has not changed since indexing
+ * reuses the count saved for its content, and a new count is saved for next time.
+ */
+async function selectedFileTokens(
+  repo: ReturnType<typeof createWorkspaceRepository>,
+  paths: Iterable<string>,
+  stalePaths: Set<string>,
+  maxFileBytes: number,
+  readLines: (relativePath: string) => string[] | null,
+): Promise<number> {
+  const documents: Array<{
+    path: string;
+    document: Awaited<ReturnType<typeof repo.getDocumentByPath>>;
+  }> = [];
+  for (const filePath of paths) {
+    documents.push({
+      path: filePath,
+      document: stalePaths.has(filePath) ? null : await repo.getDocumentByPath(filePath),
+    });
+  }
+  const saved = await repo
+    .getDocumentTokenCounts(documents.flatMap(({ document }) => (document ? [document.id] : [])))
+    .catch(() => new Map<string, { contentHash: string; tokens: number }>());
+  const toSave: Array<{ documentId: string; contentHash: string; tokens: number }> = [];
+  let total = 0;
+  for (const { path: filePath, document } of documents) {
+    const hit = document ? saved.get(document.id) : undefined;
+    // An unchanged file is as big as when indexed; over the size limit the reader returns null.
+    if (document && hit && hit.contentHash === document.contentHash) {
+      if (document.sizeBytes <= maxFileBytes) total += hit.tokens;
+      continue;
+    }
+    const lines = readLines(filePath);
+    if (!lines) continue;
+    const tokens = countTokens(lines.join("\n"));
+    total += tokens;
+    if (document)
+      toSave.push({ documentId: document.id, contentHash: document.contentHash, tokens });
+  }
+  // The cache is an optimisation: a busy or read-only database just means counting again.
+  await repo.saveDocumentTokenCounts(toSave).catch(() => {});
+  return total;
 }
 
 export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult> {
@@ -922,7 +978,8 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
   // the lowest other score too, since callers merging several workspaces sort by score.
   fused = lowerScores(sinkLowered(fused, rankRules, pathOfEntry), rankRules);
 
-  const readLines = createSourceReader(workspace.rootPath, await resolveMaxFileBytes(registry));
+  const maxFileBytes = await resolveMaxFileBytes(registry);
+  const readLines = createSourceReader(workspace.rootPath, maxFileBytes);
 
   // A query that names a symbol gets a symbol card first: where it is defined,
   // who calls it (with call-site lines), what it calls, and its numbered
@@ -987,17 +1044,16 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
     ...selected.map((chunk) => chunk.block),
   ].join("\n\n");
   const retrievalTokens = countTokens(JSON.stringify({ answerContext, sources }));
-  // The baseline is what an agent would read without OpenEZ: each selected
-  // file whole, as it is on disk now, counted with the same tokenizer as the
-  // response. Summing stored chunk counts overstated it, because a class and
-  // each of its methods (and nested functions) are separate chunks over the
-  // same lines, split chunks overlap, and stored counts are chars/4. A file
-  // that can no longer be read adds nothing.
-  let selectedFullFileTokens = 0;
-  for (const filePath of uniquePaths) {
-    const lines = readLines(filePath);
-    if (lines) selectedFullFileTokens += countTokens(lines.join("\n"));
-  }
+  const measureSavings = input.measureSavings ?? input.recordMetrics === true;
+  const selectedFullFileTokens = measureSavings
+    ? await selectedFileTokens(
+        repo,
+        uniquePaths,
+        new Set(staleFiles.map((file) => file.path)),
+        maxFileBytes,
+        readLines,
+      )
+    : 0;
   const estimatedTokensSaved = Math.max(0, selectedFullFileTokens - retrievalTokens);
   const metrics: CodeQueryResult["metrics"] = {
     retrievalTokens,
@@ -1005,7 +1061,7 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
     estimatedTokensSaved,
     candidateFiles: allCandidatePaths.size,
     selectedFiles: uniquePaths.size,
-    method: "selected-full-files-minus-retrieval-payload",
+    method: measureSavings ? "selected-full-files-minus-retrieval-payload" : "not-measured",
   };
 
   if (input.recordMetrics === true) {

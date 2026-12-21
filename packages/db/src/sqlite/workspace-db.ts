@@ -126,6 +126,16 @@ export function closeAllWorkspaceDbs() {
 const MEMORIES_SUPERSEDES_INDEX =
   "CREATE INDEX IF NOT EXISTS idx_memories_supersedes_id ON memories(supersedes_id)";
 
+// Exact (BPE) token count of each whole file, saved the first time code_query measures its
+// token savings. A row counts only while content_hash matches the document's, so an edited file
+// is counted again; rows go with their document. Counting every file at index time instead would
+// add most of a full index's time, since indexing itself only uses the chars/4 estimate.
+const DOCUMENT_TOKEN_COUNTS_TABLE = `CREATE TABLE IF NOT EXISTS document_token_counts (
+  document_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+  content_hash TEXT NOT NULL,
+  tokens INTEGER NOT NULL
+)`;
+
 export function getFullWorkspaceDdl(): string {
   return (
     [
@@ -276,6 +286,7 @@ export function initializeWorkspaceSchema(sqlite: ReturnType<typeof createNative
     migrateEmbeddingToBlob(sqlite);
     migrateEmbeddingDedup(sqlite);
     sqlite.exec(MEMORIES_SUPERSEDES_INDEX);
+    sqlite.exec(DOCUMENT_TOKEN_COUNTS_TABLE);
 
     const hasParsedDocs =
       (
@@ -546,6 +557,7 @@ function getWorkspaceTableDefinitions(): string[] {
       parser_version TEXT,
       parsed_at INTEGER NOT NULL
     )`,
+    DOCUMENT_TOKEN_COUNTS_TABLE,
   ];
 }
 

@@ -489,6 +489,15 @@ export interface WorkspaceRepository {
     filesScanned?: number;
   }): Promise<string>;
 
+  /** Saved whole-file token counts by document id (see `document_token_counts`). */
+  getDocumentTokenCounts(
+    documentIds: string[],
+  ): Promise<Map<string, { contentHash: string; tokens: number }>>;
+
+  saveDocumentTokenCounts(
+    rows: Array<{ documentId: string; contentHash: string; tokens: number }>,
+  ): Promise<void>;
+
   executeRaw(sqlQuery: string, params?: unknown[]): Promise<unknown>;
   queryRaw(sqlQuery: string, params?: unknown[]): Promise<Array<Record<string, unknown>>>;
 
