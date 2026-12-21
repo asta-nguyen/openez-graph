@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-21
+
 ### Security
 
 - `.openezignore` is read only when it is a file inside the project. A cloned repository could ship it as a symlink to a file elsewhere on your machine, and indexing read that file's lines as patterns. A link that leads outside the project, or a file over 256 KB, now counts as no `.openezignore`.
@@ -635,7 +637,8 @@ Remediation release — index/graph correctness, data protection, and web flow f
 
 [1.5.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.4.0...v1.5.0
 [1.6.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.5.0...v1.6.0
-[Unreleased]: https://github.com/asta-nguyen/openez-graph/compare/v1.10.0...HEAD
+[Unreleased]: https://github.com/asta-nguyen/openez-graph/compare/v1.11.0...HEAD
+[1.11.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.9.1...v1.10.0
 [1.9.1]: https://github.com/asta-nguyen/openez-graph/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/asta-nguyen/openez-graph/compare/v1.8.0...v1.9.0
