@@ -194,6 +194,34 @@ export function createWorkspaceRepository(rootPath: string): WorkspaceRepository
       return id;
     },
 
+    // ── Whole-file token counts (token-savings baseline) ──
+
+    async getDocumentTokenCounts(documentIds) {
+      const counts = new Map<string, { contentHash: string; tokens: number }>();
+      if (documentIds.length === 0) return counts;
+      const rows = native
+        .prepare(
+          `SELECT document_id, content_hash, tokens FROM document_token_counts WHERE document_id IN (${documentIds.map(() => "?").join(",")})`,
+        )
+        .all(...documentIds) as Array<{
+        document_id: string;
+        content_hash: string;
+        tokens: number;
+      }>;
+      for (const row of rows) {
+        counts.set(row.document_id, { contentHash: row.content_hash, tokens: Number(row.tokens) });
+      }
+      return counts;
+    },
+
+    async saveDocumentTokenCounts(rows) {
+      if (rows.length === 0) return;
+      const insert = native.prepare(
+        "INSERT OR REPLACE INTO document_token_counts (document_id, content_hash, tokens) VALUES (?, ?, ?)",
+      );
+      for (const row of rows) insert.run(row.documentId, row.contentHash, row.tokens);
+    },
+
     // ── Raw SQL queries ──
 
     async executeRaw(sqlQuery: string, params?: unknown[]) {

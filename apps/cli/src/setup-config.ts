@@ -15,6 +15,93 @@ import {
 
 export const MCP_SERVER_LABEL = "openez";
 
+/** One file that a planned (dry-run) setup or uninstall would write or delete. */
+export interface PlannedChange {
+  path: string;
+  /** Content before the first planned change; undefined when the file does not exist. */
+  before: string | undefined;
+  /** Content after the last planned change; undefined when the file would be deleted. */
+  after: string | undefined;
+}
+
+/** An MCP server entry, in the file format of the agent config it goes into. */
+export interface PlannedMcpEntry {
+  path: string;
+  format: "json" | "toml";
+  /** The entry with its enclosing keys, for example `{ mcpServers: { openez: {...} } }`. */
+  snippet: Record<string, unknown>;
+}
+
+interface ChangePlan {
+  changes: Map<string, PlannedChange>;
+  entries: PlannedMcpEntry[];
+}
+
+let activePlan: ChangePlan | undefined;
+
+/**
+ * Starts recording instead of writing: until `finishChangePlan`, every write that goes through
+ * these helpers (config files, instruction files, hook scripts) is kept in memory, and later
+ * reads of the same file see the recorded content. Used by `openez setup --dry-run` and
+ * `--print-config`, and by `openez uninstall`, which plans every change before making any.
+ */
+export function startChangePlan(): void {
+  activePlan = { changes: new Map(), entries: [] };
+}
+
+/** Stops recording and returns what would have been written, in the order first touched. */
+export function finishChangePlan(): { changes: PlannedChange[]; entries: PlannedMcpEntry[] } {
+  const plan = activePlan;
+  activePlan = undefined;
+  if (!plan) return { changes: [], entries: [] };
+  return {
+    changes: [...plan.changes.values()].filter((change) => change.before !== change.after),
+    entries: plan.entries,
+  };
+}
+
+export function isPlanningChanges(): boolean {
+  return activePlan !== undefined;
+}
+
+function readFromDisk(filePath: string): string | undefined {
+  return fs.existsSync(filePath) ? fs.readFileSync(filePath, "utf-8") : undefined;
+}
+
+/**
+ * Records a write (or, with `content` undefined, a delete) while a plan is active. Returns false
+ * when no plan is active, so the caller writes for real.
+ */
+export function recordPlannedChange(filePath: string, content: string | undefined): boolean {
+  if (!activePlan) return false;
+  const key = path.resolve(filePath);
+  const existing = activePlan.changes.get(key);
+  if (existing) existing.after = content;
+  else activePlan.changes.set(key, { path: key, before: readFromDisk(key), after: content });
+  return true;
+}
+
+/** Records the MCP entry a planned setup adds, for `openez setup --print-config`. */
+export function recordPlannedMcpEntry(entry: PlannedMcpEntry): void {
+  activePlan?.entries.push(entry);
+}
+
+/** The change an active plan recorded for a file, if any. */
+export function getPlannedChange(filePath: string): PlannedChange | undefined {
+  return activePlan?.changes.get(path.resolve(filePath));
+}
+
+/** A file's current text, including changes recorded by an active plan; undefined when absent. */
+export function readPlannedText(filePath: string): string | undefined {
+  const planned = activePlan?.changes.get(path.resolve(filePath));
+  return planned ? planned.after : readFromDisk(filePath);
+}
+
+/** Whether a file exists, counting changes recorded by an active plan. */
+export function plannedFileExists(filePath: string): boolean {
+  return readPlannedText(filePath) !== undefined;
+}
+
 /**
  * A config file that setup refuses to touch because it cannot read it. The CLI prints only the
  * message, without a stack trace.
@@ -71,12 +158,101 @@ export function resolveProjectDir(rootPath: string): string {
 }
 
 /**
+ * Refuses a project file that resolves outside the project. `writeFileAtomic` follows symlinks on
+ * purpose (a user-level config kept in a dotfiles repo stays a link), but a cloned repository
+ * can ship `.claude` or `.claude/settings.local.json` as a symlink to a file elsewhere, and setup
+ * or uninstall would then edit that file. The nearest existing part of `filePath` must resolve
+ * inside the project's real directory; a link that stays inside the project is fine.
+ */
+export function assertInsideProject(projectDir: string, filePath: string): void {
+  let root: string;
+  try {
+    root = fs.realpathSync.native(projectDir);
+  } catch {
+    return;
+  }
+  let existing = path.resolve(filePath);
+  let rest = "";
+  for (;;) {
+    let real: string | undefined;
+    try {
+      fs.lstatSync(existing);
+      real = fs.realpathSync.native(existing);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      // A dangling link has an lstat but no realpath: it points at a path that does not exist.
+      if (code !== "ENOENT") throw error;
+      try {
+        if (fs.lstatSync(existing).isSymbolicLink())
+          real = path.resolve(path.dirname(existing), fs.readlinkSync(existing));
+      } catch {
+        // Missing: look at its parent.
+      }
+    }
+    if (real !== undefined) {
+      const resolved = path.join(real, rest);
+      if (resolved !== root && !resolved.startsWith(root + path.sep)) {
+        throw new ConfigFileError(
+          `Refusing to write ${filePath}: it resolves to ${resolved}, outside the project ${root}. Remove the symlink and rerun.`,
+        );
+      }
+      return;
+    }
+    const parent = path.dirname(existing);
+    if (parent === existing) return;
+    rest = path.join(path.basename(existing), rest);
+    existing = parent;
+  }
+}
+
+/**
+ * Appends `entry` as a line of `<projectDir>/.git/info/exclude` when `.git` and `info` are real directories
+ * and `exclude` is missing or a regular file. A symlink anywhere on that path is left alone, and
+ * the file is opened with O_NOFOLLOW so it cannot be swapped for one after the check.
+ */
+export function appendGitExcludeLine(projectDir: string, entry: string): void {
+  const gitDir = path.join(projectDir, ".git");
+  const infoDir = path.join(gitDir, "info");
+  const exclude = path.join(infoDir, "exclude");
+  const kind = (target: string) => {
+    try {
+      const stat = fs.lstatSync(target);
+      if (stat.isSymbolicLink()) return "symlink";
+      return stat.isDirectory() ? "directory" : stat.isFile() ? "file" : "other";
+    } catch {
+      return "missing";
+    }
+  };
+  if (kind(gitDir) !== "directory" || kind(infoDir) !== "directory") return;
+  const excludeKind = kind(exclude);
+  if (excludeKind !== "missing" && excludeKind !== "file") return;
+  const current = readPlannedText(exclude) ?? "";
+  if (current.split("\n").includes(entry)) return;
+  const line = `${current && !current.endsWith("\n") ? "\n" : ""}${entry}\n`;
+  if (recordPlannedChange(exclude, current + line)) return;
+  const fd = fs.openSync(
+    exclude,
+    fs.constants.O_WRONLY |
+      fs.constants.O_APPEND |
+      fs.constants.O_CREAT |
+      (fs.constants.O_NOFOLLOW ?? 0),
+    0o644,
+  );
+  try {
+    fs.writeSync(fd, line);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
  * Writes `content` to `filePath` through a temporary file in the same directory and a rename, so
  * an agent that reads the file at the same moment sees either the old or the new version, never a
  * half-written one. A symlinked config is updated at its target, so the link stays. A new file is
  * owner-only; an existing file keeps the permissions its owner chose.
  */
 export function writeFileAtomic(filePath: string, content: string): void {
+  if (recordPlannedChange(filePath, content)) return;
   let target = filePath;
   try {
     target = fs.realpathSync(filePath);
@@ -117,7 +293,7 @@ export function writeFileAtomic(filePath: string, content: string): void {
 }
 
 function readConfigText(configPath: string): string | undefined {
-  return fs.existsSync(configPath) ? fs.readFileSync(configPath, "utf-8") : undefined;
+  return readPlannedText(configPath);
 }
 
 /**
@@ -239,6 +415,11 @@ export function upsertJsonMcpServer(
     servers[label] = entry;
     config[serverKey] = servers;
   });
+  recordPlannedMcpEntry({
+    path: configPath,
+    format: "json",
+    snippet: { [serverKey]: { [label]: entry } },
+  });
 }
 
 /**
@@ -251,7 +432,7 @@ export function removeJsonMcpServer(
   serverKey: string,
   label = MCP_SERVER_LABEL,
 ): boolean {
-  if (!fs.existsSync(configPath)) return false;
+  if (!plannedFileExists(configPath)) return false;
   let removed = false;
   updateJsonConfig(configPath, (config) => {
     const servers = asObject(config[serverKey]);

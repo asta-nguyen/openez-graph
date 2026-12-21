@@ -94,11 +94,20 @@ created when the server first starts in a project; `openez status .` shows it.
 Setup records the full path of the `openez` executable. If you move or reinstall openez somewhere
 else, run setup again.
 
+`openez setup <agent> --dry-run` shows every change setup would make, file by file, and writes
+nothing; `--print-config` prints only the MCP server entry, for adding it by hand. `openez doctor`
+checks the install, the current project's index and each agent's entry, hooks and instructions
+block, and says what to run for anything wrong. `openez uninstall [agent...]` removes what setup
+wrote (all agents when none is named) after showing the list; it keeps an `AGENTS.md` block that
+another configured agent still uses, and like setup it changes nothing when a config file does not
+parse. The program and the indexes stay: `openez remove <path>` deletes a project's index.
+
 ### What each setup adds besides the MCP server
 
 - **Claude Code**: a UserPromptSubmit hook and a once-per-session PreToolUse reminder (before grep)
   in the project's `.claude/settings.local.json`, and allow rules for the read-only OpenEZ tools and
-  `openez query`/`openez callers` in `~/.claude/settings.json`. `memory_write`, `index_workspace`
+  `openez query`/`callers`/`callees`/`outline`/`context`/`impact`/`tests`/`path`/`report` in
+  `~/.claude/settings.json`. `memory_write`, `index_workspace`
   and `remove_workspace` still ask for permission.
 - **Codex**: a SessionStart reminder in `~/.codex/hooks.json`. Codex runs it only after you trust it:
   open Codex and run `/hooks`.
@@ -106,6 +115,57 @@ else, run setup again.
 - **Gemini CLI**: a SessionStart reminder in `~/.gemini/settings.json`.
 - **GitHub Copilot CLI**: a SessionStart reminder in `~/.copilot/hooks/openez.json`.
 - **OpenCode, Antigravity CLI, Grok Build CLI, Kiro CLI**: the instructions block only.
+
+### Optional: index context before each prompt
+
+`openez setup claude --prompt-context` (also `codex` and `gemini`) adds a prompt hook that runs
+`openez hook prompt-context`. When a prompt names a symbol (`parseConfig`, `Cart.total`,
+`build_index`, `` `format` ``) or a file (`src/cart.ts`) the index knows, it adds that symbol's
+location, callers, callees and the start of its source, or the file's outline, before the model
+reads the prompt. Prompts that name no code get nothing. The block is at most 1,200 tokens
+(`OPENEZ_PROMPT_CONTEXT_TOKENS`, 200 to 2,400), the hook reads the index the MCP server keeps
+current without re-indexing, and it prints nothing after 3 seconds.
+
+It is off by default: in [our measurements](benchmarks/prompt-context/README.md) it did not make
+agents faster or cheaper, and every prompt it fires on keeps those tokens in the context window.
+Rerunning setup keeps your choice; `--no-prompt-context` removes the hook, and
+`OPENEZ_NO_PROMPT_CONTEXT=1` turns it off without editing any config. Claude Code gets it in the
+project's `.claude/settings.local.json` (UserPromptSubmit), Codex in `~/.codex/hooks.json`
+(UserPromptSubmit; trust it with `/hooks`), Gemini CLI in `~/.gemini/settings.json` (BeforeAgent).
+Copilot CLI's prompt event cannot add context, so it has no prompt hook.
+
+### Optional: index context before a search
+
+`openez setup claude --search-context` (also `codex`) adds a hook that runs
+`openez hook search-context` before a content search. When Claude Code's Grep tool, or a `grep`,
+`rg` or `git grep` shell command, looks for a code name the index knows, the hook adds where it is
+defined, who calls it and what it calls, and the search still runs:
+
+```text
+$ rg -n parseConfig src/
+[symbol: parseConfig | src/config/parse.ts:42-80]
+Callers (2):
+- src/workspace.ts:88 loadWorkspace
+- apps/cli/src/setup.ts:131 runSetup
+Calls (3):
+- src/config/read.ts:12 readJsonFile
+- src/config/schema.ts:5 validateSchema
+- src/config/defaults.ts:9 applyDefaults
+```
+
+It looks only at the search pattern: a name (`parseConfig`, `\bCart\.total\b`, `def build_index`,
+`foo|bar`) gets a lookup, while a phrase, a regex, a `-v` search or a name that matches more than 3
+symbols gets nothing. The block lists at most 5 callers and 5 callees and no source, about 300 to
+600 tokens (`OPENEZ_SEARCH_CONTEXT_TOKENS`, 200 to 1,200). Each name is added once per agent
+session, at most 8 times a session, and the hook prints nothing after 2 seconds. Codex runs it
+before every shell command, so setup puts a small filter script in front of it that starts openez
+only for a search in an indexed project.
+
+It is off by default until [measurements](benchmarks/README.md#suite-b-real-agents) show that it helps.
+Rerunning setup keeps your choice; `--no-search-context` removes the hook, and
+`OPENEZ_NO_SEARCH_CONTEXT=1` turns it off without editing any config. Claude Code gets it in the
+project's `.claude/settings.local.json` (PreToolUse on Grep and on `grep`, `rg` and `git grep`
+Bash commands), Codex in `~/.codex/hooks.json` (PreToolUse on Bash; trust it with `/hooks`).
 
 The instructions files are safe to commit or to ignore; setup updates its own block and leaves the
 rest of the file alone.
@@ -173,17 +233,22 @@ Coding agents repeatedly spend context reading the same files. OpenEZ creates a 
 
 ## MCP tools
 
-| Tool              | Purpose                                                                                                                                                                       |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code_query`      | Primary tool: ranked code and documentation context with line numbers; a symbol name or `what calls X` also returns the definition, callers with call-site lines, and callees |
-| `code_outline`    | Inspect file AST structure, functions, classes, and symbols with line numbers (~50 tokens)                                                                                    |
-| `code_context`    | Get graph-adjacent context for a symbol or file (limit: 50/workspace, max 200, token-budgeted)                                                                                |
-| `diff_context`    | Analyze git diff changes and retrieve affected AST symbols & caller/callee dependencies                                                                                       |
-| `graph_neighbors` | Inspect nearby graph nodes and edges                                                                                                                                          |
-| `list_workspaces` | List registered workspaces and index status                                                                                                                                   |
-| `memory_recall`   | Recall stored technical decisions and notes                                                                                                                                   |
-| `memory_write`    | Store a decision or learned constraint                                                                                                                                        |
-| `index_workspace` | Run an incremental or full index                                                                                                                                              |
+| Tool                  | Purpose                                                                                                                                                                       |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code_query`          | Primary tool: ranked code and documentation context with line numbers; a symbol name or `what calls X` also returns the definition, callers with call-site lines, and callees |
+| `code_outline`        | Inspect file AST structure, functions, classes, and symbols with line numbers (~50 tokens)                                                                                    |
+| `code_context`        | Get graph-adjacent context for a symbol or file (limit: 50/workspace, max 200, token-budgeted)                                                                                |
+| `diff_context`        | Analyze git diff changes and retrieve affected AST symbols & caller/callee dependencies                                                                                       |
+| `code_routes`         | Which handler serves a web route (`POST /orders/42`), or every route: Express, Hono, Next.js, NestJS, FastAPI, Flask, Django, Django REST framework                           |
+| `graph_neighbors`     | Inspect nearby graph nodes and edges                                                                                                                                          |
+| `code_impact`         | What a change reaches: callers of callers and subtypes of the given symbols, files or git diff, each once at its shortest distance                                            |
+| `affected_tests`      | Test files to run for a change: tests that call into it, import a changed file, or changed themselves                                                                         |
+| `call_path`           | How one symbol reaches another: shortest call chains with the line of each call                                                                                               |
+| `architecture_report` | Architecture overview: file clusters named by directory, most connected and bridge symbols, hub files, entry points, cross-cluster dependencies                               |
+| `list_workspaces`     | List registered workspaces and index status                                                                                                                                   |
+| `memory_recall`       | Recall stored technical decisions and notes                                                                                                                                   |
+| `memory_write`        | Store a decision or learned constraint                                                                                                                                        |
+| `index_workspace`     | Run an incremental or full index                                                                                                                                              |
 
 Read tools support one or many workspaces. Write and index operations remain scoped to one workspace.
 
@@ -202,19 +267,43 @@ openez watch [path]         # keep an index synchronized (registered workspace o
 openez status [path]        # show workspace and graph counts
 openez query "<question>"   # code_query from the shell: snippets with line numbers, symbol card (--json)
 openez callers <symbol>     # callers of a symbol with call-site lines (--json, --limit)
+openez callees <symbol>     # symbols a symbol calls, with where each is defined (--json, --limit)
+openez outline <file>       # code_outline from the shell: a file's functions, classes, exports (--json)
+openez context <symbol>     # code_context from the shell: callers, callees, related files (--json for snippets)
+openez routes [query]       # which handler serves a web route, e.g. "POST /orders/42" (--json, --method)
 openez diff [ref]           # review git diff with affected AST symbols & callers (--staged, --json)
+openez impact <symbol|file...>  # what a change reaches, by depth (--diff, --ref, --staged, --depth, --json)
+openez tests <symbol|file...>   # test files to run for a change (--diff, --stdin, --list, --json)
+openez path <from> <to>     # shortest call chains between two symbols (--max-depth, --json)
+openez report               # architecture overview: clusters, central symbols, entry points (--json, --limit)
 openez list                 # list registered workspaces
 openez memory list          # notes agents saved with memory_write (--path, --workspace, --json)
 openez memory rm <id>       # delete one memory note and the older versions it replaced
 openez serve --mcp          # start the MCP server
 openez serve --web          # start the management UI
-openez setup <agent> [path] # configure an agent integration
+openez setup <agent> [path] # configure an agent integration (--dry-run, --print-config, --prompt-context, --search-context)
+openez doctor [agent...]    # check the install, the project's index and agent setup (--json)
+openez uninstall [agent...] # remove what setup wrote (--dry-run, --all-projects, --yes)
+openez upgrade              # update openez through npm, Scoop or the install script (--check, --to)
 openez config get [key]     # show config (all if no key)
 openez config set <key> <value>  # set a config value (embedding.*, mcp.cross_workspace, index.max_file_bytes, index.max_code_file_bytes, index.serial_parse_bytes)
 openez config list          # list all DB-stored config overrides
 ```
 
+The read-only query commands (`query`, `callers`, `callees`, `outline`, `context`) are the shell
+fallback for agents and subagents without the MCP tools. With `--json` they print one JSON document
+on stdout, errors included (`{"error": {"code": ..., "message": ...}}`). Exit codes: `0` answered,
+`1` bad argument or no workspace, `2` nothing matched, `3` several symbols matched (the most-called
+one is shown and the others are listed; pass `path:line` to pick one).
+
 Run `openez --help` or `openez <command> --help` for all options.
+
+When a newer release is out, openez says so in one line on stderr after a command run at a
+terminal, in `openez doctor` and in the dashboard sidebar, with the command that updates this
+install (`openez upgrade`, or the npm, pnpm, Bun or Scoop command). It never updates by itself. The
+latest version is looked up at most once a day (from npm for npm installs, from GitHub releases
+otherwise) and kept in `~/.openez/update-check.json`. There is no lookup in CI, for `--json` output,
+the MCP server or agent hooks, and `OPENEZ_NO_UPDATE_CHECK=1` turns it off.
 
 ### Diff scopes
 
@@ -271,7 +360,8 @@ through.
 
 ## Supported content
 
-- TypeScript and JavaScript: rich AST indexing with Rust-based `oxc-parser`
+- TypeScript and JavaScript: rich AST indexing with Rust-based `oxc-parser`; JSX component tags (`<Button />`) link like calls
+- Vue, Svelte and Astro components: their script blocks (Vue `<script>`/`<script setup>`, Svelte module and instance scripts, Astro frontmatter and `<script>` tags) get the same symbols, imports and call edges as TypeScript and JavaScript, with the file's own line numbers; `.ts`/`.js` files that import a component link to it, and component tags, event handlers and calls in templates link to what the script imports or defines. Template and style markup stays searchable text
 - Python, Go, Rust, Ruby, C++, C#, and Java: language-aware AST parsing with optional native acceleration and unique in-workspace call resolution; Python, Go, Rust, and Ruby also have regex fallback
 - Zig and PHP: AST parsing with tree-sitter WASM grammars, file import edges (`@import`, `require`/`include`), and unique in-workspace call resolution (Zig calls through `std` are never linked)
 - C (`.c`): AST parsing with the tree-sitter C grammar, `#include "..."` import edges and unique in-workspace call resolution; `.h` headers are parsed as C++
@@ -279,7 +369,8 @@ through.
 - Dart: AST parsing with a vendored tree-sitter WASM grammar, `import`/`part` edges (`package:<name>/...` resolves to that package's `lib/`), and unique in-workspace call resolution limited to what the calling file imports, directly or through `export`
 - SQL (`.sql`): each `CREATE` table, view, function, procedure, trigger, index, type, sequence, schema or package is a symbol with its own lines, as is `ALTER VIEW/FUNCTION/PROCEDURE/TRIGGER`, all found by name (`orders`, `dbo.ArchiveOrders`); the rest of the file is searchable text. No call edges between SQL symbols
 - CoffeeScript, Slim, CSS, SCSS, SASS, LESS, and Haml: scanned and chunked via fallback parser
-- HTML, Vue, Svelte, Razor (`.razor`, `.cshtml`), XAML, `.csproj`, XML, Gradle, Protocol Buffers, shell scripts and `Dockerfile`: searchable text in line windows with line numbers, no symbols
+- Angular: `@Component` classes link to their `templateUrl`/style files, template calls (`(click)="save()"`, `{{ total() }}`) link to the component's methods, and `<app-cart>` tags link to the component with that selector; decorators such as `@Injectable` are kept on symbols and found by `code_query "@Injectable"`
+- HTML, Razor (`.razor`, `.cshtml`), XAML, `.csproj`, XML, Gradle, Protocol Buffers, shell scripts and `Dockerfile`: searchable text in line windows with line numbers, no symbols
 - YAML, JSON, and TOML: structure-aware chunks
 - Markdown: section-oriented chunks
 
@@ -377,6 +468,21 @@ Indexing never creates vectors. Full reindex replaces chunks and removes their v
 ## Ignoring files
 
 Indexing skips hidden directories, `.gitignore` matches (the root file and nested ones, each relative to its own directory), and paths listed in a root `.openezignore` (same syntax as `.gitignore`). `openez init` and `openez setup <agent>` create one with common patterns (vendored dependencies, minified and generated files, archived agent plans) when the project has none; edit it to skip anything else that stays in Git but should not be searched. The next `openez index` removes newly ignored files from the index.
+
+### Ranking files lower
+
+To keep files searchable but out of the way, such as test fixtures, examples or old docs, start their line in `.openezignore` with `~`:
+
+```gitignore
+~tests/fixtures/
+~docs/archive/
+~*.snap
+~!tests/fixtures/README.md
+```
+
+Matching files stay in the index, and every result list puts them after the files that do not match: `code_query` and `openez query`, the dashboard search, `code_context` and `openez context` (callers, callees and related files), and the definition shown when several symbols share a name, in the prompt hook too. They still appear when nothing else matches, and `code_query` marks them with `lowered: true` in `sources`. The pattern after `~` uses `.gitignore` syntax; a directory pattern covers everything under it, and a `~!` line puts a file or folder back at its normal rank. The most specific match decides, whatever the line order: a line that names the file beats one for a folder above it, and a deeper folder beats a shallower one. The lines are read at query time, so a change needs no reindex. A skip pattern for names that begin with `~` now needs a backslash, such as `\~$*` for Office lock files. Older versions read a `~` line as a skip pattern for names that begin with `~`, so the file still works for them and nothing else is skipped.
+
+`.openezignore` is only a list of patterns and is never executed. OpenEZ reads it only when it is a file inside the project: a symlink that points outside the project, or a file over 256 KB, is treated as missing, for indexing and for ranking.
 
 Files that usually hold credentials are skipped by default, so their contents cannot reach an agent:
 

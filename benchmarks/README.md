@@ -253,3 +253,14 @@ RUNS=3 benchmarks/agent/run-agents.sh <dir with excalidraw and fastapi> benchmar
 
 It uses your own Claude Code login and spends tokens: 30 agent runs per `RUNS`. No results are
 published yet.
+
+`SETUPS` picks the setups to run (default `none openez codegraph`). `openez-search` is OpenEZ plus
+the opt-in search context hook (`openez setup claude --search-context`), wired through `--settings`
+to this checkout, so comparing it with `openez` shows what the hook changes:
+
+```sh
+RUNS=3 SETUPS="openez openez-search" benchmarks/agent/run-agents.sh <dir> benchmarks/agent/results
+```
+
+The hook stays off by default unless that comparison shows fewer tokens or turns with as many
+complete answers.

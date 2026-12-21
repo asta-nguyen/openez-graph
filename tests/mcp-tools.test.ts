@@ -700,6 +700,53 @@ describe("MCP agent contracts", () => {
     }
   });
 
+  it("packs code_query context so the JSON response fits whole and logs savings", async () => {
+    // JSON escaping of code (quotes, tabs, newlines) and the sources list make the response
+    // larger than the packed context, so packing to the full budget used to cut every answer.
+    fs.mkdirSync(path.join(tempRoot, "src"), { recursive: true });
+    const body = (name: string, word: string) =>
+      `export function ${name}() {\n${Array.from(
+        { length: 30 },
+        (_, line) => `\tconst note${line} = "${word} \\"${line}\\" value";`,
+      ).join("\n")}\n\treturn "${word}";\n}\n`;
+    for (let file = 0; file < 12; file++) {
+      // One function per file matches the question; the rest of the file does not.
+      const others = Array.from({ length: 5 }, (_, i) => body(`helper${file}x${i}`, "unrelated"));
+      fs.writeFileSync(
+        path.join(tempRoot, "src", `invoice${file}.ts`),
+        [body(`invoiceTotal${file}`, "invoice"), ...others].join("\n"),
+      );
+    }
+    const workspace = await createRegistryRepository().createWorkspace({
+      id: "packing",
+      name: "packing",
+      rootPath: tempRoot,
+    });
+    await indexWorkspace({ workspaceId: workspace.id, mode: "full" });
+    const { client, server } = await connectClient(tempRoot);
+    try {
+      const text = textResult(
+        await client.callTool({
+          name: "code_query",
+          arguments: { query: "how is the invoice total computed", maxTokens: 1500 },
+        }),
+      );
+      const result = JSON.parse(text) as {
+        metrics: { truncated: boolean; estimatedTokensSaved: number };
+      };
+      expect(countTokens(text)).toBeLessThanOrEqual(1500);
+      expect(result.metrics.truncated).toBe(false);
+      expect(result.metrics.estimatedTokensSaved).toBeGreaterThan(0);
+      const log = await createWorkspaceRepository(tempRoot).queryRaw(
+        "SELECT tokens_saved FROM query_logs ORDER BY created_at DESC LIMIT 1",
+      );
+      expect(Number(log[0]?.tokens_saved)).toBeGreaterThan(0);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("returns compact, budgeted graph neighbors", async () => {
     await createIndexedWorkspace("graph", tempRoot);
     const { client, server } = await connectClient(tempRoot);
@@ -1022,6 +1069,71 @@ describe("MCP server instructions and tool list", () => {
     try {
       const names = (await client.listTools()).tools.map((tool) => tool.name);
       expect(names).toContain("remove_workspace");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+});
+
+describe("code_impact, affected_tests and call_path", () => {
+  it("returns transitive callers, test files and call paths for the session workspace", async () => {
+    await createIndexedWorkspace("graph-analysis", tempRoot);
+    const { client, server } = await connectClient(tempRoot);
+    try {
+      const impact = toolJson(
+        await client.callTool({ name: "code_impact", arguments: { targets: ["target"] } }),
+      ) as { changed: Array<{ label: string }>; affected: Array<{ depth: number }> };
+      expect(impact.changed.map((node) => node.label)).toEqual(["target"]);
+      expect(impact.affected).toHaveLength(24);
+      expect(impact.affected.every((entry) => entry.depth === 1)).toBe(true);
+
+      const trimmed = toolJson(
+        await client.callTool({
+          name: "code_impact",
+          arguments: { targets: ["target"], maxTokens: 300 },
+        }),
+      ) as { affected: unknown[]; metrics: { truncated: boolean } };
+      expect(trimmed.metrics.truncated).toBe(true);
+      expect(trimmed.affected.length).toBeLessThan(24);
+
+      const tests = toolJson(
+        await client.callTool({ name: "affected_tests", arguments: { targets: ["target"] } }),
+      ) as { tests: unknown[] };
+      expect(tests.tests).toEqual([]);
+
+      const route = toolJson(
+        await client.callTool({ name: "call_path", arguments: { from: "caller", to: "target" } }),
+      ) as {
+        found: boolean;
+        length: number;
+        paths: Array<Array<{ label: string; callLine?: number }>>;
+      };
+      expect(route.found).toBe(true);
+      expect(route.length).toBe(1);
+      expect(route.paths[0]!.map((step) => step.label)).toEqual(["caller", "target"]);
+      expect(route.paths[0]![0]!.callLine).toBe(2);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("refuses calls without a target and bad git refs as tool errors", async () => {
+    await createIndexedWorkspace("graph-analysis-errors", tempRoot);
+    const { client, server } = await connectClient(tempRoot);
+    try {
+      expect(toolError(await client.callTool({ name: "code_impact", arguments: {} }))).toMatch(
+        /at least one symbol or file/,
+      );
+      expect(
+        toolError(
+          await client.callTool({ name: "affected_tests", arguments: { ref: "--output=x" } }),
+        ),
+      ).toMatch(/Invalid git ref/);
+      expect(
+        toolError(await client.callTool({ name: "call_path", arguments: { from: "a" } })),
+      ).toMatch(/^Invalid arguments: to: /);
     } finally {
       await client.close();
       await server.close();

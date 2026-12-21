@@ -4,6 +4,7 @@ import { exactTokenCounter, type TokenCounter } from "@openez-graph/core";
 import { hashContent } from "../hash";
 import { codeSearchText, createSymbolChunks, type ExtractedSymbol } from "../languages";
 import type { IndexedChunk } from "../types";
+import { angularTemplateReferences } from "./angular-template";
 import type { CodeParser, ExportBinding, ImportBinding, ParseInput, ParsedDocument } from "./types";
 
 const TS_LANGUAGES = new Set(["typescript", "tsx", "javascript", "jsx"]);
@@ -22,7 +23,7 @@ export const MAX_GENERATED_LINE_CHARS = 20_000;
 
 // Lazy-load oxc-parser
 let _oxc: any | null | undefined;
-function getOxc(): any | null {
+export function getOxc(): any | null {
   if (_oxc !== undefined) return _oxc;
   // Standalone executable: oxc-parser's loader finds its addon through node_modules, which the
   // binary does not have, so point it at the embedded copy (napi-rs reads this variable).
@@ -69,7 +70,20 @@ type SymbolAst = {
   /** Set when extracted via `export default <decl>` — the symbol's own name
    *  is not a named export (only "default" is). */
   defaultExport?: boolean;
+  /** Angular `@Component`: its inline template and the files it names. */
+  angular?: AngularComponent;
 };
+
+interface AngularComponent {
+  selector?: string;
+  templateUrl?: string;
+  /** Field name → class name, for fields whose type the class shows. */
+  fields?: Record<string, string>;
+  /** `templateUrl`, `styleUrl` and `styleUrls`, as written. */
+  files: string[];
+  /** `template: "..."` text and the offset of its first character. */
+  template?: { text: string; start: number };
+}
 
 /**
  * Extract top-level (and exported) symbols from the program body.
@@ -200,9 +214,10 @@ function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
             : FUNCTION_NODE_TYPES.has(decl.type)
               ? "function"
               : "variable";
-          const startLine = lineAt(source, decl.start);
+          const startLine = lineAt(source, startWithDecorators(decl));
           const endLine = lineAt(source, decl.end);
           const heritage = isClass ? extractHeritage(decl) : [];
+          const decorators = isClass ? decoratorNames(decl) : [];
           results.push({
             symbol: {
               name: "default",
@@ -212,6 +227,7 @@ function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
               startLine,
               endLine,
               ...(heritage.length > 0 ? { heritage } : {}),
+              ...(decorators.length > 0 ? { decorators } : {}),
             },
             node: decl,
             defaultExport: true,
@@ -224,6 +240,16 @@ function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
               methodAst.symbol.exported = true;
               methodAst.defaultExport = true;
               results.push(methodAst);
+            }
+          }
+          // A Vue Options API component (`export default { methods: … }`,
+          // `export default defineComponent({…})`) names its members the same way.
+          const options = vueOptionsObject(decl);
+          if (options) {
+            for (const memberAst of extractVueOptionMembers(options, "default", source)) {
+              memberAst.symbol.exported = true;
+              memberAst.defaultExport = true;
+              results.push(memberAst);
             }
           }
         }
@@ -257,6 +283,25 @@ function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
               },
               node: bodyNode,
             });
+            continue;
+          }
+          // `const TodoList = defineComponent({ methods: … })`: the component
+          // and its members (`TodoList.addItem`).
+          const options = vueOptionsObject(decl.init as OxcNode | undefined);
+          if (options) {
+            const exported = node.exportKind === "value" || (node as any).exported;
+            results.push({
+              symbol: {
+                name: declName,
+                symbolType: "variable",
+                type: "variable",
+                exported,
+                startLine: lineAt(source, decl.start),
+                endLine: lineAt(source, decl.end),
+              },
+              node: decl.init as OxcNode,
+            });
+            results.push(...extractVueOptionMembers(options, declName, source));
           }
         }
       }
@@ -289,9 +334,11 @@ function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
         continue;
     }
 
-    const startLine = lineAt(source, node.start);
+    const startLine = lineAt(source, startWithDecorators(node));
     const endLine = lineAt(source, node.end);
     const heritage = extractHeritage(node);
+    const decorators = decoratorNames(node);
+    const angular = node.type === "ClassDeclaration" ? angularComponent(node) : null;
     results.push({
       symbol: {
         name,
@@ -301,8 +348,19 @@ function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
         startLine,
         endLine,
         ...(heritage.length > 0 ? { heritage } : {}),
+        ...(decorators.length > 0 ? { decorators } : {}),
+        ...(angular && (angular.selector || angular.templateUrl || angular.fields)
+          ? {
+              component: {
+                ...(angular.selector ? { selector: angular.selector } : {}),
+                ...(angular.templateUrl ? { templateUrl: angular.templateUrl } : {}),
+                ...(angular.fields ? { fields: angular.fields } : {}),
+              },
+            }
+          : {}),
       },
       node,
+      ...(angular ? { angular } : {}),
     });
 
     // For class declarations, also extract methods as first-class symbols
@@ -316,6 +374,93 @@ function extractSymbols(body: OxcNode[], source: string): SymbolAst[] {
   }
 
   return results;
+}
+
+/**
+ * Names of the decorators on a class or member, as written: `Component` for
+ * `@Component({...})`, `Injectable`, `customElement`, `ng.Input`.
+ */
+function decoratorNames(node: OxcNode): string[] {
+  const names: string[] = [];
+  for (const decorator of (node.decorators ?? []) as OxcNode[]) {
+    const expression = decorator.expression as OxcNode | undefined;
+    if (!expression) continue;
+    const target =
+      expression.type === "CallExpression" ? (expression.callee as OxcNode) : expression;
+    const name = target ? calleeName(target) : null;
+    if (name) names.push(name);
+  }
+  return names;
+}
+
+/** A string literal's value, or a template literal's without `${}` parts. */
+function staticString(node: OxcNode | undefined): { text: string; start: number } | null {
+  if (node?.type === "Literal" && typeof node.value === "string") {
+    return { text: node.value, start: node.start + 1 };
+  }
+  if (node?.type === "TemplateLiteral" && (node.expressions ?? []).length === 0) {
+    const quasi = (node.quasis ?? [])[0] as OxcNode | undefined;
+    const text = quasi?.value?.raw ?? quasi?.value?.cooked;
+    if (typeof text === "string") return { text, start: node.start + 1 };
+  }
+  return null;
+}
+
+/**
+ * The metadata of an Angular `@Component({ ... })` class: its selector, its
+ * `templateUrl`/`styleUrl(s)` files and its inline `template`. Null for a
+ * class without that decorator.
+ */
+function angularComponent(classNode: OxcNode): AngularComponent | null {
+  for (const decorator of (classNode.decorators ?? []) as OxcNode[]) {
+    const call = decorator.expression as OxcNode | undefined;
+    if (call?.type !== "CallExpression") continue;
+    const name = calleeName(call.callee as OxcNode);
+    if (name !== "Component" && !name?.endsWith(".Component")) continue;
+    const options = (call.arguments ?? [])[0] as OxcNode | undefined;
+    if (options?.type !== "ObjectExpression") return { files: [] };
+    const component: AngularComponent = { files: [] };
+    // Typed fields, constructor-injected services and `x = inject(T)`: what
+    // `cart.total()` in the template calls on.
+    const { declared, stored } = classFields(classNode);
+    const fields: Record<string, string> = {};
+    for (const [name, type] of stored) if (type) fields[name] = type;
+    for (const [name, type] of declared) {
+      if (type) fields[name] = type;
+      else delete fields[name];
+    }
+    if (Object.keys(fields).length > 0) component.fields = fields;
+    for (const property of (options.properties ?? []) as OxcNode[]) {
+      const key = propertyKeyName(property);
+      const value = property.value as OxcNode | undefined;
+      if (key === "selector") component.selector = staticString(value)?.text;
+      else if (key === "templateUrl" || key === "styleUrl") {
+        const file = staticString(value)?.text;
+        if (file) {
+          component.files.push(file);
+          if (key === "templateUrl") component.templateUrl = file;
+        }
+      } else if (key === "styleUrls" && value?.type === "ArrayExpression") {
+        for (const element of (value.elements ?? []) as OxcNode[]) {
+          const file = staticString(element)?.text;
+          if (file) component.files.push(file);
+        }
+      } else if (key === "template") {
+        component.template = staticString(value) ?? undefined;
+      }
+    }
+    return component;
+  }
+  return null;
+}
+
+/** Start offset of a declaration, counting decorators written before it. */
+function startWithDecorators(node: OxcNode): number {
+  let start = node.start;
+  for (const decorator of (node.decorators ?? []) as OxcNode[]) {
+    start = Math.min(start, decorator.start);
+  }
+  return start;
 }
 
 /**
@@ -346,7 +491,11 @@ function extractClassMethods(classNode: OxcNode, className: string, source: stri
         : `${staticPrefix}${methodName}`;
       if (addedNames.has(qualifiedName)) continue;
       addedNames.add(qualifiedName);
-      const startLine = lineAt(source, value.start);
+      const decorators = decoratorNames(member);
+      const startLine = lineAt(
+        source,
+        decorators.length > 0 ? Math.min(value.start, startWithDecorators(member)) : value.start,
+      );
       const endLine = lineAt(source, value.end);
       methods.push({
         symbol: {
@@ -356,6 +505,7 @@ function extractClassMethods(classNode: OxcNode, className: string, source: stri
           exported: false,
           startLine,
           endLine,
+          ...(decorators.length > 0 ? { decorators } : {}),
         },
         node: value,
       });
@@ -375,7 +525,11 @@ function extractClassMethods(classNode: OxcNode, className: string, source: stri
         member.static === true ? `${className}.static.${propName}` : `${className}.${propName}`;
       if (addedNames.has(qualifiedName)) continue;
       addedNames.add(qualifiedName);
-      const startLine = lineAt(source, init.start);
+      const decorators = decoratorNames(member);
+      const startLine = lineAt(
+        source,
+        decorators.length > 0 ? Math.min(init.start, startWithDecorators(member)) : init.start,
+      );
       const endLine = lineAt(source, init.end);
       methods.push({
         symbol: {
@@ -385,6 +539,7 @@ function extractClassMethods(classNode: OxcNode, className: string, source: stri
           exported: false,
           startLine,
           endLine,
+          ...(decorators.length > 0 ? { decorators } : {}),
         },
         node: init,
       });
@@ -392,6 +547,143 @@ function extractClassMethods(classNode: OxcNode, className: string, source: stri
   }
 
   return methods;
+}
+
+/**
+ * The component a JSX tag names: `Button`, `Form.Field`. Null for an HTML or
+ * SVG element (`div`, `svg:rect`) and for `this.X` tags.
+ */
+function jsxComponentName(name: OxcNode | undefined): string | null {
+  if (!name) return null;
+  if (name.type === "JSXIdentifier") {
+    return typeof name.name === "string" && /^[A-Z]/.test(name.name) ? name.name : null;
+  }
+  if (name.type === "JSXMemberExpression") {
+    const object = jsxMemberPath(name.object as OxcNode | undefined);
+    const property = (name.property as OxcNode | undefined)?.name;
+    return object && typeof property === "string" ? `${object}.${property}` : null;
+  }
+  return null;
+}
+
+function jsxMemberPath(node: OxcNode | undefined): string | null {
+  if (node?.type === "JSXIdentifier" && typeof node.name === "string" && node.name !== "this") {
+    return node.name;
+  }
+  if (node?.type === "JSXMemberExpression") {
+    const object = jsxMemberPath(node.object as OxcNode | undefined);
+    const property = (node.property as OxcNode | undefined)?.name;
+    return object && typeof property === "string" ? `${object}.${property}` : null;
+  }
+  return null;
+}
+
+// ── Vue Options API ──
+
+/** Keys that mark a plain object literal as Vue component options. */
+const VUE_OPTION_KEYS = new Set(
+  (
+    "methods computed watch data props emits setup components directives mixins extends " +
+    "provide inject render template beforeCreate created beforeMount mounted beforeUpdate " +
+    "updated beforeUnmount unmounted beforeDestroy destroyed activated deactivated " +
+    "errorCaptured renderTracked renderTriggered serverPrefetch"
+  ).split(" "),
+);
+
+/** Calls whose object argument is component options. */
+const VUE_COMPONENT_FACTORIES = new Set(["defineComponent", "defineNuxtComponent", "Vue.extend"]);
+
+function propertyKeyName(property: OxcNode): string | null {
+  if (property.type !== "Property" || property.computed === true) return null;
+  const key = property.key as OxcNode | undefined;
+  if (key?.type === "Identifier" && typeof key.name === "string") return key.name;
+  if (key?.type === "Literal" && typeof key.value === "string") return key.value;
+  return null;
+}
+
+function isFunctionNode(node: OxcNode | undefined): boolean {
+  return node?.type === "FunctionExpression" || node?.type === "ArrowFunctionExpression";
+}
+
+/**
+ * The options object of a Vue component written with the Options API:
+ * `defineComponent({...})`, `Vue.extend({...})`, or an object literal with a
+ * Vue option key (`methods`, `computed`, `data`, `mounted`, …).
+ */
+function vueOptionsObject(node: OxcNode | undefined | null): OxcNode | null {
+  if (!node) return null;
+  if (node.type === "ObjectExpression") {
+    const keys = ((node.properties ?? []) as OxcNode[]).map(propertyKeyName);
+    return keys.some((key) => key !== null && VUE_OPTION_KEYS.has(key)) ? node : null;
+  }
+  if (node.type === "CallExpression") {
+    const name = calleeName(node.callee as OxcNode);
+    const options = (node.arguments ?? [])[0] as OxcNode | undefined;
+    if (name && VUE_COMPONENT_FACTORIES.has(name) && options?.type === "ObjectExpression") {
+      return options;
+    }
+  }
+  return null;
+}
+
+/**
+ * Methods, computed properties, watchers and other function-valued options
+ * (`data`, `setup`, lifecycle hooks) of a Vue options object, as method
+ * symbols named `<component>.<name>`; watchers are `<component>.watch.<key>`.
+ * A computed with `get`/`set` is one symbol over its getter (or setter), a
+ * watcher with `handler` one over its handler. `this.save()` inside any of
+ * them names `<component>.save`, like a class method.
+ */
+function extractVueOptionMembers(options: OxcNode, prefix: string, source: string): SymbolAst[] {
+  const members: SymbolAst[] = [];
+  const addedNames = new Set<string>();
+  const add = (name: string, property: OxcNode, fn: OxcNode): void => {
+    if (addedNames.has(name)) return;
+    addedNames.add(name);
+    members.push({
+      symbol: {
+        name,
+        symbolType: "method",
+        type: "method",
+        exported: false,
+        startLine: lineAt(source, property.start),
+        endLine: lineAt(source, property.end),
+      },
+      node: fn,
+    });
+  };
+  for (const property of (options.properties ?? []) as OxcNode[]) {
+    const key = propertyKeyName(property);
+    if (!key) continue;
+    const value = property.value as OxcNode | undefined;
+    if (value && isFunctionNode(value)) {
+      add(`${prefix}.${key}`, property, value);
+      continue;
+    }
+    if (value?.type !== "ObjectExpression") continue;
+    if (key !== "methods" && key !== "computed" && key !== "watch") continue;
+    for (const member of (value.properties ?? []) as OxcNode[]) {
+      const memberName = propertyKeyName(member);
+      const memberValue = member.value as OxcNode | undefined;
+      if (!memberName || !memberValue) continue;
+      const name = key === "watch" ? `${prefix}.watch.${memberName}` : `${prefix}.${memberName}`;
+      if (isFunctionNode(memberValue)) {
+        add(name, member, memberValue);
+      } else if (memberValue.type === "ObjectExpression" && key !== "methods") {
+        // `{ get() {}, set(v) {} }` for computed, `{ handler() {}, deep }` for watch.
+        const inner = new Map<string, OxcNode>();
+        for (const part of (memberValue.properties ?? []) as OxcNode[]) {
+          const partName = propertyKeyName(part);
+          if (partName && isFunctionNode(part.value as OxcNode | undefined)) {
+            inner.set(partName, part.value as OxcNode);
+          }
+        }
+        const fn = key === "watch" ? inner.get("handler") : (inner.get("get") ?? inner.get("set"));
+        if (fn) add(name, member, fn);
+      }
+    }
+  }
+  return members;
 }
 
 /**
@@ -531,7 +823,17 @@ function annotationTypeName(annotation: OxcNode | undefined | null): string | nu
 /** `Store` from `new Store(...)`; null for anything else. */
 function constructedTypeName(init: OxcNode | undefined | null): string | null {
   const callee = init?.type === "NewExpression" ? (init.callee as OxcNode) : null;
-  return callee?.type === "Identifier" && typeof callee.name === "string" ? callee.name : null;
+  if (callee?.type === "Identifier" && typeof callee.name === "string") return callee.name;
+  // Angular `inject(CartService)` returns a CartService.
+  if (
+    init?.type === "CallExpression" &&
+    (init.callee as OxcNode | undefined)?.type === "Identifier" &&
+    (init.callee as OxcNode).name === "inject"
+  ) {
+    const token = (init.arguments ?? [])[0] as OxcNode | undefined;
+    if (token?.type === "Identifier" && typeof token.name === "string") return token.name;
+  }
+  return null;
 }
 
 /** Record a binding's static type; a second binding of the name makes it unknown. */
@@ -1201,6 +1503,21 @@ function extractCalls(
         }
       }
 
+      // `<Button />` / `<Form.Field>` renders a component: link it like a call
+      // so a component lists where it is used. Lower-case tags are elements.
+      if (current.type === "JSXOpeningElement") {
+        const name = jsxComponentName(current.name as OxcNode | undefined);
+        if (name) {
+          callExpressions.push({
+            callerName: symbol.name,
+            calleeName: name,
+            start: current.start,
+            ...(inScope(name.split(".")[0]) ? { shadowedLocal: true } : {}),
+          });
+          calledIdentifiers.add(name);
+        }
+      }
+
       for (const key in current) {
         if (key === "parent") continue;
         visit(current[key]);
@@ -1747,15 +2064,33 @@ export class OxcParser implements CodeParser {
     return kind === "code" && language !== null && TS_LANGUAGES.has(language);
   }
 
-  parse(input: ParseInput, language: string | null, kind: string): ParsedDocument {
+  parse(input: ParseInput, language: string | null, _kind: string): ParsedDocument {
+    return this.parseScript(input, language);
+  }
+
+  /**
+   * Parse TS/JS source; `input.relativePath` picks the oxc dialect by its
+   * extension. The component parser passes `checkGenerated: false` with a
+   * masked copy of a component file: its blanked markup lines keep their
+   * length and must not mark the script as minified.
+   */
+  parseScript(
+    input: ParseInput,
+    language: string | null,
+    options: { checkGenerated?: boolean } = {},
+  ): ParsedDocument {
     try {
-      return this.parseSource(input, language, kind);
+      return this.parseSource(input, language, options.checkGenerated ?? true);
     } finally {
       clearLineIndex();
     }
   }
 
-  private parseSource(input: ParseInput, language: string | null, _kind: string): ParsedDocument {
+  private parseSource(
+    input: ParseInput,
+    language: string | null,
+    checkGenerated: boolean,
+  ): ParsedDocument {
     const counter = input.counter ?? exactTokenCounter;
     const oxc = getOxc();
     if (!oxc) {
@@ -1785,7 +2120,7 @@ export class OxcParser implements CodeParser {
 
     const lines = input.content.split("\n");
     // Generated/minified content has no useful AST symbols; skip the parse.
-    if (lines.some((line) => line.length > MAX_GENERATED_LINE_CHARS)) {
+    if (checkGenerated && lines.some((line) => line.length > MAX_GENERATED_LINE_CHARS)) {
       return {
         parser: "fallback",
         language,
@@ -1846,6 +2181,42 @@ export class OxcParser implements CodeParser {
     for (const binding of scopedRequireBindings) bindings.importBindings.push(binding);
     for (const specifier of scopedRequirePaths) {
       if (!importPaths.includes(specifier)) importPaths.push(specifier);
+    }
+    // Angular components: their template and style files are file
+    // dependencies, and an inline template's calls and tags leave from the
+    // class (`addItem()` names `CartComponent.addItem`; `<app-cart>` a
+    // selector, resolved when the graph is built).
+    const symbolNames = new Set(allSymbols.map((symbol) => symbol.name));
+    for (const { symbol, angular } of allSymbolAsts) {
+      if (!angular) continue;
+      for (const file of angular.files) {
+        const specifier = file.startsWith(".") ? file : `./${file}`;
+        if (!importPaths.includes(specifier)) importPaths.push(specifier);
+      }
+      if (!angular.template) continue;
+      for (const reference of angularTemplateReferences(angular.template.text)) {
+        // `<app-cart>`: a selector. `cart.total()`: a call on a field, typed
+        // when the graph is built (`ng:` routes it there). `save()`: a member.
+        const calleeName =
+          reference.kind === "tag"
+            ? `<${reference.name}>`
+            : reference.name.includes(".")
+              ? `ng:${reference.name}`
+              : `${symbol.name}.${reference.name}`;
+        if (
+          reference.kind === "call" &&
+          !reference.name.includes(".") &&
+          !symbolNames.has(calleeName)
+        ) {
+          continue;
+        }
+        callExpressions.push({
+          callerName: symbol.name,
+          calleeName,
+          start: angular.template.start + reference.start,
+        });
+        calledIdentifiers.add(calleeName);
+      }
     }
 
     const chunks = createSymbolChunks(allSymbols, lines, language ?? "typescript", counter);

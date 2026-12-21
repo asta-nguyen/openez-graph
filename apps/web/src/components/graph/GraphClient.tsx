@@ -2,8 +2,8 @@
 
 import { useState, useCallback, useEffect, useMemo, lazy, Suspense } from "react";
 import { GraphLegend } from "./GraphLegend";
-import { Badge, Input, Label } from "@openez-graph/ui";
-import { Loader2, Search, X } from "lucide-react";
+import { Badge, Button, Input, Label } from "@openez-graph/ui";
+import { Crosshair, Loader2, Search, X } from "lucide-react";
 
 const WorkspaceGraph = lazy(() =>
   import("./WorkspaceGraph").then((mod) => ({ default: mod.WorkspaceGraph })),
@@ -44,11 +44,17 @@ interface GraphData {
 
 interface GraphClientProps {
   graphData: GraphData;
+  /** Node selected when the graph opens, such as the node a focus view centres on. */
+  initialSelectedNodeId?: string | null;
+  /** Opens the neighbourhood view of a node id, file path or symbol name. */
+  onFocusNode?: (node: string) => void;
 }
 
-export function GraphClient({ graphData }: GraphClientProps) {
+export function GraphClient({ graphData, initialSelectedNodeId, onFocusNode }: GraphClientProps) {
   const [mounted, setMounted] = useState(false);
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
+    initialSelectedNodeId ?? null,
+  );
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedTypes, setSelectedTypes] = useState<Set<string>>(
     () => new Set(graphData.nodeTypes),
@@ -57,7 +63,9 @@ export function GraphClient({ graphData }: GraphClientProps) {
     () => new Set(graphData.edgeTypes),
   );
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
-  const [inspectorNode, setInspectorNode] = useState<GraphNodeData | null>(null);
+  const [inspectorNode, setInspectorNode] = useState<GraphNodeData | null>(
+    () => graphData.nodes.find((node) => node.id === initialSelectedNodeId) ?? null,
+  );
 
   useEffect(() => {
     setMounted(true);
@@ -164,11 +172,18 @@ export function GraphClient({ graphData }: GraphClientProps) {
             <Label htmlFor="search" className="text-xs">
               Search
             </Label>
-            <div className="relative">
+            <form
+              className="relative"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const query = searchQuery.trim();
+                if (query && onFocusNode) onFocusNode(query);
+              }}
+            >
               <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
               <Input
                 id="search"
-                placeholder="Node label..."
+                placeholder="File path or symbol..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="pl-8 h-8 text-sm"
@@ -183,7 +198,12 @@ export function GraphClient({ graphData }: GraphClientProps) {
                   <X className="h-3.5 w-3.5 text-muted-foreground hover:text-foreground" />
                 </button>
               )}
-            </div>
+            </form>
+            {onFocusNode && (
+              <p className="text-[11px] text-muted-foreground">
+                Press Enter to open a file or symbol with its neighbours.
+              </p>
+            )}
           </div>
 
           <div className="space-y-2">
@@ -302,6 +322,17 @@ export function GraphClient({ graphData }: GraphClientProps) {
             </button>
           </div>
           <div className="p-4 space-y-4">
+            {onFocusNode && (
+              <Button
+                variant="secondary"
+                size="sm"
+                className="w-full"
+                onClick={() => onFocusNode(inspectorNode.id)}
+              >
+                <Crosshair className="h-3.5 w-3.5" />
+                Show neighbours
+              </Button>
+            )}
             <div className="space-y-2">
               <div>
                 <Label className="text-xs text-muted-foreground">Label</Label>

@@ -29,7 +29,12 @@ export const Route = createFileRoute("/")({
 
 function OverviewPage() {
   const { data: snapshot, isLoading, error } = useQuery(dashboardQueryOptions);
-  const { data: metrics } = useQuery(metricsQueryOptions(snapshot?.workspace?.id));
+  const { data: metrics, error: metricsError } = useQuery(
+    metricsQueryOptions(snapshot?.workspace?.id),
+  );
+  // Without metrics (loading or a failed read) show a dash, not a zero that reads as "none".
+  const metric = (value: number | undefined) =>
+    metrics && value !== undefined ? value.toLocaleString() : "—";
 
   if (isLoading)
     return (
@@ -62,31 +67,34 @@ function OverviewPage() {
             <p className="muted mt-1 text-sm">
               Actual serialized MCP responses compared with the indexed full files they replace.
             </p>
+            {metricsError && (
+              <p className="mt-1 text-sm text-destructive">{metricsError.message}</p>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-x-8 gap-y-4 sm:grid-cols-4">
             <div>
               <div className="text-xs text-muted-foreground">Queries</div>
               <div className="mt-1 text-xl font-semibold tabular-nums">
-                {metrics?.totalQueries ?? 0}
+                {metric(metrics?.totalQueries)}
               </div>
             </div>
             <div>
               <div className="text-xs text-muted-foreground">Response tokens</div>
               <div className="mt-1 text-xl font-semibold tabular-nums">
-                {(metrics?.totalTokensReturned ?? 0).toLocaleString()}
+                {metric(metrics?.totalTokensReturned)}
               </div>
             </div>
             <div>
               <div className="text-xs text-muted-foreground">Context avoided</div>
               <div className="mt-1 text-xl font-semibold tabular-nums">
-                {(metrics?.totalTokensSaved ?? 0).toLocaleString()}
+                {metric(metrics?.totalTokensSaved)}
               </div>
             </div>
             <div>
               <div className="text-xs text-muted-foreground">Candidate files</div>
               <div className="mt-1 text-xl font-semibold tabular-nums">
-                {metrics?.totalFilesScanned ?? 0}
+                {metric(metrics?.totalFilesScanned)}
               </div>
             </div>
           </div>

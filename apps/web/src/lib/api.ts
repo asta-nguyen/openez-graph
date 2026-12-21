@@ -93,6 +93,8 @@ export interface QueryMetrics {
   totalFilesScanned: number;
   avgTokensPerQuery: number;
   workspaceId: string | null;
+  /** Name of the workspace the numbers belong to. */
+  workspaceName?: string;
   recentQueries: Array<{
     id: string;
     query: string;
@@ -140,9 +142,12 @@ export interface GraphEdgeData {
   weight: number;
 }
 
+export type WorkspaceGraphView = "files" | "full";
+
 export interface WorkspaceGraphData {
   workspaceId: string;
   workspaceName: string;
+  view: WorkspaceGraphView | "focus";
   nodes: GraphNodeData[];
   edges: GraphEdgeData[];
   nodeTypes: string[];
@@ -151,6 +156,8 @@ export interface WorkspaceGraphData {
   totalEdges: number;
   displayedNodes: number;
   displayedEdges: number;
+  /** Set on a focus view: what was asked for and the node ids it matched. */
+  focus?: { query: string; depth: number; seedIds: string[] };
 }
 
 export interface QueryResult {
@@ -188,7 +195,15 @@ export interface EmbeddingConfigResponse {
   dbOverrides: string[];
 }
 
+/** A newer openez release and the command that installs it (GET /api/update). */
+export interface UpdateNotice {
+  current: string;
+  latest: string;
+  command: string;
+}
+
 export const api = {
+  getUpdateNotice: () => request<{ notice: UpdateNotice | null }>("/update"),
   getDashboard: () => request<DashboardSnapshot>("/dashboard"),
   listWorkspaces: () => request<{ ok: boolean; data: WorkspaceListItem[] }>("/workspaces"),
   getWorkspace: (id: string) =>
@@ -221,7 +236,12 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ pinned }),
     }),
-  getWorkspaceGraph: (id: string) => request<WorkspaceGraphData>(`/workspaces/${id}/graph`),
+  getWorkspaceGraph: (id: string, view: WorkspaceGraphView = "files") =>
+    request<WorkspaceGraphData>(`/workspaces/${id}/graph?view=${view}`),
+  getWorkspaceGraphFocus: (id: string, node: string, depth: 1 | 2 = 1) =>
+    request<WorkspaceGraphData>(
+      `/workspaces/${id}/graph/focus?${new URLSearchParams({ node, depth: String(depth) })}`,
+    ),
   getDocuments: (params: { limit?: number; offset?: number } = {}) => {
     const qs = new URLSearchParams();
     if (params.limit) qs.set("limit", String(params.limit));
@@ -267,7 +287,9 @@ export const api = {
     }),
   deleteMemory: (id: string) => request<{ ok: boolean }>(`/memories/${id}`, { method: "DELETE" }),
   getMetrics: (workspaceId?: string) =>
-    request<QueryMetrics>(workspaceId ? `/metrics?workspaceId=${workspaceId}` : "/metrics"),
+    request<QueryMetrics>(
+      workspaceId ? `/metrics?workspaceId=${encodeURIComponent(workspaceId)}` : "/metrics",
+    ),
   getEmbeddingConfig: () => request<EmbeddingConfigResponse>("/settings/embedding"),
   updateEmbeddingConfig: (
     input: Partial<{

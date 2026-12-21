@@ -2,7 +2,12 @@ import os from "node:os";
 import path from "node:path";
 
 import { resolveCliInvocation } from "./resolve-cli";
-import { MCP_SERVER_LABEL, resolveProjectDir, upsertJsonMcpServer } from "./setup-config";
+import {
+  MCP_SERVER_LABEL,
+  resolveProjectDir,
+  upsertJsonMcpServer,
+  isPlanningChanges,
+} from "./setup-config";
 import { installAgentInstructions } from "./setup-instructions";
 
 /**
@@ -23,6 +28,8 @@ export async function setupAntigravity(rootPath: string): Promise<void> {
   // agy loads both AGENTS.md and GEMINI.md from the workspace; AGENTS.md is shared with
   // the other agents.
   const instructionsPath = installAgentInstructions(resolvedPath, "AGENTS.md");
+
+  if (isPlanningChanges()) return;
 
   console.log(`Antigravity MCP server configured: '${label}'`);
   console.log("  Mode:    shared multi-workspace MCP (global)");

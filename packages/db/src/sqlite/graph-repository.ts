@@ -2,12 +2,14 @@ import type { NativeDatabase, StreamTimestampHolder } from "./shared-types";
 import { createGraphEdgeOps } from "./graph-edge-ops";
 import { createGraphNodeOps } from "./graph-node-ops";
 import { createGraphTraversalOps } from "./graph-traversal-ops";
+import { createGraphReportOps } from "./graph-report-ops";
 import type { GraphStmts } from "./graph-ops-shared";
 
 export type { GraphStmts } from "./graph-ops-shared";
 export { createGraphEdgeOps } from "./graph-edge-ops";
 export { createGraphNodeOps } from "./graph-node-ops";
 export { createGraphTraversalOps } from "./graph-traversal-ops";
+export { createGraphReportOps } from "./graph-report-ops";
 
 /**
  * Factory for graph node/edge/traversal operations extracted from
@@ -31,5 +33,6 @@ export function createGraphOps(
   const nodeOps = createGraphNodeOps(native, stmts, streamNow);
   const edgeOps = createGraphEdgeOps(native, stmts, streamNow);
   const traversalOps = createGraphTraversalOps(native, stmts);
-  return { ...nodeOps, ...edgeOps, ...traversalOps };
+  const reportOps = createGraphReportOps(native);
+  return { ...nodeOps, ...edgeOps, ...traversalOps, ...reportOps };
 }

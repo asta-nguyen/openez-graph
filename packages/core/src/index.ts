@@ -1,3 +1,5 @@
+export * from "./architecture-analysis";
+export * from "./architecture-report";
 export * from "./diff-context";
 export * from "./embeddings";
 export * from "./local-embedding";
@@ -8,3 +10,9 @@ export * from "./tokenizer";
 export * from "./types";
 export * from "./source-lines";
 export * from "./file-size-limits";
+export * from "./graph-analysis";
+export * from "./prompt-context";
+export * from "./search-context";
+export * from "./routes";
+export * from "./ignore-rules";
+export * from "./rank-rules";

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate, useSearch } from "@tanstack/react-router";
 import { DatabaseZap, Files, Gauge, TrendingDown } from "lucide-react";
 import {
   Badge,
@@ -8,6 +8,8 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  Label,
+  Select,
   Table,
   TableBody,
   TableCell,
@@ -16,11 +18,15 @@ import {
   TableRow,
 } from "@openez-graph/ui";
 
-import { metricsQueryOptions } from "../lib/queries";
+import { metricsQueryOptions, workspacesQueryOptions } from "../lib/queries";
 import type { QueryMetrics } from "../lib/api";
 
 export const Route = createFileRoute("/benchmark")({
   component: BenchmarkPage,
+  validateSearch: (search: Record<string, unknown>): { workspaceId?: string } => ({
+    workspaceId:
+      typeof search.workspaceId === "string" && search.workspaceId ? search.workspaceId : undefined,
+  }),
 });
 
 // Dated snapshot from BENCHMARK.md: Recall@5 / MRR, no embeddings, Graphify 0.9.103 --code-only.
@@ -45,7 +51,38 @@ const COMPARISON = [
 ];
 
 function BenchmarkPage() {
-  const { data: metrics, isLoading, error } = useQuery(metricsQueryOptions());
+  const { workspaceId } = useSearch({ from: "/benchmark" });
+  const navigate = useNavigate({ from: "/benchmark" });
+  const { data: metrics, isLoading, error } = useQuery(metricsQueryOptions(workspaceId));
+  const { data: workspaces } = useQuery(workspacesQueryOptions);
+  const workspaceList = workspaces?.ok ? workspaces.data : [];
+  const selectedId = workspaceId ?? metrics?.workspaceId ?? "";
+
+  // Which workspace the numbers belong to, and a way to switch: the server otherwise picks the
+  // first registered workspace without saying so.
+  const workspacePicker =
+    workspaceList.length > 0 ? (
+      <div className="flex items-center gap-2">
+        <Label htmlFor="benchmark-workspace" className="text-sm text-muted-foreground">
+          Workspace
+        </Label>
+        <Select
+          id="benchmark-workspace"
+          value={selectedId}
+          onChange={(e) => navigate({ search: { workspaceId: e.target.value || undefined } })}
+          className="w-auto min-w-48"
+        >
+          {!workspaceList.some((ws) => ws.id === selectedId) && (
+            <option value="">Select a workspace</option>
+          )}
+          {workspaceList.map((ws) => (
+            <option key={ws.id} value={ws.id}>
+              {ws.name}
+            </option>
+          ))}
+        </Select>
+      </div>
+    ) : null;
 
   if (isLoading)
     return (
@@ -53,13 +90,21 @@ function BenchmarkPage() {
         <p className="muted">Loading measured retrieval data...</p>
       </div>
     );
-  if (error)
+  if (error || !metrics)
     return (
-      <div className="page">
-        <p className="text-destructive">{error.message}</p>
+      <div className="page space-y-4">
+        {workspacePicker}
+        <Card className="border-destructive">
+          <CardHeader>
+            <CardTitle>Query metrics unavailable</CardTitle>
+            <CardDescription>
+              {error?.message ?? "No metrics were returned."} The numbers are not shown, because
+              zeros here would read as no queries or no savings.
+            </CardDescription>
+          </CardHeader>
+        </Card>
       </div>
     );
-  if (!metrics) return null;
 
   const cards = [
     {
@@ -94,13 +139,24 @@ function BenchmarkPage() {
         <Badge variant="secondary" className="mb-3">
           Live workspace telemetry
         </Badge>
-        <h1>Agent retrieval evidence</h1>
-        <p className="muted mt-1">
-          Measured MCP payload size and the indexed full-file context it replaces.
-        </p>
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <h1>Agent retrieval evidence</h1>
+            <p className="muted mt-1">
+              Measured MCP payload size and the indexed full-file context it replaces
+              {metrics.workspaceName ? (
+                <>
+                  , for <strong className="text-foreground">{metrics.workspaceName}</strong>
+                </>
+              ) : null}
+              .
+            </p>
+          </div>
+          {workspacePicker}
+        </div>
       </header>
 
-      <section className="grid gap-0 overflow-hidden rounded-lg border sm:grid-cols-2 xl:grid-cols-4">
+      <section className="grid grid-cols-1 gap-0 overflow-hidden rounded-lg border sm:grid-cols-2 xl:grid-cols-4">
         {cards.map(({ label, value, detail, icon: Icon }, index) => (
           <div
             key={label}
@@ -128,8 +184,9 @@ function BenchmarkPage() {
               response.
             </p>
             <p>
-              <strong>Context avoided</strong> equals all indexed tokens in selected full files
-              minus response tokens, floored at zero.
+              <strong>Context avoided</strong> equals the tokens of the selected files, each read
+              whole from disk, minus response tokens, floored at zero. Files that cannot be read
+              count as zero, and a response truncated to fit its token budget records zero.
             </p>
             <p>
               <strong>Candidate files</strong> means ranked retrieval candidates; it is not a claim
@@ -205,7 +262,9 @@ function BenchmarkPage() {
       <Card>
         <CardHeader>
           <CardTitle>Recent code queries</CardTitle>
-          <CardDescription>Latest evidence recorded for the active workspace.</CardDescription>
+          <CardDescription>
+            Latest evidence recorded for {metrics.workspaceName ?? "this workspace"}.
+          </CardDescription>
         </CardHeader>
         <CardContent>
           {metrics.recentQueries.length === 0 ? (

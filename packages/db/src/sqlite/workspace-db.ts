@@ -5,7 +5,7 @@ import { getEmbeddedFile } from "@openez-graph/config";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 
 import * as schema from "./schema";
-import { createNativeDatabase } from "./database-loader";
+import { createNativeDatabase, openNativeDatabaseReadonly } from "./database-loader";
 import {
   composeFtsSearchTextSql,
   repairChunksFts,
@@ -125,6 +125,16 @@ export function closeAllWorkspaceDbs() {
 // Active notes are listed with NOT EXISTS on supersedes_id; without an index that is quadratic.
 const MEMORIES_SUPERSEDES_INDEX =
   "CREATE INDEX IF NOT EXISTS idx_memories_supersedes_id ON memories(supersedes_id)";
+
+// Exact (BPE) token count of each whole file, saved the first time code_query measures its
+// token savings. A row counts only while content_hash matches the document's, so an edited file
+// is counted again; rows go with their document. Counting every file at index time instead would
+// add most of a full index's time, since indexing itself only uses the chars/4 estimate.
+const DOCUMENT_TOKEN_COUNTS_TABLE = `CREATE TABLE IF NOT EXISTS document_token_counts (
+  document_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+  content_hash TEXT NOT NULL,
+  tokens INTEGER NOT NULL
+)`;
 
 export function getFullWorkspaceDdl(): string {
   return (
@@ -276,6 +286,7 @@ export function initializeWorkspaceSchema(sqlite: ReturnType<typeof createNative
     migrateEmbeddingToBlob(sqlite);
     migrateEmbeddingDedup(sqlite);
     sqlite.exec(MEMORIES_SUPERSEDES_INDEX);
+    sqlite.exec(DOCUMENT_TOKEN_COUNTS_TABLE);
 
     const hasParsedDocs =
       (
@@ -546,5 +557,35 @@ function getWorkspaceTableDefinitions(): string[] {
       parser_version TEXT,
       parsed_at INTEGER NOT NULL
     )`,
+    DOCUMENT_TOKEN_COUNTS_TABLE,
   ];
+}
+
+/** Path of a workspace's index database: `<root>/.openez/index.sqlite`. */
+export function getWorkspaceIndexPath(rootPath: string): string {
+  return path.join(rootPath, WORKSPACE_DB_DIR_NAME, WORKSPACE_DB_FILE_NAME);
+}
+
+/**
+ * Reads a workspace index's `index_meta` table read-only: nothing is created, migrated or
+ * locked for writing. Returns null when there is no index, or it cannot be read.
+ */
+export function readWorkspaceIndexMeta(rootPath: string): Record<string, string> | null {
+  const dbPath = getWorkspaceIndexPath(rootPath);
+  if (!fs.existsSync(dbPath)) return null;
+  let sqlite: ReturnType<typeof openNativeDatabaseReadonly> | undefined;
+  try {
+    sqlite = openNativeDatabaseReadonly(dbPath);
+    const rows = sqlite.prepare("SELECT key, value FROM index_meta").all() as Array<{
+      key: string;
+      value: string;
+    }>;
+    return Object.fromEntries(rows.map((row) => [row.key, String(row.value)]));
+  } catch {
+    return null;
+  } finally {
+    try {
+      sqlite?.close();
+    } catch {}
+  }
 }

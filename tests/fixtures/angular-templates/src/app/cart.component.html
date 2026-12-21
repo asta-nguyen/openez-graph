@@ -1,0 +1,6 @@
+<button (click)="addItem('x')">Add</button>
+<span>{{ cart.total() }}</span>
+@if (isEmpty()) {
+  <p>Empty</p>
+}
+<app-badge [count]="count()"></app-badge>

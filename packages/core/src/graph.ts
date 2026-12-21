@@ -1,5 +1,6 @@
 import { createRegistryRepository, createWorkspaceRepository } from "@openez-graph/db";
 
+import { loadRankRules, sinkLowered } from "./rank-rules";
 import { countTokens, truncateToTokenLimit } from "./tokenizer";
 import type {
   CodeContextResult,
@@ -80,7 +81,8 @@ export async function graphNeighbors(input: {
 const TEST_PATH =
   /(^|\/)(__tests__|tests?|spec|__mocks__)\/|\.(test|spec)\.[^/]+$|(^|\/)test_[^/]+\.py$|_test\.(go|py)$/;
 
-function isTestPath(filePath: string): boolean {
+/** True for a path that looks like a test file (`tests/`, `*.test.ts`, `test_x.py`, `x_test.go`, ...). */
+export function isTestPath(filePath: string): boolean {
   return TEST_PATH.test(filePath);
 }
 
@@ -121,13 +123,16 @@ export async function codeContext(input: {
   const limit = input.limit ?? 50;
 
   // Pick the target symbol. A label shared by several symbols resolves to
-  // the most-called one (non-test paths first); the rest are listed in
-  // `otherDefinitions` so the caller can ask again with `path#symbol`.
+  // the most-called one (paths lowered by `~` lines in .openezignore last,
+  // then test paths); the rest are listed in `otherDefinitions` so the caller
+  // can ask again with `path#symbol`.
+  const rankRules = loadRankRules(workspace.rootPath);
   const matches = repo.findGraphNodes(input.symbolOrPath, 200);
   const symbolMatches = matches.filter((node) => node.type === "symbol");
   const rankedSymbols = symbolMatches
     .map((node) => ({
       node,
+      lowered: rankRules.isLowered(String(metadata(node).filePath ?? metadata(node).path ?? "")),
       // Constructions and calls, plus subclasses: how much the symbol is used.
       callers:
         repo.symbolEdges([String(node.id)], "calls", "in", 0).total +
@@ -137,6 +142,7 @@ export async function codeContext(input: {
     }))
     .sort(
       (a, b) =>
+        Number(a.lowered) - Number(b.lowered) ||
         Number(a.test) - Number(b.test) ||
         b.callers - a.callers ||
         String(metadata(a.node).filePath ?? "").localeCompare(
@@ -149,11 +155,14 @@ export async function codeContext(input: {
     ? await repo.graphNeighbors(seedId, input.hops ?? 1, Math.min(limit * 3, 200))
     : { nodes: [], edges: [] };
 
+  // With lowered paths, read more edges than `limit`, so lowered callers sunk to the end leave
+  // room for normal ones past the first `limit` rows.
+  const edgeLimit = rankRules.empty ? limit : Math.min(limit * 4, 1000);
   const callerEdges = symbol
-    ? repo.symbolEdges([String(symbol.id)], "calls", "in", limit)
+    ? repo.symbolEdges([String(symbol.id)], "calls", "in", edgeLimit)
     : { total: 0, edges: [] };
   const calleeEdges = symbol
-    ? repo.symbolEdges([String(symbol.id)], "calls", "out", limit)
+    ? repo.symbolEdges([String(symbol.id)], "calls", "out", edgeLimit)
     : { total: 0, edges: [] };
   // Inheritance: what the symbol extends/implements, and what extends or
   // implements it.
@@ -231,6 +240,7 @@ export async function codeContext(input: {
     scope: "module",
   });
 
+  const pathOf = (entry: { path?: string }) => entry.path;
   const raw: CodeContextResult = {
     symbol: symbol ? describeSymbol(symbol) : undefined,
     callers: callerEdges.edges
@@ -267,6 +277,12 @@ export async function codeContext(input: {
         ];
       }),
   };
+  // Lowered paths come after the others in every list (each list keeps its order otherwise), so
+  // the token budget below drops them first.
+  raw.callers = sinkLowered(raw.callers, rankRules, pathOf);
+  raw.callees = sinkLowered(raw.callees, rankRules, pathOf);
+  raw.files = sinkLowered(raw.files, rankRules, pathOf);
+  raw.relatedChunks = sinkLowered(raw.relatedChunks, rankRules, pathOf);
   const otherDefinitions = rankedSymbols.slice(1).map(({ node }) => {
     const described = describeSymbol(node, false);
     return {
@@ -379,7 +395,7 @@ function escapeRegExp(value: string): string {
 }
 
 /** Last segment of a qualified label: `Scene.render` → `render`. */
-function shortName(label: string): string {
+export function shortName(label: string): string {
   const parts = label.split(/::|\.|#/);
   return parts[parts.length - 1] || label;
 }
@@ -401,7 +417,7 @@ function definitionPattern(name: string): RegExp {
 
 /** First line in `[start, end]` that calls `name`, else undefined. A recursive
  *  function's own declaration line is skipped, so its self-call is shown. */
-function findCallLine(
+export function findCallLine(
   lines: string[] | null,
   name: string,
   start?: number,
@@ -461,6 +477,8 @@ export async function symbolCard(input: {
    *  (`Validate` -> `A::Validate`, `B::Validate`, ...) gets no card when more
    *  than this many match: such a common word says too little to pick one. */
   maxMemberMatches?: number;
+  /** Append the definition's numbered source (default true). */
+  includeSource?: boolean;
 }): Promise<SymbolCard | null> {
   const listLimit = Math.max(1, Math.min(200, input.listLimit ?? SYMBOL_LIST_LIMIT));
   const context = await codeContext({
@@ -522,7 +540,7 @@ export async function symbolCard(input: {
   );
   if (others.length > 0) {
     head.push(
-      `Ambiguous: ${definitionCount} symbols match "${input.reference}". Shown: the first by non-test file, most callers, then path. Others (ask for path:line):`,
+      `Ambiguous: ${definitionCount} symbols match "${input.reference}". Shown: the first by file not lowered in .openezignore, non-test file, most callers, then path. Others (ask for path:line):`,
     );
     for (const entry of others) {
       const span =
@@ -580,7 +598,7 @@ export async function symbolCard(input: {
 
   let text = head.join("\n");
   let usedTokens = countTokens(text);
-  const fileLines = input.readLines(symbol.path);
+  const fileLines = input.includeSource === false ? null : input.readLines(symbol.path);
   if (fileLines && symbol.startLine) {
     const end = Math.min(fileLines.length, symbol.endLine ?? symbol.startLine);
     const source = fileLines.slice(symbol.startLine - 1, end);

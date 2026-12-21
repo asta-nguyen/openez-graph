@@ -5,6 +5,7 @@ import { resolveMaxFileBytes } from "./file-size-limits";
 import { embeddingStorageModel, formatEmbeddingInput, getEmbeddingProvider } from "./embeddings";
 import type { EmbeddingProvider } from "./embeddings";
 import { symbolCard } from "./graph";
+import { loadRankRules, sinkLowered, type RankRules } from "./rank-rules";
 import { reciprocalRankFusion } from "./rrf";
 import {
   createSourceReader,
@@ -150,9 +151,10 @@ export function parseEmbedding(value: unknown): number[] {
 const MIN_COSINE_SIMILARITY = 0.3;
 const CODE_FILE_BOOST = 0.05;
 
-// Source files of every parsed language (see codeExtensions in the indexer).
+// Source files of every parsed language (see codeExtensions and componentExtensions
+// in the indexer).
 const CODE_FILE =
-  /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|py|go|rs|rb|rake|gemspec|cpp|cc|cxx|c\+\+|hpp|hh|hxx|h\+\+|h|C|c|cs|csx|java|zig|php|kt|kts|swift|dart|sql)$/;
+  /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|py|go|rs|rb|rake|gemspec|cpp|cc|cxx|c\+\+|hpp|hh|hxx|h\+\+|h|C|c|cs|csx|java|zig|php|kt|kts|swift|dart|sql|vue|svelte|astro)$/;
 
 function isCodeFile(path: string): boolean {
   return CODE_FILE.test(path);
@@ -300,8 +302,35 @@ async function findSymbolNodes(
   );
 }
 
-// Chunks whose symbol label equals a query identifier, in query-token order. Reads the
-// already-built graph; an unbuilt graph yields no hits.
+// `@Injectable`, `@Component`, `@customElement` in a query: symbols carrying that decorator.
+const DECORATOR_TOKEN = /@([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)/g;
+const MAX_DECORATED_SYMBOLS = 20;
+
+// Symbol nodes whose decorators include `name`, written bare or qualified (`ng.Input`).
+async function findDecoratedSymbols(
+  repo: ReturnType<typeof createWorkspaceRepository>,
+  name: string,
+): Promise<Array<Record<string, unknown>>> {
+  return repo.queryRaw(
+    `SELECT graph_nodes.id AS node_id, graph_nodes.label, chunks.id, chunks.content,
+            chunks.heading, chunks.metadata, documents.path
+       FROM graph_nodes
+       INNER JOIN chunks ON chunks.id = graph_nodes.ref_id
+       INNER JOIN documents ON documents.id = chunks.document_id
+      WHERE graph_nodes.type = 'symbol'
+        AND EXISTS (
+          SELECT 1 FROM json_each(graph_nodes.metadata, '$.decorators')
+           WHERE json_each.value = ? OR json_each.value GLOB ?
+        )
+      ORDER BY documents.path, chunks.id
+      LIMIT ?`,
+    [name, `*.${name}`, MAX_DECORATED_SYMBOLS],
+  );
+}
+
+// Chunks whose symbol label equals a query identifier, in query-token order, after symbols
+// carrying a decorator the query names (`@Injectable`). Reads the already-built graph; an
+// unbuilt graph yields no hits.
 async function exactSymbolSearch(rootPath: string, query: string): Promise<ChunkHit[]> {
   const whole = query.trim();
   const tokens = [...new Set(query.match(IDENTIFIER_TOKEN) ?? [])].filter(
@@ -310,6 +339,22 @@ async function exactSymbolSearch(rootPath: string, query: string): Promise<Chunk
   const repo = createWorkspaceRepository(rootPath);
   const seenPaths = new Set<string>();
   const hits: ChunkHit[] = [];
+
+  for (const [, decorator] of query.matchAll(DECORATOR_TOKEN)) {
+    for (const row of await findDecoratedSymbols(repo, decorator!)) {
+      const path = String(row.path);
+      if (seenPaths.has(path)) continue;
+      seenPaths.add(path);
+      hits.push({
+        id: String(row.id),
+        path,
+        content: String(row.content),
+        score: 1,
+        heading: row.heading ? String(row.heading) : null,
+        metadata: safeParseJson(String(row.metadata ?? "{}"), {}),
+      });
+    }
+  }
 
   for (const token of tokens) {
     const rows = await findSymbolNodes(repo, token);
@@ -664,12 +709,53 @@ export async function graphExpand(
     .slice(0, limit);
 }
 
+/**
+ * Scales the scores of lowered entries (already at the end of `entries`) to below the lowest
+ * score of the others, keeping their order. Unchanged when nothing or everything is lowered.
+ */
+export function lowerScores<T extends { item: { path: string }; score: number }>(
+  entries: T[],
+  rules: RankRules,
+): T[] {
+  if (rules.empty) return entries;
+  const isLowered = (entry: T) => rules.isLowered(entry.item.path);
+  const normal = entries.filter((entry) => !isLowered(entry));
+  const lowered = entries.filter(isLowered);
+  if (normal.length === 0 || lowered.length === 0) return entries;
+  const floor = Math.min(...normal.map((entry) => entry.score));
+  const top = Math.max(...lowered.map((entry) => entry.score));
+  if (!(floor > 0) || !(top > 0)) {
+    // Scores that are not positive cannot be scaled; step down from the floor instead.
+    return entries.map((entry, index) =>
+      isLowered(entry) ? { ...entry, score: floor - 1 - index * 1e-6 } : entry,
+    );
+  }
+  // The top lowered score lands at half the floor; the rest keep their ratios.
+  const scale = (floor / top) * 0.5;
+  return entries.map((entry) =>
+    isLowered(entry) ? { ...entry, score: entry.score * scale } : entry,
+  );
+}
+
 interface CodeQueryBaseInput {
   workspaceId: string;
   query: string;
   limit?: number;
   maxTokens?: number;
+  /**
+   * Log this query to `query_logs`, the agent token-savings telemetry the
+   * dashboard sums. Off by default: only agent calls belong there, and the
+   * MCP server logs those itself after measuring the response it sends.
+   * Searches from the web UI and `openez query` are made by a person.
+   */
   recordMetrics?: boolean;
+  /**
+   * Work out `metrics.selectedFullFileTokens` and `estimatedTokensSaved`: the exact token count
+   * of every selected file, whole. Defaults to `recordMetrics`. The MCP server sets it, since it
+   * logs the savings itself; other callers skip the counting and get 0 with method
+   * `not-measured`.
+   */
+  measureSavings?: boolean;
 }
 
 export type CodeQueryInput = CodeQueryBaseInput &
@@ -698,6 +784,55 @@ async function findStaleFiles(
     if (state) stale.push({ path: filePath, state });
   }
   return stale;
+}
+
+/**
+ * What an agent would read without OpenEZ: each selected file whole, as it is on disk now,
+ * counted with the same tokenizer as the response. Summing stored chunk counts overstated it,
+ * because a class and each of its methods (and nested functions) are separate chunks over the
+ * same lines, split chunks overlap, and stored counts are chars/4. A file that can no longer be
+ * read adds nothing. Counting is the slow part, so a file that has not changed since indexing
+ * reuses the count saved for its content, and a new count is saved for next time.
+ */
+async function selectedFileTokens(
+  repo: ReturnType<typeof createWorkspaceRepository>,
+  paths: Iterable<string>,
+  stalePaths: Set<string>,
+  maxFileBytes: number,
+  readLines: (relativePath: string) => string[] | null,
+): Promise<number> {
+  const documents: Array<{
+    path: string;
+    document: Awaited<ReturnType<typeof repo.getDocumentByPath>>;
+  }> = [];
+  for (const filePath of paths) {
+    documents.push({
+      path: filePath,
+      document: stalePaths.has(filePath) ? null : await repo.getDocumentByPath(filePath),
+    });
+  }
+  const saved = await repo
+    .getDocumentTokenCounts(documents.flatMap(({ document }) => (document ? [document.id] : [])))
+    .catch(() => new Map<string, { contentHash: string; tokens: number }>());
+  const toSave: Array<{ documentId: string; contentHash: string; tokens: number }> = [];
+  let total = 0;
+  for (const { path: filePath, document } of documents) {
+    const hit = document ? saved.get(document.id) : undefined;
+    // An unchanged file is as big as when indexed; over the size limit the reader returns null.
+    if (document && hit && hit.contentHash === document.contentHash) {
+      if (document.sizeBytes <= maxFileBytes) total += hit.tokens;
+      continue;
+    }
+    const lines = readLines(filePath);
+    if (!lines) continue;
+    const tokens = countTokens(lines.join("\n"));
+    total += tokens;
+    if (document)
+      toSave.push({ documentId: document.id, contentHash: document.contentHash, tokens });
+  }
+  // The cache is an optimisation: a busy or read-only database just means counting again.
+  await repo.saveDocumentTokenCounts(toSave).catch(() => {});
+  return total;
 }
 
 export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult> {
@@ -759,11 +894,19 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
     lists.map((list) => list.weight),
     (item) => item.path,
   );
+  // `~` lines in .openezignore: those paths stay in the results but after the others, and are
+  // not used as graph seeds.
+  const rankRules = loadRankRules(workspace.rootPath);
+  const pathOfEntry = (entry: { item: { path: string } }) => entry.item.path;
+  fused = sinkLowered(fused, rankRules, pathOfEntry);
 
   if (!input.skipGraphExpand) {
     const graphResults = await graphExpand(
       workspace.rootPath,
-      fused.slice(0, Math.min(finalLimit, 5)).map((entry) => entry.item.id),
+      fused
+        .filter((entry) => !rankRules.isLowered(entry.item.path))
+        .slice(0, Math.min(finalLimit, 5))
+        .map((entry) => entry.item.id),
       retrieval.graphHops,
       retrieval.maxGraphNeighbors,
     );
@@ -831,7 +974,12 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
     ];
   }
 
-  const readLines = createSourceReader(workspace.rootPath, await resolveMaxFileBytes(registry));
+  // The graph and relation stages may lift a lowered path again. Their scores are scaled below
+  // the lowest other score too, since callers merging several workspaces sort by score.
+  fused = lowerScores(sinkLowered(fused, rankRules, pathOfEntry), rankRules);
+
+  const maxFileBytes = await resolveMaxFileBytes(registry);
+  const readLines = createSourceReader(workspace.rootPath, maxFileBytes);
 
   // A query that names a symbol gets a symbol card first: where it is defined,
   // who calls it (with call-site lines), what it calls, and its numbered
@@ -868,7 +1016,10 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
     seenPaths.add(entry.item.path);
   }
 
-  const sources = selected.map((chunk) => sourceFromChunk(chunk, "retrieved-context"));
+  const sources = selected.map((chunk) => {
+    const source = sourceFromChunk(chunk, "retrieved-context");
+    return rankRules.isLowered(chunk.path) ? { ...source, lowered: true } : source;
+  });
   if (card) {
     const definition = {
       path: card.definition.path,
@@ -893,20 +1044,16 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
     ...selected.map((chunk) => chunk.block),
   ].join("\n\n");
   const retrievalTokens = countTokens(JSON.stringify({ answerContext, sources }));
-  const selectedFullFileTokens =
-    uniquePaths.size === 0
-      ? 0
-      : Number(
-          (
-            await repo.queryRaw(
-              `SELECT coalesce(sum(chunks.token_count), 0) AS tokens
-         FROM chunks
-         INNER JOIN documents ON documents.id = chunks.document_id
-         WHERE documents.path IN (${[...uniquePaths].map(() => "?").join(",")})`,
-              [...uniquePaths],
-            )
-          )[0]?.tokens ?? 0,
-        );
+  const measureSavings = input.measureSavings ?? input.recordMetrics === true;
+  const selectedFullFileTokens = measureSavings
+    ? await selectedFileTokens(
+        repo,
+        uniquePaths,
+        new Set(staleFiles.map((file) => file.path)),
+        maxFileBytes,
+        readLines,
+      )
+    : 0;
   const estimatedTokensSaved = Math.max(0, selectedFullFileTokens - retrievalTokens);
   const metrics: CodeQueryResult["metrics"] = {
     retrievalTokens,
@@ -914,10 +1061,10 @@ export async function codeQuery(input: CodeQueryInput): Promise<CodeQueryResult>
     estimatedTokensSaved,
     candidateFiles: allCandidatePaths.size,
     selectedFiles: uniquePaths.size,
-    method: "selected-full-files-minus-retrieval-payload",
+    method: measureSavings ? "selected-full-files-minus-retrieval-payload" : "not-measured",
   };
 
-  if (input.recordMetrics !== false) {
+  if (input.recordMetrics === true) {
     await repo.insertQueryLog({
       query: input.query,
       mode: "code_query",

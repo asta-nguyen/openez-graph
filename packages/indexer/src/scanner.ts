@@ -10,13 +10,16 @@ import type { FileToIndex } from "./types";
 import { loadNativeBinding } from "./native-binding";
 import {
   createIgnoreMatcher,
-  loadIgnoreRules,
   parseIgnoreLines,
   pruneGlobsFromIgnoreFile,
+  pruneGlobsFromIgnoreText,
+  readOpenezIgnore,
+  splitOpenezIgnore,
   type IgnoreRule,
 } from "./ignore-rules";
 import {
   codeExtensions,
+  componentExtensions,
   configExtensions,
   markdownExtensions,
   scriptExtensions,
@@ -28,6 +31,7 @@ import {
 
 const DEFAULT_INCLUDE_PATTERNS = [
   ...Array.from(codeExtensions.keys()).map((ext) => `**/*${ext}`),
+  ...Array.from(componentExtensions.keys()).map((ext) => `**/*${ext}`),
   ...Array.from(configExtensions.keys()).map((ext) => `**/*${ext}`),
   ...Array.from(markdownExtensions).map((ext) => `**/*${ext}`),
   ...Array.from(styleExtensions.keys()).map((ext) => `**/*${ext}`),
@@ -39,6 +43,7 @@ const DEFAULT_INCLUDE_PATTERNS = [
 
 const ALLOWED_EXTENSIONS = new Set([
   ...codeExtensions.keys(),
+  ...componentExtensions.keys(),
   ...configExtensions.keys(),
   ...markdownExtensions,
   ...styleExtensions.keys(),
@@ -170,6 +175,7 @@ serviceaccount*.json
 const SOURCE_EXTENSIONS = new Set(
   [
     ...[...codeExtensions.keys()].filter((ext) => ext !== ".sql"),
+    ...componentExtensions.keys(),
     ...markdownExtensions,
     ...styleExtensions.keys(),
     ...templateExtensions.keys(),
@@ -240,6 +246,8 @@ const DEFAULT_OPENEZIGNORE = `# Paths OpenEZ should not index. Same syntax as .g
 # node_modules, dist, build, coverage, target, lock files, and common secret
 # files (.env, keys, credentials). Re-include one with a ! line, e.g.
 # !docker-compose.yml
+# Keep files indexed but rank them lower in results with a ~ line, e.g.
+# ~tests/fixtures/
 
 # Vendored dependencies
 vendor/
@@ -365,10 +373,12 @@ export async function scanWorkspaceFiles(input: {
   const rootPath = path.resolve(input.rootPath);
   // .gitignore files (root and nested) and the defaults plus .openezignore, see
   // createIgnoreMatcher. Applied the same way to both scan paths.
+  // `~` lines rank a path lower at query time and do not skip it.
+  const openezIgnore = splitOpenezIgnore(readOpenezIgnore(rootPath)).ignore;
   const isIgnoredByRules = createIgnoreMatcher({
     rootPath,
     defaults: DEFAULT_EXCLUDE_RULES,
-    openez: loadIgnoreRules(path.join(rootPath, ".openezignore")),
+    openez: parseIgnoreLines(openezIgnore),
   });
   // Workspace exclude globs (picomatch) and the always-skipped directories.
   const userExcludes = splitPatterns(input.exclude);
@@ -436,7 +446,7 @@ export async function scanWorkspaceFiles(input: {
     ignore: [
       ...hardExcludes,
       ...pruneGlobsFromIgnoreFile(path.join(rootPath, ".gitignore")),
-      ...pruneGlobsFromIgnoreFile(path.join(rootPath, ".openezignore")),
+      ...pruneGlobsFromIgnoreText(openezIgnore),
     ],
     onlyFiles: true,
     absolute: true,

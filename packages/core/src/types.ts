@@ -4,6 +4,8 @@ export interface QuerySource {
   endLine?: number;
   score: number;
   reason: string;
+  /** Matched a `~` line in .openezignore: ranked after every other source. */
+  lowered?: boolean;
 }
 
 export interface CodeQueryResult {
@@ -15,7 +17,8 @@ export interface CodeQueryResult {
     estimatedTokensSaved: number;
     candidateFiles: number;
     selectedFiles: number;
-    method: "selected-full-files-minus-retrieval-payload";
+    /** `not-measured`: the caller did not ask for the savings, so both counts are 0. */
+    method: "selected-full-files-minus-retrieval-payload" | "not-measured";
   };
   /** Result files that changed on disk after they were indexed. */
   staleFiles?: Array<{ path: string; state: "changed" | "deleted" }>;
@@ -97,8 +100,8 @@ export interface CodeContextResult {
   totalCallers?: number;
   totalCallees?: number;
   /** Other symbols with the same name (for a bare name with no exact match, other
-   *  members with that name), in the order `symbol` was picked: non-test files first, then
-   *  most callers, then path. At most 20. Ask again with `path#symbol` or `path:line`. */
+   *  members with that name), in the order `symbol` was picked: files not lowered by `~` lines in
+   *  .openezignore first, then non-test files, then most callers, then path. At most 20. Ask again with `path#symbol` or `path:line`. */
   otherDefinitions?: Array<{ label?: string; path?: string; startLine?: number; endLine?: number }>;
   /** How many symbols the reference matched, `symbol` included. Absent when only one matches. */
   definitionCount?: number;

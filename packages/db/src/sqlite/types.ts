@@ -1,3 +1,5 @@
+import type { ArchitectureGraph } from "./graph-report-ops";
+
 export interface RegistryWorkspace {
   id: string;
   name: string;
@@ -356,6 +358,11 @@ export interface WorkspaceRepository {
     Array<{ id: string; type: string; label: string; refId: string | null; metadata: string }>
   >;
 
+  /** All graph nodes of one type (for example `route`), ordered by label. */
+  listGraphNodesByType(
+    type: string,
+  ): Array<{ id: string; type: string; label: string; refId: string | null; metadata: string }>;
+
   /** Delete outgoing edges from a specific node, optionally filtered by edge types. */
   deleteOutgoingEdges(nodeId: string, types?: string[]): void;
 
@@ -441,6 +448,12 @@ export interface WorkspaceRepository {
     edges: Array<{ edge: Record<string, unknown>; node: Record<string, unknown> }>;
   };
 
+  /** Files, symbols and dependency edges for the architecture report (read-only). */
+  loadArchitectureGraph(): ArchitectureGraph;
+
+  /** Start line of each listed symbol's chunk; symbols without one are left out. */
+  symbolStartLines(ids: string[]): Map<string, number>;
+
   insertMemory(input: {
     title: string;
     content: string;
@@ -475,6 +488,15 @@ export interface WorkspaceRepository {
     tokensSaved?: number;
     filesScanned?: number;
   }): Promise<string>;
+
+  /** Saved whole-file token counts by document id (see `document_token_counts`). */
+  getDocumentTokenCounts(
+    documentIds: string[],
+  ): Promise<Map<string, { contentHash: string; tokens: number }>>;
+
+  saveDocumentTokenCounts(
+    rows: Array<{ documentId: string; contentHash: string; tokens: number }>,
+  ): Promise<void>;
 
   executeRaw(sqlQuery: string, params?: unknown[]): Promise<unknown>;
   queryRaw(sqlQuery: string, params?: unknown[]): Promise<Array<Record<string, unknown>>>;

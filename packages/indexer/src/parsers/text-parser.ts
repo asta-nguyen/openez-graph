@@ -1,13 +1,15 @@
 import { exactTokenCounter } from "@openez-graph/core";
 
 import { makeFallbackChunks, TEXT_LANGUAGES } from "../languages";
+import { angularTemplateReferences } from "./angular-template";
 import type { CodeParser, ParseInput, ParsedDocument } from "./types";
 
 /**
  * Markup, templates, project files and scripts with no grammar here
- * (`.html`, `.vue`, `.razor`, `.xaml`, `.csproj`, `.xml`, `.proto`, `.sh`,
+ * (`.html`, `.razor`, `.xaml`, `.csproj`, `.xml`, `.proto`, `.sh`,
  * `Dockerfile`, …): searchable text in windows of lines, each with its line
- * numbers. No symbols, imports or calls.
+ * numbers. No symbols or imports; HTML keeps the references an Angular
+ * template makes, in case a component uses it as its `templateUrl`.
  */
 export class TextParser implements CodeParser {
   readonly name = "text";
@@ -24,6 +26,17 @@ export class TextParser implements CodeParser {
     for (const chunk of result.chunks) {
       if (language) chunk.metadata = { ...chunk.metadata, language };
     }
+    // An HTML file may be an Angular component's `templateUrl`: keep its
+    // member calls and custom element tags. The graph links them only when a
+    // component names this file; otherwise they are dropped.
+    const callExpressions =
+      language === "html"
+        ? angularTemplateReferences(input.content).map((reference) => ({
+            callerName: "",
+            calleeName: reference.kind === "tag" ? `<${reference.name}>` : reference.name,
+            start: reference.start,
+          }))
+        : [];
     return {
       parser: this.name,
       language,
@@ -32,8 +45,8 @@ export class TextParser implements CodeParser {
       importPaths: [],
       wikilinks: [],
       definedSymbols: [],
-      calledIdentifiers: [],
-      callExpressions: [],
+      calledIdentifiers: [...new Set(callExpressions.map((call) => call.calleeName))],
+      callExpressions,
     };
   }
 }
