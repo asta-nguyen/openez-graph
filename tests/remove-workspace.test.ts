@@ -105,3 +105,55 @@ describe("removeWorkspace", () => {
     expect(await removeWorkspace({ id: "nope" })).toBeNull();
   });
 });
+
+describe("removeWorkspace for a workspace at the home folder", () => {
+  it("deletes only that workspace's files and keeps OpenEZ's shared folder", async () => {
+    // A workspace at the home folder keeps its index in ~/.openez, next to the registry, the
+    // master key and the agent hooks. Removing it used to delete that whole folder.
+    const home = path.join(tempDir, "home");
+    const shared = path.join(home, ".openez");
+    fs.mkdirSync(path.join(shared, "hooks"), { recursive: true });
+    closeRegistryDb();
+    process.env.AI_MEMORY_REGISTRY_DB_PATH = path.join(shared, "registry.sqlite");
+    fs.writeFileSync(path.join(shared, "master.key"), "key");
+    fs.writeFileSync(path.join(shared, "hooks", "openez-search-hook.mjs"), "// hook");
+    for (const name of ["index.sqlite-wal", "index.sqlite-shm", "index.sqlite.4242.tmp"]) {
+      fs.writeFileSync(path.join(shared, name), "stub");
+    }
+    await seedWorkspace("home", home);
+    const project = path.join(home, "projects", "app");
+    await seedWorkspace("app", project);
+
+    const report = await removeWorkspace({ id: "home" });
+
+    expect(report).toMatchObject({
+      workspaceId: "home",
+      unregistered: true,
+      dataDirRemoved: true,
+      sharedDataDirKept: true,
+    });
+    expect(report?.warnings).toEqual([]);
+    expect(fs.readdirSync(shared).sort()).toEqual(
+      ["hooks", "master.key", "registry.sqlite"]
+        .concat(fs.readdirSync(shared).filter((name) => name.startsWith("registry.sqlite-")))
+        .sort(),
+    );
+    expect(fs.readFileSync(path.join(shared, "master.key"), "utf8")).toBe("key");
+    expect(fs.existsSync(path.join(shared, "hooks", "openez-search-hook.mjs"))).toBe(true);
+    // The other registered workspace, and its own index, are untouched.
+    const remaining = await createRegistryRepository().listWorkspaces();
+    expect(remaining.map((workspace) => workspace.id)).toEqual(["app"]);
+    expect(fs.existsSync(path.join(project, ".openez", "index.sqlite"))).toBe(true);
+  });
+
+  it("still deletes a project's whole .openez folder", async () => {
+    const root = path.join(tempDir, "proj-shared-check");
+    await seedWorkspace("ws-plain", root);
+    fs.writeFileSync(path.join(root, ".openez", "extra.txt"), "x");
+
+    const report = await removeWorkspace({ id: "ws-plain" });
+
+    expect(report?.sharedDataDirKept).toBe(false);
+    expect(fs.existsSync(path.join(root, ".openez"))).toBe(false);
+  });
+});
