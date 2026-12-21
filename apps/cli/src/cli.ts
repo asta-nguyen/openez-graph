@@ -17,6 +17,7 @@ import {
   isFilesystemRoot,
   isSensitiveKey,
   registryWorkspaceMatchesRoot,
+  isSharedOpenezDir,
   removeWorkspace,
   resolveRegistryDbPath,
   writeLocalWorkspaceConfig,
@@ -781,7 +782,9 @@ program
     console.log(`  Data dir: ${dataDir}`);
     console.log(`  Indexed:  ${workspace.documentCount} docs, ${workspace.chunkCount} chunks`);
     console.log(
-      "This removes the registry entry and deletes the data directory. Source code is not touched.",
+      isSharedOpenezDir(dataDir)
+        ? `This removes the registry entry and deletes this workspace's index files from ${dataDir}. The folder itself holds OpenEZ's registry and is kept. Source code is not touched.`
+        : "This removes the registry entry and deletes the data directory. Source code is not touched.",
     );
 
     if (!options.yes) {
@@ -804,7 +807,11 @@ program
       console.log(`✗ Workspace ${report.workspaceId} could not be unregistered (see warnings)`);
     }
     if (report.dataDirRemoved) {
-      console.log(`✓ Deleted ${report.dataDirPath}`);
+      console.log(
+        report.sharedDataDirKept
+          ? `✓ Deleted this workspace's index files from ${report.dataDirPath} (the folder is kept)`
+          : `✓ Deleted ${report.dataDirPath}`,
+      );
     }
     for (const warning of report.warnings) {
       console.log(`! ${warning}`);

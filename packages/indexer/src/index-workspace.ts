@@ -806,6 +806,73 @@ function runParseWorkerPool(
   return Promise.all(loops).then(() => {});
 }
 
+type FtsInput = {
+  chunkId: string;
+  path: string;
+  heading: string | null;
+  language: string | null;
+  content: string;
+  metadata: string;
+};
+
+export interface IndexBatchLimits {
+  /** Source bytes read, parsed and written per batch. */
+  maxBytes: number;
+  /** Files per batch, so many small files do not pile up chunks either. */
+  maxFiles: number;
+}
+
+/** 32 MiB of source per batch: a few hundred MB of peak memory, and still few transactions. */
+export const DEFAULT_INDEX_BATCH_BYTES = 32 * 1024 * 1024;
+export const DEFAULT_INDEX_BATCH_FILES = 2000;
+
+function positiveIntegerFromEnv(name: string): number | undefined {
+  const raw = process.env[name]?.trim();
+  if (!raw) return undefined;
+  const value = Number(raw);
+  return Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
+/** Batch limits, overridable with OPENEZ_INDEX_BATCH_BYTES and OPENEZ_INDEX_BATCH_FILES. */
+export function resolveIndexBatchLimits(): IndexBatchLimits {
+  return {
+    maxBytes: positiveIntegerFromEnv("OPENEZ_INDEX_BATCH_BYTES") ?? DEFAULT_INDEX_BATCH_BYTES,
+    maxFiles: positiveIntegerFromEnv("OPENEZ_INDEX_BATCH_FILES") ?? DEFAULT_INDEX_BATCH_FILES,
+  };
+}
+
+/**
+ * Splits files, in order, into batches of at most `maxFiles` files and `maxBytes` bytes. A file
+ * larger than `maxBytes` gets a batch of its own.
+ */
+export function splitIndexBatches<T extends { sizeBytes: number }>(
+  files: T[],
+  limits: IndexBatchLimits,
+): T[][] {
+  const batches: T[][] = [];
+  let current: T[] = [];
+  let currentBytes = 0;
+  for (const file of files) {
+    const bytes = Math.max(0, file.sizeBytes);
+    if (
+      current.length > 0 &&
+      (current.length >= limits.maxFiles || currentBytes + bytes > limits.maxBytes)
+    ) {
+      batches.push(current);
+      current = [];
+      currentBytes = 0;
+    }
+    current.push(file);
+    currentBytes += bytes;
+  }
+  if (current.length > 0) batches.push(current);
+  return batches;
+}
+
+function addTiming(timings: Record<string, number>, key: string, ms: number): void {
+  timings[key] = (timings[key] ?? 0) + ms;
+}
+
 export async function parseTaskBatch(
   tasks: ParseTask[],
   onProgress?: (done: number, total: number) => void,
@@ -1243,15 +1310,6 @@ export async function indexWorkspace(input: {
     let chunksWritten = 0;
     let bulkWriteMode = false;
     let needsWriteModeRestore = false;
-    // FTS inputs collected during transaction, inserted after finalize (no DB contention)
-    let ftsInputsForBackground: Array<{
-      chunkId: string;
-      path: string;
-      heading: string | null;
-      language: string | null;
-      content: string;
-      metadata: string;
-    }> = [];
     const _T0 = Date.now();
 
     try {
@@ -1263,7 +1321,6 @@ export async function indexWorkspace(input: {
       );
 
       // ── Phase 1: Check which files changed (fast DB lookups, no file reads) ──
-      const parseTasks: ParseTask[] = [];
       const filesToRead: typeof files = [];
 
       for (const file of files) {
@@ -1284,285 +1341,294 @@ export async function indexWorkspace(input: {
         }
       }
 
-      // ── Phase 2: Read only changed files in parallel (concurrency-limited) ──
       process.stderr.write(
         `[t] phase1 stat-check: ${Date.now() - _T0}ms (${filesToRead.length} to read)\n`,
       );
+
+      // Phases 2-4 run one bounded batch at a time. Holding every changed file, its chunks and its
+      // FTS rows in memory at once grew the process past 25 GB on a 4-million-chunk index, so a
+      // batch is cut at a byte and file budget and committed in its own transaction before the
+      // next one is read. A run that stops part way keeps the batches it already committed.
+      const readBatches = splitIndexBatches(filesToRead, resolveIndexBatchLimits());
+      const serialParseBytes = await resolveSerialParseBytes(activeRegistry);
+      const _dbSub: Record<string, number> = {};
       const _T1 = Date.now();
-      const fileContents = new Map<string, string>();
-      const grewPastLimit = new Set<string>();
-      const READ_CONCURRENCY = 32;
-      let readIndex = 0;
-      async function readWorker() {
-        while (readIndex < filesToRead.length) {
-          const file = filesToRead[readIndex++]!;
-          try {
-            fileContents.set(
-              file.relativePath,
-              await readFileWithinLimit(
-                file.absolutePath,
-                fileSizeLimitFor(file.relativePath, sizeLimits),
-              ),
-            );
-          } catch (error) {
-            // Grew past the limit since the scan: skip it like the scan would have.
-            if (!(error instanceof FileTooLargeError)) throw error;
-            grewPastLimit.add(normalizeRelativePath(file.relativePath));
-            skippedLargeFiles.push({
-              path: file.relativePath,
-              bytes: error.bytes,
-              limit: fileSizeLimitFor(file.relativePath, sizeLimits),
-            });
+      let readMs = 0;
+      let hashMs = 0;
+      let parseMs = 0;
+      let dbMs = 0;
+      let ftsRestoreTime = 0;
+      let parsedTotal = 0;
+      let readDone = 0;
+      let optimizedWriteMode = false;
+
+      for (const readBatch of readBatches) {
+        // ── Phase 2: Read this batch's changed files in parallel (concurrency-limited) ──
+        const _T1b = Date.now();
+        const fileContents = new Map<string, string>();
+        const grewPastLimit = new Set<string>();
+        const READ_CONCURRENCY = 32;
+        let readIndex = 0;
+        async function readWorker() {
+          while (readIndex < readBatch.length) {
+            const file = readBatch[readIndex++]!;
+            try {
+              fileContents.set(
+                file.relativePath,
+                await readFileWithinLimit(
+                  file.absolutePath,
+                  fileSizeLimitFor(file.relativePath, sizeLimits),
+                ),
+              );
+            } catch (error) {
+              // Grew past the limit since the scan: skip it like the scan would have.
+              if (!(error instanceof FileTooLargeError)) throw error;
+              grewPastLimit.add(normalizeRelativePath(file.relativePath));
+              skippedLargeFiles.push({
+                path: file.relativePath,
+                bytes: error.bytes,
+                limit: fileSizeLimitFor(file.relativePath, sizeLimits),
+              });
+            }
           }
         }
-      }
-      await Promise.all(
-        Array.from({ length: Math.min(READ_CONCURRENCY, filesToRead.length) }, () => readWorker()),
-      );
-      if (grewPastLimit.size > 0) {
-        // Like a scan-time skip: the file leaves the scanned set and its earlier copy is removed.
-        files = files.filter(
-          (file) => !grewPastLimit.has(normalizeRelativePath(file.relativePath)),
+        await Promise.all(
+          Array.from({ length: Math.min(READ_CONCURRENCY, readBatch.length) }, () => readWorker()),
         );
-        await removeDocuments(
-          existingDocuments.filter((document) =>
-            grewPastLimit.has(normalizeRelativePath(document.path)),
-          ),
-        );
-      }
-
-      // ── Phase 2b: Verify content hash for changed files ──
-      process.stderr.write(`[t] phase2 file-read: ${Date.now() - _T1}ms\n`);
-      const _T2 = Date.now();
-      for (const file of filesToRead) {
-        const content = fileContents.get(file.relativePath);
-        if (content === undefined) continue;
-        const contentHash = hashContent(content);
-        const existingDocument = existingDocumentsByPath.get(
-          normalizeRelativePath(file.relativePath),
-        );
-        const unchanged =
-          runMode === "incremental" &&
-          !forceRechunk &&
-          !mustReparse(file.relativePath, content) &&
-          existingDocument &&
-          existingDocument.contentHash === contentHash;
-
-        if (unchanged) {
-          await repo.updateDocument(existingDocument.id, {
-            absolutePath: file.absolutePath,
-            sizeBytes: file.sizeBytes,
-            mtimeMs: file.mtimeMs,
-          });
-        } else {
-          parseTasks.push({
-            id: file.relativePath,
-            content,
-            relativePath: file.relativePath,
-            absolutePath: file.absolutePath,
-            sizeBytes: file.sizeBytes,
-            mtimeMs: file.mtimeMs,
-            targetTokens: settings.chunking.targetTokens,
-            overlapTokens: settings.chunking.overlapTokens,
-            // Indexing uses the fast chars/4 counter — BPE encoding is 100x
-            // slower and unnecessary for chunk-size budgeting. Retrieval
-            // budgeting continues to use exactTokenCounter (countTokens).
-            counter: fastTokenCounter,
-          });
-        }
-      }
-
-      // ── Phase 3: Parse changed files ──
-      process.stderr.write(
-        `[t] phase2b hash-check: ${Date.now() - _T2}ms (${parseTasks.length} to parse)\n`,
-      );
-      const _T3 = Date.now();
-      const parseResults = await parseTaskBatch(
-        parseTasks,
-        (done, total) => {
-          reportProgress(
-            `Parsing ${done}/${total} files...`,
-            Math.min(50, 10 + Math.round((done / Math.max(total, 1)) * 40)),
+        if (grewPastLimit.size > 0) {
+          // Like a scan-time skip: the file leaves the scanned set and its earlier copy is removed.
+          files = files.filter(
+            (file) => !grewPastLimit.has(normalizeRelativePath(file.relativePath)),
           );
-        },
-        { serialParseBytes: await resolveSerialParseBytes(activeRegistry) },
-      );
+          await removeDocuments(
+            existingDocuments.filter((document) =>
+              grewPastLimit.has(normalizeRelativePath(document.path)),
+            ),
+          );
+        }
+        readMs += Date.now() - _T1b;
 
-      // A true no-op never changes SQLite write pragmas or FTS triggers.
-      process.stderr.write(`[t] phase3 parse: ${Date.now() - _T3}ms\n`);
-      await assertIndexingLease();
-      const _T4 = Date.now();
-      if (parseTasks.length > 0) {
-        await invalidateGraph("artifacts");
-        // ── Phase 4: Write all results to DB (main thread, transactioned) ──
-        bulkWriteMode = true;
-        repo.setOptimizedWriteMode(true);
-      }
-
-      // ── Phase 4: Batch DB write — collect everything, insert in few big queries ──
-      const _dbSub: Record<string, number> = {};
-      let ftsRestoreTime = 0;
-      await assertIndexingLease();
-      await repo.transaction(async () => {
-        const _dbT0 = Date.now();
-        if (parseTasks.length > 0) repo.dropFtsTriggers();
-        // Step 1: Handle existing documents (reset artifacts + update) in bulk
-        const newDocs: Array<{
-          path: string;
-          absolutePath: string;
-          kind: string;
-          language?: string | null;
-          contentHash: string;
-          sizeBytes: number;
-          mtimeMs: number;
-        }> = [];
-        const docIdMap = new Map<string, string>(); // relativePath -> documentId
-
-        for (const file of parseTasks) {
-          const indexed = parseResults.get(file.id)!;
-          const contentHash = hashContent(file.content);
+        // ── Phase 2b: Verify content hash for changed files ──
+        const _T2 = Date.now();
+        const parseTasks: ParseTask[] = [];
+        for (const file of readBatch) {
+          const content = fileContents.get(file.relativePath);
+          if (content === undefined) continue;
+          const contentHash = hashContent(content);
           const existingDocument = existingDocumentsByPath.get(
             normalizeRelativePath(file.relativePath),
           );
+          const unchanged =
+            runMode === "incremental" &&
+            !forceRechunk &&
+            !mustReparse(file.relativePath, content) &&
+            existingDocument &&
+            existingDocument.contentHash === contentHash;
 
-          if (existingDocument) {
-            await resetChangedFileArtifacts(repo, existingDocument.id, file.relativePath);
+          if (unchanged) {
             await repo.updateDocument(existingDocument.id, {
               absolutePath: file.absolutePath,
-              kind: indexed.kind,
-              language: indexed.language,
-              contentHash,
               sizeBytes: file.sizeBytes,
               mtimeMs: file.mtimeMs,
             });
-            docIdMap.set(normalizeRelativePath(file.relativePath), existingDocument.id);
           } else {
-            newDocs.push({
-              path: normalizeRelativePath(file.relativePath),
+            parseTasks.push({
+              id: file.relativePath,
+              content,
+              relativePath: file.relativePath,
               absolutePath: file.absolutePath,
-              kind: indexed.kind,
-              language: indexed.language,
-              contentHash,
               sizeBytes: file.sizeBytes,
               mtimeMs: file.mtimeMs,
+              targetTokens: settings.chunking.targetTokens,
+              overlapTokens: settings.chunking.overlapTokens,
+              // Indexing uses the fast chars/4 counter — BPE encoding is 100x
+              // slower and unnecessary for chunk-size budgeting. Retrieval
+              // budgeting continues to use exactTokenCounter (countTokens).
+              counter: fastTokenCounter,
             });
           }
         }
+        // The parse tasks hold the contents they need; the map would keep a second reference.
+        fileContents.clear();
+        hashMs += Date.now() - _T2;
+        readDone += readBatch.length;
+        if (parseTasks.length === 0) continue;
 
-        // Batch insert all new documents in one query
-        _dbSub["existing-update"] = Date.now() - _dbT0;
-        const _dbT1 = Date.now();
-        if (newDocs.length > 0) {
-          const newDocIds = await repo.insertDocumentsBatch(newDocs);
-          for (let i = 0; i < newDocs.length; i++) {
-            docIdMap.set(newDocs[i].path, newDocIds[i]);
-          }
+        // ── Phase 3: Parse this batch's changed files ──
+        const _T3 = Date.now();
+        const parseOffset = parsedTotal;
+        const parseResults = await parseTaskBatch(
+          parseTasks,
+          (done) => {
+            const total = Math.max(filesToRead.length, 1);
+            reportProgress(
+              `Parsing ${parseOffset + done}/${filesToRead.length} files...`,
+              Math.min(50, 10 + Math.round(((readDone - readBatch.length + done) / total) * 40)),
+            );
+          },
+          { serialParseBytes },
+        );
+        parsedTotal += parseTasks.length;
+        parseMs += Date.now() - _T3;
+
+        await assertIndexingLease();
+        if (!optimizedWriteMode) {
+          // A true no-op never changes SQLite write pragmas or FTS triggers.
+          await invalidateGraph("artifacts");
+          bulkWriteMode = true;
+          optimizedWriteMode = true;
+          repo.setOptimizedWriteMode(true);
         }
 
-        // Step 2: Batch insert ALL chunks across all files in one call
-        const allChunkInputs: Array<{
-          documentId: string;
-          chunkIndex: number;
-          heading: string | null;
-          content: string;
-          tokenCount: number;
-          contentHash: string;
-          metadata: string;
-        }> = [];
-        const chunkFileMap: Array<{ fileRelativePath: string; chunkIndex: number }> = [];
-        for (const file of parseTasks) {
-          const indexed = parseResults.get(file.id)!;
-          const documentId = docIdMap.get(normalizeRelativePath(file.relativePath))!;
-          for (let ci = 0; ci < indexed.chunks.length; ci++) {
-            const chunk = indexed.chunks[ci];
-            allChunkInputs.push({
+        // ── Phase 4: Write this batch to the DB in one transaction ──
+        const _T4 = Date.now();
+        // FTS inputs collected during the transaction, inserted before it commits.
+        const ftsInputs: FtsInput[] = [];
+        await repo.transaction(async () => {
+          const _dbT0 = Date.now();
+          repo.dropFtsTriggers();
+          bulkWriteMode = true;
+          let resetExisting = false;
+          // Step 1: Handle existing documents (reset artifacts + update) in bulk
+          const newDocs: Array<{
+            path: string;
+            absolutePath: string;
+            kind: string;
+            language?: string | null;
+            contentHash: string;
+            sizeBytes: number;
+            mtimeMs: number;
+          }> = [];
+          const docIdMap = new Map<string, string>(); // relativePath -> documentId
+
+          for (const file of parseTasks) {
+            const indexed = parseResults.get(file.id)!;
+            const contentHash = hashContent(file.content);
+            const existingDocument = existingDocumentsByPath.get(
+              normalizeRelativePath(file.relativePath),
+            );
+
+            if (existingDocument) {
+              resetExisting = true;
+              await resetChangedFileArtifacts(repo, existingDocument.id, file.relativePath);
+              await repo.updateDocument(existingDocument.id, {
+                absolutePath: file.absolutePath,
+                kind: indexed.kind,
+                language: indexed.language,
+                contentHash,
+                sizeBytes: file.sizeBytes,
+                mtimeMs: file.mtimeMs,
+              });
+              docIdMap.set(normalizeRelativePath(file.relativePath), existingDocument.id);
+            } else {
+              newDocs.push({
+                path: normalizeRelativePath(file.relativePath),
+                absolutePath: file.absolutePath,
+                kind: indexed.kind,
+                language: indexed.language,
+                contentHash,
+                sizeBytes: file.sizeBytes,
+                mtimeMs: file.mtimeMs,
+              });
+            }
+          }
+
+          // Batch insert all new documents in one query
+          addTiming(_dbSub, "existing-update", Date.now() - _dbT0);
+          const _dbT1 = Date.now();
+          if (newDocs.length > 0) {
+            const newDocIds = await repo.insertDocumentsBatch(newDocs);
+            for (let i = 0; i < newDocs.length; i++) {
+              docIdMap.set(newDocs[i].path, newDocIds[i]);
+            }
+          }
+
+          // Step 2: Batch insert the batch's chunks in one call
+          const allChunkInputs: Array<{
+            documentId: string;
+            chunkIndex: number;
+            heading: string | null;
+            content: string;
+            tokenCount: number;
+            contentHash: string;
+            metadata: string;
+          }> = [];
+          for (const file of parseTasks) {
+            const indexed = parseResults.get(file.id)!;
+            const documentId = docIdMap.get(normalizeRelativePath(file.relativePath))!;
+            for (let ci = 0; ci < indexed.chunks.length; ci++) {
+              const chunk = indexed.chunks[ci];
+              allChunkInputs.push({
+                documentId,
+                chunkIndex: ci,
+                heading: chunk.heading ?? null,
+                content: chunk.content,
+                tokenCount: chunk.tokenCount,
+                contentHash: chunk.contentHash,
+                metadata: JSON.stringify(chunk.metadata),
+              });
+            }
+          }
+          const allChunkIds = await repo.insertChunks(allChunkInputs);
+          addTiming(_dbSub, "insert-chunks", Date.now() - _dbT1);
+          const _dbT2 = Date.now();
+
+          // Collect FTS inputs for bulk insert (triggers down — no double-write)
+          let chunkOffset = 0;
+          for (const file of parseTasks) {
+            const indexed = parseResults.get(file.id)!;
+            for (let ci = 0; ci < indexed.chunks.length; ci++) {
+              const chunk = indexed.chunks[ci];
+              ftsInputs.push({
+                chunkId: allChunkIds[chunkOffset + ci],
+                path: file.relativePath,
+                heading: chunk.heading ?? null,
+                language: indexed.language ?? null,
+                content: chunk.content,
+                metadata: allChunkInputs[chunkOffset + ci].metadata,
+              });
+            }
+            chunkOffset += indexed.chunks.length;
+            chunksWritten += indexed.chunks.length;
+            filesUpdated += 1;
+          }
+          addTiming(_dbSub, "collect-fts", Date.now() - _dbT2);
+
+          // Step 3: Cache parse results (symbols/imports/calls) so graph build
+          // can skip re-parsing. Keyed by document_id, invalidated on content change.
+          for (const file of parseTasks) {
+            const indexed = parseResults.get(file.id)!;
+            const documentId = docIdMap.get(normalizeRelativePath(file.relativePath))!;
+            const contentHash = hashContent(file.content);
+            repo.insertParsedDocument({
               documentId,
-              chunkIndex: ci,
-              heading: chunk.heading ?? null,
-              content: chunk.content,
-              tokenCount: chunk.tokenCount,
-              contentHash: chunk.contentHash,
-              metadata: JSON.stringify(chunk.metadata),
-            });
-            chunkFileMap.push({ fileRelativePath: file.relativePath, chunkIndex: ci });
-          }
-        }
-        const allChunkIds = await repo.insertChunks(allChunkInputs);
-        _dbSub["insert-chunks"] = Date.now() - _dbT1;
-
-        // Precompute chunk offsets (prefix sum) for O(1) lookup
-        const chunkOffsets: number[] = new Array(parseTasks.length);
-        let totalChunks = 0;
-        for (let fi = 0; fi < parseTasks.length; fi++) {
-          chunkOffsets[fi] = totalChunks;
-          totalChunks += parseResults.get(parseTasks[fi].id)!.chunks.length;
-        }
-
-        // Collect FTS inputs for bulk insert after transaction (triggers down — no double-write)
-        const ftsInputs = ftsInputsForBackground;
-        for (let fi = 0; fi < parseTasks.length; fi++) {
-          const file = parseTasks[fi];
-          const indexed = parseResults.get(file.id)!;
-          const chunkOffset = chunkOffsets[fi];
-          for (let ci = 0; ci < indexed.chunks.length; ci++) {
-            const chunk = indexed.chunks[ci];
-            ftsInputs.push({
-              chunkId: allChunkIds[chunkOffset + ci],
-              path: file.relativePath,
-              heading: chunk.heading ?? null,
-              language: indexed.language ?? null,
-              content: chunk.content,
-              metadata: JSON.stringify(chunk.metadata),
+              contentHash,
+              symbols: JSON.stringify(indexed.definedSymbols ?? []),
+              imports: serializeCachedImports(
+                indexed.importPaths ?? [],
+                indexed.importBindings,
+                indexed.exportBindings,
+              ),
+              calls: JSON.stringify(indexed.callExpressions ?? []),
+              calledIdentifiers: JSON.stringify(indexed.calledIdentifiers ?? []),
+              parserVersion: parserVersionFor(indexed.parser),
             });
           }
-        }
-        _dbSub["collect-fts"] = Date.now() - _dbT1;
 
-        // Step 3: Cache parse results — graph building remains lazy/on-demand.
-        for (let fi = 0; fi < parseTasks.length; fi++) {
-          const file = parseTasks[fi];
-          const indexed = parseResults.get(file.id)!;
-          const chunkOffset = chunkOffsets[fi];
+          // Graph (nodes + edges + call edges) is built lazily on first
+          // graph_neighbors/code_context query — see buildGraphFromIndexedFiles()
 
-          chunksWritten += indexed.chunks.length;
-          filesUpdated += 1;
-        }
-
-        // Step 4: Cache parse results (symbols/imports/calls) so graph build
-        // can skip re-parsing. Keyed by document_id, invalidated on content change.
-        for (let fi = 0; fi < parseTasks.length; fi++) {
-          const file = parseTasks[fi];
-          const indexed = parseResults.get(file.id)!;
-          const documentId = docIdMap.get(normalizeRelativePath(file.relativePath))!;
-          const contentHash = hashContent(file.content);
-          repo.insertParsedDocument({
-            documentId,
-            contentHash,
-            symbols: JSON.stringify(indexed.definedSymbols ?? []),
-            imports: serializeCachedImports(
-              indexed.importPaths ?? [],
-              indexed.importBindings,
-              indexed.exportBindings,
-            ),
-            calls: JSON.stringify(indexed.callExpressions ?? []),
-            calledIdentifiers: JSON.stringify(indexed.calledIdentifiers ?? []),
-            parserVersion: parserVersionFor(indexed.parser),
-          });
-        }
-
-        // Graph (nodes + edges + call edges) is built lazily on first
-        // graph_neighbors/code_context query — see buildGraphFromIndexedFiles()
-
-        const _T5 = Date.now();
-        if (parseTasks.length > 0) {
-          repo.deleteStaleFtsRows();
-          if (ftsInputsForBackground.length > 0) {
+          const _T5 = Date.now();
+          // Only a reset document leaves FTS rows behind while the triggers are down; the stale-row
+          // sweep reads the whole FTS table, so a batch of new files skips it.
+          if (resetExisting) repo.deleteStaleFtsRows();
+          if (ftsInputs.length > 0) {
             _ftsBuildingWorkspaces.set(workspace.id, true);
             const _ftsT = Date.now();
             try {
-              await repo.bulkInsertFts(ftsInputsForBackground);
+              await repo.bulkInsertFts(ftsInputs);
               process.stderr.write(
-                `[t]   fts-insert: ${Date.now() - _ftsT}ms (${ftsInputsForBackground.length} entries)\n`,
+                `[t]   fts-insert: ${Date.now() - _ftsT}ms (${ftsInputs.length} entries)\n`,
               );
             } finally {
               _ftsBuildingWorkspaces.delete(workspace.id);
@@ -1571,14 +1637,28 @@ export async function indexWorkspace(input: {
           repo.restoreFtsTriggersOnly({ withinTransaction: true });
           needsWriteModeRestore = true;
           bulkWriteMode = false;
+          ftsRestoreTime += Date.now() - _T5;
+
+          await reportProgress(
+            `Writing ${parsedTotal}/${filesToRead.length}...`,
+            Math.min(95, 50 + Math.round((readDone / Math.max(filesToRead.length, 1)) * 45)),
+          );
+        });
+        dbMs += Date.now() - _T4;
+        if (readBatches.length > 1) {
+          process.stderr.write(
+            `[t]   batch: ${readDone}/${filesToRead.length} files read, ${chunksWritten} chunks written\n`,
+          );
         }
-        ftsRestoreTime = Date.now() - _T5;
+      }
 
-        await reportProgress(`Writing ${parseTasks.length}/${parseTasks.length}...`, 95);
-      });
+      process.stderr.write(`[t] phase2 file-read: ${readMs}ms\n`);
+      process.stderr.write(`[t] phase2b hash-check: ${hashMs}ms (${parsedTotal} parsed)\n`);
+      process.stderr.write(`[t] phase3 parse: ${parseMs}ms\n`);
       process.stderr.write(`[t]   db sub: ${JSON.stringify(_dbSub)}\n`);
-
-      process.stderr.write(`[t] phase4 db-write: ${Date.now() - _T4}ms\n`);
+      process.stderr.write(
+        `[t] phase4 db-write: ${dbMs}ms (${readBatches.length} batch(es), ${Date.now() - _T1}ms total)\n`,
+      );
       repo.setMeta("chunking_fingerprint", chunkingFingerprint);
       repo.setMeta("component_parser_version", COMPONENT_PARSER_VERSION);
       process.stderr.write(`[t] phase5 fts-restore: ${ftsRestoreTime}ms\n`);
