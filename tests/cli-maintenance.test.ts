@@ -321,6 +321,119 @@ describe("openez setup --prompt-context", () => {
   });
 });
 
+describe("openez setup --search-context", () => {
+  const hookCommands = (file: string) =>
+    (JSON.parse(fs.readFileSync(file, "utf8")).hooks?.PreToolUse ?? []).flatMap((group: any) =>
+      group.hooks.map((hook: any) => String(hook.command)),
+    );
+  const claudeSettings = () => path.join(project, ".claude", "settings.local.json");
+  const codexHooks = () => path.join(home, ".codex", "hooks.json");
+  const filterScript = () => path.join(home, ".openez", "hooks", "search-context-filter.mjs");
+  const searchHooks = () => ({
+    claude: hookCommands(claudeSettings()).filter((c: string) => c.includes("hook search-context")),
+    codex: fs.existsSync(codexHooks())
+      ? hookCommands(codexHooks()).filter((c: string) => c.includes("hook search-context"))
+      : [],
+  });
+
+  test("is off by default, added on request, kept on rerun and removed on request", () => {
+    for (const agent of ["claude", "codex"]) expectOk(cli(["setup", agent]));
+    expect(searchHooks()).toEqual({ claude: [], codex: [] });
+
+    for (const agent of ["claude", "codex"]) {
+      const result = expectOk(cli(["setup", agent, "--search-context"]));
+      expect(result.stdout).toContain("Search:  on");
+    }
+    const on = searchHooks();
+    // Claude Code: the Grep tool and the grep, rg and git grep Bash commands.
+    expect(on.claude).toHaveLength(4);
+    for (const command of on.claude)
+      expect(command).toEndWith("hook search-context --agent claude");
+    const groups = JSON.parse(fs.readFileSync(claudeSettings(), "utf8")).hooks.PreToolUse;
+    const ours = groups.filter((group: any) =>
+      group.hooks.some((hook: any) => String(hook.command).includes("hook search-context")),
+    );
+    expect(ours.map((group: any) => group.matcher)).toEqual(["Grep", "Bash"]);
+    expect(ours[1].hooks.map((hook: any) => hook.if)).toEqual([
+      "Bash(grep *)",
+      "Bash(rg *)",
+      "Bash(git grep *)",
+    ]);
+    // Codex: every Bash command, through the filter script.
+    expect(on.codex).toHaveLength(1);
+    expect(on.codex[0]).toContain(filterScript());
+    expect(on.codex[0]).toEndWith("hook search-context --agent codex");
+    expect(fs.existsSync(filterScript())).toBe(true);
+    // The grep reminder stays next to it.
+    expect(
+      hookCommands(claudeSettings()).some((c: string) => c.includes("claude-search-reminder")),
+    ).toBe(true);
+
+    // A plain rerun keeps the choice.
+    for (const agent of ["claude", "codex"]) expectOk(cli(["setup", agent]));
+    expect(searchHooks()).toEqual(on);
+
+    for (const agent of ["claude", "codex"]) {
+      const result = expectOk(cli(["setup", agent, "--no-search-context"]));
+      expect(result.stdout).toContain("Search:  off");
+    }
+    expect(searchHooks()).toEqual({ claude: [], codex: [] });
+    expect(
+      hookCommands(claudeSettings()).some((c: string) => c.includes("claude-search-reminder")),
+    ).toBe(true);
+  });
+
+  test("the Codex filter starts openez only for a search in an indexed project", () => {
+    expectOk(cli(["setup", "codex", "--search-context"]));
+    fs.mkdirSync(path.join(project, ".openez"), { recursive: true });
+    fs.writeFileSync(path.join(project, ".openez", "workspace.json"), "{}");
+    const run = (command: string, cwd: string) =>
+      spawnSync(
+        process.execPath,
+        [filterScript(), process.execPath, "-e", "process.stdout.write('started')"],
+        {
+          input: JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd }),
+          encoding: "utf8",
+        },
+      );
+    expect(run("rg -n cartTotal src", project).stdout).toBe("started");
+    expect(run("cd src && grep -rn cartTotal .", project).stdout).toBe("started");
+    expect(run("git -C . grep cartTotal", project).stdout).toBe("started");
+    expect(run("sed -n 1,20p src/cart.ts", project).stdout).toBe("");
+    expect(run("rg cartTotal", home).stdout).toBe("");
+    const broken = spawnSync(process.execPath, [filterScript(), process.execPath], {
+      input: "not json",
+      encoding: "utf8",
+    });
+    expect(broken.status).toBe(0);
+    expect(broken.stdout).toBe("");
+  });
+
+  test("--dry-run shows the hook and writes nothing", () => {
+    const result = expectOk(cli(["setup", "codex", "--dry-run", "--search-context"]));
+    expect(result.stdout).toContain('"PreToolUse"');
+    expect(fs.existsSync(codexHooks())).toBe(false);
+    expect(fs.existsSync(filterScript())).toBe(false);
+  });
+
+  test("says when an agent has no search hook for it", () => {
+    const result = expectOk(cli(["setup", "gemini", "--search-context"]));
+    expect(result.stderr).toContain("--search-context is for claude and codex");
+  });
+
+  test("uninstall removes it and doctor checks it", () => {
+    for (const agent of ["claude", "codex"]) expectOk(cli(["setup", agent, "--search-context"]));
+    const doctor = cli(["doctor", "--json"]);
+    expect(doctor.stdout).not.toContain("runs a file that is gone");
+
+    expectOk(cli(["uninstall", "--yes"]));
+    expect(fs.existsSync(claudeSettings())).toBe(false);
+    if (fs.existsSync(codexHooks()))
+      expect(fs.readFileSync(codexHooks(), "utf8")).not.toContain("search-context");
+    expect(fs.existsSync(filterScript())).toBe(false);
+  });
+});
+
 describe("openez doctor", () => {
   test("reports a configured agent and fails on a config it cannot read", () => {
     expectOk(cli(["setup", "codex"]));

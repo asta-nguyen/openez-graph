@@ -21,8 +21,21 @@ export const PROMPT_HOOK_FILE = "claude-prompt-reminder.mjs";
  */
 export const PROMPT_CONTEXT_HOOK_ARGS = ["hook", "prompt-context"];
 export const PROMPT_CONTEXT_HOOK_MARKER = PROMPT_CONTEXT_HOOK_ARGS.join(" ");
+/**
+ * The arguments after the openez invocation in the opt-in search context hook
+ * (`openez setup claude|codex --search-context`). Uninstall and doctor find the hook by them.
+ */
+export const SEARCH_CONTEXT_HOOK_ARGS = ["hook", "search-context"];
+export const SEARCH_CONTEXT_HOOK_MARKER = SEARCH_CONTEXT_HOOK_ARGS.join(" ");
+/** Codex's search hook runs on every shell command; this script lets only searches through. */
+export const SEARCH_CONTEXT_FILTER_FILE = "search-context-filter.mjs";
 /** Every hook script setup writes under ~/.openez/hooks. */
-export const HOOK_SCRIPT_FILES = [SEARCH_HOOK_FILE, SESSION_HOOK_FILE, PROMPT_HOOK_FILE];
+export const HOOK_SCRIPT_FILES = [
+  SEARCH_HOOK_FILE,
+  SESSION_HOOK_FILE,
+  PROMPT_HOOK_FILE,
+  SEARCH_CONTEXT_FILTER_FILE,
+];
 
 /** The directory that holds the hook scripts: `~/.openez/hooks`. */
 export function getHookScriptDir(homeDir = os.homedir()): string {
@@ -88,9 +101,9 @@ try {
 `;
 
 const SESSION_HOOK_SCRIPT = `// Written by \`openez setup codex|devin|gemini|copilot\`. SessionStart hook: in an
-// OpenEZ-indexed project, add a reminder to use the OpenEZ MCP tools. Their PreToolUse hooks
-// cannot add context without blocking, so session start is the closest point to the agent's first
-// search. With --flat it prints \`{ additionalContext }\`, the shape Copilot CLI's sessionStart reads.
+// OpenEZ-indexed project, add a reminder to use the OpenEZ MCP tools before the agent's first
+// search. (Codex's PreToolUse hook can add context without blocking; the opt-in search context
+// hook uses it.) With --flat it prints \`{ additionalContext }\`, the shape Copilot CLI's sessionStart reads.
 ${SCRIPT_PRELUDE}
 try {
   const event = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -103,6 +116,29 @@ try {
       process.stdout.write(JSON.stringify({ additionalContext: context }));
     } else {
       remind("SessionStart", context);
+    }
+  }
+} catch {}
+`;
+
+const SEARCH_CONTEXT_FILTER_SCRIPT = `// Written by \`openez setup codex --search-context\`. Codex PreToolUse hook (matcher Bash):
+// Codex runs it before every shell command, so it decides here, with Node built-ins only, whether
+// the command is a content search (grep, egrep, fgrep, rg, git grep) in an OpenEZ-indexed project.
+// Only then does it start the openez command given after this script's path, passing the event on
+// and printing its answer. It never blocks the command and prints nothing on any error.
+import { spawnSync } from "node:child_process";
+${SCRIPT_PRELUDE}
+const SEARCH = /(^|[\\s;&|(])(rg|grep|egrep|fgrep|git(\\s+-[Cc]\\s+\\S+|\\s+--?[\\w-]+(=\\S*)?)*\\s+grep)\\s/;
+try {
+  const input = fs.readFileSync(0, "utf8");
+  const event = JSON.parse(input);
+  const command = String(event.tool_input?.command ?? "");
+  if (SEARCH.test(command + " ") && indexed(event.cwd ?? process.cwd())) {
+    const at = process.argv.findIndex((arg) => arg.endsWith("${SEARCH_CONTEXT_FILTER_FILE}"));
+    const [program, ...args] = at === -1 ? [] : process.argv.slice(at + 1);
+    if (program) {
+      const result = spawnSync(program, args, { input, encoding: "utf8", timeout: 4000 });
+      if (result.status === 0 && result.stdout) process.stdout.write(result.stdout);
     }
   }
 } catch {}
@@ -262,15 +298,12 @@ export function promptContextHookCommand(
   return [...quoted, ...PROMPT_CONTEXT_HOOK_ARGS, "--agent", agent].join(" ");
 }
 
-/** Whether a hooks config already holds the OpenEZ prompt context hook for `event`. */
-function hasPromptContextHook(configPath: string, event: string): boolean {
+/** Whether a hooks config already holds an OpenEZ hook marked by `marker` for `event`. */
+function hasHookWithMarker(configPath: string, event: string, marker: string): boolean {
   if (readPlannedText(configPath) === undefined) return false;
   const hooks = readJsonConfig(configPath).hooks;
   const groups = hooks && typeof hooks === "object" ? hooks[event] : undefined;
-  return (
-    withoutOurs(groups, PROMPT_CONTEXT_HOOK_MARKER).length !==
-    (Array.isArray(groups) ? groups.length : 0)
-  );
+  return withoutOurs(groups, marker).length !== (Array.isArray(groups) ? groups.length : 0);
 }
 
 /**
@@ -286,7 +319,7 @@ export function setPromptContextHook(
   timeout: number,
 ): boolean {
   const event = PROMPT_CONTEXT_AGENTS[agent];
-  const present = hasPromptContextHook(configPath, event);
+  const present = hasHookWithMarker(configPath, event, PROMPT_CONTEXT_HOOK_MARKER);
   const enable = choice ?? present;
   if (!enable && !present) return false;
   updateJsonConfig(configPath, (config) => {
@@ -298,6 +331,87 @@ export function setPromptContextHook(
     if (enable) hooks[event] = [...kept, entry];
     else if (kept.length > 0) hooks[event] = kept;
     else delete hooks[event];
+    if (Object.keys(hooks).length === 0) delete config.hooks;
+  });
+  return enable;
+}
+
+/** Agents whose PreToolUse hook can add context to a search without blocking it. */
+export const SEARCH_CONTEXT_AGENTS = ["claude", "codex"] as const;
+export type SearchContextAgent = (typeof SEARCH_CONTEXT_AGENTS)[number];
+
+/**
+ * `--search-context` (true), `--no-search-context` (false), or neither (undefined: keep the hook
+ * if it is already there, refreshed to this openez, and add nothing otherwise).
+ */
+export type SearchContextChoice = boolean | undefined;
+
+/** The shell command the search hook runs: this openez with `hook search-context --agent <id>`. */
+export function searchContextHookCommand(
+  agent: SearchContextAgent,
+  invocation: { command: string; args: string[] },
+): string {
+  // The MCP invocation ends with `serve --mcp`; the hook runs the same program and script.
+  const base = invocation.args.slice(0, Math.max(0, invocation.args.length - 2));
+  const quoted = [invocation.command, ...base].map((part) => `"${part}"`);
+  return [...quoted, ...SEARCH_CONTEXT_HOOK_ARGS, "--agent", agent].join(" ");
+}
+
+/**
+ * Adds, refreshes or removes the opt-in search context hook under `hooks.PreToolUse` in a JSON
+ * hooks config: Claude Code's project settings.local.json (the Grep tool, and Bash commands that
+ * start with grep, rg or git grep) or Codex's hooks.json (every Bash command, through a filter
+ * script so only searches start openez). `timeout` is in seconds for both. Returns whether the
+ * hook is on afterwards.
+ */
+export function setSearchContextHook(
+  configPath: string,
+  agent: SearchContextAgent,
+  choice: SearchContextChoice,
+  invocation: { command: string; args: string[] },
+  timeout: number,
+  homeDir = os.homedir(),
+  runtime = process.execPath,
+): boolean {
+  const present = hasHookWithMarker(configPath, "PreToolUse", SEARCH_CONTEXT_HOOK_MARKER);
+  const enable = choice ?? present;
+  if (!enable && !present) return false;
+  const command = searchContextHookCommand(agent, invocation);
+  let entries: unknown[] = [];
+  if (enable && agent === "claude") {
+    const handler = { type: "command", command, timeout };
+    entries = [
+      { matcher: "Grep", hooks: [handler] },
+      // `if` keeps Claude Code from starting openez for other Bash commands; versions without
+      // `if` still start it, and the command finds no search pattern and prints nothing.
+      {
+        matcher: "Bash",
+        hooks: [
+          { ...handler, if: "Bash(grep *)" },
+          { ...handler, if: "Bash(rg *)" },
+          { ...handler, if: "Bash(git grep *)" },
+        ],
+      },
+    ];
+  } else if (enable) {
+    const scriptPath = writeHookScript(
+      homeDir,
+      SEARCH_CONTEXT_FILTER_FILE,
+      SEARCH_CONTEXT_FILTER_SCRIPT,
+    );
+    entries = [
+      {
+        matcher: "Bash",
+        hooks: [{ type: "command", command: `"${runtime}" "${scriptPath}" ${command}`, timeout }],
+      },
+    ];
+  }
+  updateJsonConfig(configPath, (config) => {
+    const hooks = hooksObject(config);
+    const kept = withoutOurs(hooks.PreToolUse, SEARCH_CONTEXT_HOOK_MARKER);
+    if (enable) hooks.PreToolUse = [...kept, ...entries];
+    else if (kept.length > 0) hooks.PreToolUse = kept;
+    else delete hooks.PreToolUse;
     if (Object.keys(hooks).length === 0) delete config.hooks;
   });
   return enable;

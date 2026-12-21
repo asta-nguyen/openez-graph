@@ -134,6 +134,39 @@ project's `.claude/settings.local.json` (UserPromptSubmit), Codex in `~/.codex/h
 (UserPromptSubmit; trust it with `/hooks`), Gemini CLI in `~/.gemini/settings.json` (BeforeAgent).
 Copilot CLI's prompt event cannot add context, so it has no prompt hook.
 
+### Optional: index context before a search
+
+`openez setup claude --search-context` (also `codex`) adds a hook that runs
+`openez hook search-context` before a content search. When Claude Code's Grep tool, or a `grep`,
+`rg` or `git grep` shell command, looks for a code name the index knows, the hook adds where it is
+defined, who calls it and what it calls, and the search still runs:
+
+```text
+$ rg -n parseConfig src/
+[symbol: parseConfig | src/config/parse.ts:42-80]
+Callers (2):
+- src/workspace.ts:88 loadWorkspace
+- apps/cli/src/setup.ts:131 runSetup
+Calls (3):
+- src/config/read.ts:12 readJsonFile
+- src/config/schema.ts:5 validateSchema
+- src/config/defaults.ts:9 applyDefaults
+```
+
+It looks only at the search pattern: a name (`parseConfig`, `\bCart\.total\b`, `def build_index`,
+`foo|bar`) gets a lookup, while a phrase, a regex, a `-v` search or a name that matches more than 3
+symbols gets nothing. The block lists at most 5 callers and 5 callees and no source, about 300 to
+600 tokens (`OPENEZ_SEARCH_CONTEXT_TOKENS`, 200 to 1,200). Each name is added once per agent
+session, at most 8 times a session, and the hook prints nothing after 2 seconds. Codex runs it
+before every shell command, so setup puts a small filter script in front of it that starts openez
+only for a search in an indexed project.
+
+It is off by default until [measurements](benchmarks/README.md#suite-b-real-agents) show that it helps.
+Rerunning setup keeps your choice; `--no-search-context` removes the hook, and
+`OPENEZ_NO_SEARCH_CONTEXT=1` turns it off without editing any config. Claude Code gets it in the
+project's `.claude/settings.local.json` (PreToolUse on Grep and on `grep`, `rg` and `git grep`
+Bash commands), Codex in `~/.codex/hooks.json` (PreToolUse on Bash; trust it with `/hooks`).
+
 The instructions files are safe to commit or to ignore; setup updates its own block and leaves the
 rest of the file alone.
 
@@ -248,7 +281,7 @@ openez memory list          # notes agents saved with memory_write (--path, --wo
 openez memory rm <id>       # delete one memory note and the older versions it replaced
 openez serve --mcp          # start the MCP server
 openez serve --web          # start the management UI
-openez setup <agent> [path] # configure an agent integration (--dry-run, --print-config)
+openez setup <agent> [path] # configure an agent integration (--dry-run, --print-config, --prompt-context, --search-context)
 openez doctor [agent...]    # check the install, the project's index and agent setup (--json)
 openez uninstall [agent...] # remove what setup wrote (--dry-run, --all-projects, --yes)
 openez upgrade              # update openez through npm, Scoop or the install script (--check, --to)

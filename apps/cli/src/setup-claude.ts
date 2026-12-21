@@ -5,7 +5,9 @@ import {
   getClaudeHookSettingsPath,
   installClaudeSearchHook,
   setPromptContextHook,
+  setSearchContextHook,
   type PromptContextChoice,
+  type SearchContextChoice,
 } from "./agent-hooks";
 import { resolveCliInvocation } from "./resolve-cli";
 import {
@@ -104,6 +106,7 @@ export function getLegacyClaudeSettingsPath(homeDir = os.homedir()): string {
 export async function setupClaude(
   rootPath: string,
   promptContext?: PromptContextChoice,
+  searchContext?: SearchContextChoice,
 ): Promise<void> {
   const resolvedPath = resolveProjectDir(rootPath);
   const { command, args } = resolveCliInvocation();
@@ -136,6 +139,13 @@ export async function setupClaude(
     { command, args },
     5,
   );
+  const searchHook = setSearchContextHook(
+    hookSettingsPath,
+    "claude",
+    searchContext,
+    { command, args },
+    5,
+  );
   const addedRules = allowClaudeTools(userSettingsPath);
 
   if (isPlanningChanges()) return;
@@ -156,6 +166,11 @@ export async function setupClaude(
     contextHook
       ? "  Context: on, index lookups for the symbols and files a prompt names (--no-prompt-context turns it off)"
       : "  Context: off (--prompt-context adds index lookups for the names in each prompt)",
+  );
+  console.log(
+    searchHook
+      ? "  Search:  on, the definition, callers and callees of a name before Grep, grep or rg looks for it (--no-search-context turns it off)"
+      : "  Search:  off (--search-context adds them before a search for a name)",
   );
   console.log(
     `  Allow:   ${userSettingsPath} (${addedRules.length > 0 ? `added ${addedRules.length} rules` : "rules already present"}: read-only OpenEZ tools, openez query/callers/callees/outline/context)`,

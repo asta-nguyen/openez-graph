@@ -64,7 +64,7 @@ openez routes [query]       which handler serves a web route ("POST /orders/42")
 openez remove [path]        remove workspace from registry and delete its .openez data dir (--id, -y; alias: rm)
 openez prune                list registry entries whose directory is gone (e.g. deleted worktrees); -y removes them
 openez serve --mcp
-openez setup codex          (--dry-run / --print-config write nothing; --prompt-context adds the prompt hook)
+openez setup codex          (--dry-run / --print-config write nothing; --prompt-context adds the prompt hook; --search-context the search hook)
 openez doctor               check install, index and agent setup
 openez uninstall [agents]   remove what setup wrote (--dry-run, --yes)
 openez upgrade              update through the install channel (--check)
@@ -78,6 +78,20 @@ without indexing or building them, prints nothing on any error or after `--time-
 always exits 0. Without the flag, setup keeps the hook if it is already there; `--no-prompt-context`
 removes it. Uninstall and doctor find it by the `hook prompt-context` arguments. It stays off by
 default until a headless agent A/B shows a gain (`benchmarks/prompt-context/README.md`).
+
+`openez setup claude|codex --search-context` adds an opt-in PreToolUse hook that runs
+`openez hook search-context --agent <id>` (`packages/core/src/search-context.ts`,
+`apps/cli/src/search-hook-command.ts`). It reads the search pattern of Claude Code's Grep tool or of
+a `grep`/`egrep`/`fgrep`/`rg`/`git grep` shell command, takes the code names out of it
+(`searchPatternNames`: anchors, escapes, declaration keywords and up to 3 alternatives; phrases and
+regexes give none; `-v` searches are skipped), and adds each known symbol's definition, callers and
+callees without source. It never blocks the search, reads the existing index without indexing,
+adds each name once per agent session (state in the OS temp folder, at most `--session-limit` 8
+blocks), prints nothing on any error or after `--time-limit` (2 s), and always exits 0. Claude Code
+gets PreToolUse entries on `Grep` and on `Bash` with `if` filters; Codex gets one on `Bash` through
+`~/.openez/hooks/search-context-filter.mjs`, which starts openez only for a search in an indexed
+project. Uninstall and doctor find it by the `hook search-context` arguments. It stays off by default
+until the agent benchmark shows a gain.
 
 The new-version notice (`apps/cli/src/update-check.ts`) only tells the user about a newer release
 and the command for their install channel; it never updates. It looks up the latest version at most
