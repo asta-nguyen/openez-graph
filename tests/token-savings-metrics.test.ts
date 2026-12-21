@@ -73,6 +73,12 @@ async function loggedQueries() {
   return Number((rows[0] as { c: number }).c);
 }
 
+async function savedCounts() {
+  return (await createWorkspaceRepository(workspaceRoot).queryRaw(
+    "SELECT tokens FROM document_token_counts",
+  )) as Array<{ tokens: number }>;
+}
+
 describe("code_query token-savings metrics", () => {
   it("counts each selected file once, as it is on disk", async () => {
     const workspace = await indexLedger();
@@ -86,6 +92,7 @@ describe("code_query token-savings metrics", () => {
     const result = await codeQuery({
       workspaceId: workspace.id,
       query: "ledger balance",
+      measureSavings: true,
       ensureGraph: ensureGraphReady,
     });
     expect(result.sources.map((source) => source.path)).toContain("ledger.ts");
@@ -100,10 +107,55 @@ describe("code_query token-savings metrics", () => {
     const result = await codeQuery({
       workspaceId: workspace.id,
       query: "ledger balance",
+      measureSavings: true,
       ensureGraph: ensureGraphReady,
     });
     expect(result.metrics.selectedFullFileTokens).toBe(0);
     expect(result.metrics.estimatedTokensSaved).toBe(0);
+  });
+
+  it("skips counting the selected files unless the caller measures savings", async () => {
+    const workspace = await indexLedger();
+    const result = await codeQuery({
+      workspaceId: workspace.id,
+      query: "ledger balance",
+      ensureGraph: ensureGraphReady,
+    });
+    expect(result.sources.map((source) => source.path)).toContain("ledger.ts");
+    expect(result.metrics.selectedFullFileTokens).toBe(0);
+    expect(result.metrics.estimatedTokensSaved).toBe(0);
+    expect(result.metrics.method).toBe("not-measured");
+    expect(await savedCounts()).toEqual([]);
+  });
+
+  it("saves each file's count for its content and counts an edited file again", async () => {
+    const workspace = await indexLedger();
+    const measure = () =>
+      codeQuery({
+        workspaceId: workspace.id,
+        query: "ledger balance",
+        measureSavings: true,
+        ensureGraph: ensureGraphReady,
+      });
+    const first = await measure();
+    expect(first.metrics.selectedFullFileTokens).toBe(countTokens(LEDGER));
+    expect((await savedCounts()).map((row) => row.tokens)).toEqual([countTokens(LEDGER)]);
+
+    // A saved count is used as is while the file is unchanged.
+    const repo = createWorkspaceRepository(workspaceRoot);
+    await repo.executeRaw("UPDATE document_token_counts SET tokens = 7");
+    expect((await measure()).metrics.selectedFullFileTokens).toBe(7);
+
+    // Edited on disk but not indexed yet: counted from disk, nothing saved for the old content.
+    const edited = `${LEDGER}\n// a comment added after indexing\n`;
+    fs.writeFileSync(path.join(workspaceRoot, "ledger.ts"), edited);
+    expect((await measure()).metrics.selectedFullFileTokens).toBe(countTokens(edited));
+    expect((await savedCounts()).map((row) => row.tokens)).toEqual([7]);
+
+    // After indexing, the saved row's content no longer matches, so the file is counted again.
+    await indexWorkspace({ workspaceId: workspace.id });
+    expect((await measure()).metrics.selectedFullFileTokens).toBe(countTokens(edited));
+    expect((await savedCounts()).map((row) => row.tokens)).toEqual([countTokens(edited)]);
   });
 
   it("logs a query only when asked, so searches by a person stay out of the totals", async () => {

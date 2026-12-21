@@ -1218,7 +1218,9 @@ export function createMcpServer(options?: McpServerOptions) {
                 query: input.query,
                 limit: input.limit,
                 maxTokens: coreBudget,
+                // The server logs the savings itself, after measuring the response it sends.
                 recordMetrics: false,
+                measureSavings: true,
                 ensureGraph: (id: string) => ensureGraphReadySafely(id, graphWarnings),
               }),
             })),
