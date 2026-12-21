@@ -5,7 +5,9 @@ import { isDeepStrictEqual } from "node:util";
 import {
   installSessionStartHook,
   setPromptContextHook,
+  setSearchContextHook,
   type PromptContextChoice,
+  type SearchContextChoice,
 } from "./agent-hooks";
 import { resolveCliInvocation } from "./resolve-cli";
 import {
@@ -196,6 +198,7 @@ export function removeCodexMcpServerText(text: string, label: string): string | 
 export async function setupCodex(
   rootPath: string,
   promptContext?: PromptContextChoice,
+  searchContext?: SearchContextChoice,
 ): Promise<void> {
   const resolvedPath = resolveProjectDir(rootPath);
   const { command, args } = resolveCliInvocation();
@@ -239,6 +242,7 @@ export async function setupCodex(
   const hooksPath = installSessionStartHook(hooksJsonPath);
   // Codex hook timeouts are in seconds; the hook itself gives up after 3.
   const contextHook = setPromptContextHook(hooksPath, "codex", promptContext, { command, args }, 5);
+  const searchHook = setSearchContextHook(hooksPath, "codex", searchContext, { command, args }, 5);
   if (isPlanningChanges()) return;
 
   console.log(`Codex MCP server configured: '${label}'`);
@@ -252,6 +256,11 @@ export async function setupCodex(
     contextHook
       ? "  Context: on, index lookups for the symbols and files a prompt names (--no-prompt-context turns it off)"
       : "  Context: off (--prompt-context adds index lookups for the names in each prompt)",
+  );
+  console.log(
+    searchHook
+      ? "  Search:  on, the definition, callers and callees of a name before grep or rg looks for it (--no-search-context turns it off)"
+      : "  Search:  off (--search-context adds them before a search for a name)",
   );
   console.log("           Codex runs hooks only after you trust them: open Codex and run /hooks.");
   console.log("");

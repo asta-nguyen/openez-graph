@@ -68,6 +68,7 @@ import {
   startChangePlan,
 } from "./setup-config";
 import { registerPromptHookCommand } from "./prompt-hook-command";
+import { registerSearchHookCommand } from "./search-hook-command";
 import { registerRouteCommands } from "./route-command";
 import { registerUninstallCommand } from "./uninstall-command";
 import { registerUpgradeCommand } from "./upgrade-command";
@@ -710,7 +711,7 @@ registerGraphCommands(program);
 registerMemoryCommands(program);
 registerDoctorCommand(program, pkg.version);
 registerUninstallCommand(program);
-registerPromptHookCommand(program);
+registerSearchHookCommand(registerPromptHookCommand(program));
 registerUpgradeCommand(program, pkg.version);
 registerReportCommand(program);
 registerRouteCommands(program);
@@ -1016,6 +1017,13 @@ function promptContextChoice(): boolean | undefined {
     : undefined;
 }
 
+/** `--search-context`, `--no-search-context`, or undefined when neither was given. */
+function searchContextChoice(): boolean | undefined {
+  return setup.getOptionValueSource("searchContext") === "cli"
+    ? Boolean(setup.opts().searchContext)
+    : undefined;
+}
+
 const setup = program
   .command("setup")
   .description(
@@ -1028,6 +1036,11 @@ const setup = program
     "claude, codex, gemini: add a prompt hook that looks up the symbols and files each prompt names (off by default)",
   )
   .option("--no-prompt-context", "remove that prompt hook")
+  .option(
+    "--search-context",
+    "claude, codex: add a search hook that looks up the name a grep or rg search looks for (off by default)",
+  )
+  .option("--no-search-context", "remove that search hook")
   .hook("preAction", async (setupCommand, action) => {
     if (
       promptContextChoice() !== undefined &&
@@ -1035,6 +1048,11 @@ const setup = program
     ) {
       console.warn(
         `Note: --prompt-context is for claude, codex and gemini; ${action.name()} has no prompt hook that can add context, so it is ignored.`,
+      );
+    }
+    if (searchContextChoice() !== undefined && !["claude", "codex"].includes(action.name())) {
+      console.warn(
+        `Note: --search-context is for claude and codex; ${action.name()} has no search hook that can add context, so it is ignored.`,
       );
     }
     const targetPath = path.resolve(String(action.processedArgs[0] ?? process.cwd()));
@@ -1084,7 +1102,7 @@ setup
   .argument("[path]", "path to the project directory", process.cwd())
   .action(async (targetPath) => {
     const { setupCodex } = await import("./setup-codex");
-    await setupCodex(targetPath, promptContextChoice());
+    await setupCodex(targetPath, promptContextChoice(), searchContextChoice());
   });
 
 setup
@@ -1095,7 +1113,7 @@ setup
   .argument("[path]", "path to the project directory", process.cwd())
   .action(async (targetPath) => {
     const { setupClaude } = await import("./setup-claude");
-    await setupClaude(targetPath, promptContextChoice());
+    await setupClaude(targetPath, promptContextChoice(), searchContextChoice());
   });
 
 setup

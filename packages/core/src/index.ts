@@ -12,6 +12,7 @@ export * from "./source-lines";
 export * from "./file-size-limits";
 export * from "./graph-analysis";
 export * from "./prompt-context";
+export * from "./search-context";
 export * from "./routes";
 export * from "./ignore-rules";
 export * from "./rank-rules";

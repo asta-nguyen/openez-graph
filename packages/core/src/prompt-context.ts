@@ -62,7 +62,7 @@ export function neutralizeIndexText(text: string): string {
 }
 
 /** A name or path on one line: line breaks and control characters become U+FFFD. */
-function oneLine(text: string): string {
+export function oneLineIndexText(text: string): string {
   return neutralizeIndexText(text).replace(/\n/g, "\uFFFD");
 }
 
@@ -121,8 +121,8 @@ const URL = /\b[a-z][a-z0-9+.-]*:\/\/\S+/gi;
 const PATH_TOKEN = /(?:[\w.@-]+\/)*[\w.@-]+\.[A-Za-z0-9]{1,8}\b/g;
 const IDENTIFIER_TOKEN = /[A-Za-z_$][\w$]*(?:(?:::|\.)[A-Za-z_$][\w$]*)*(\(\))?/g;
 // Plain words ("index", "Router") are left alone; a name must look like code.
-const IDENTIFIER_SHAPE = /[_$]|\.|::|[a-z][A-Z]|[A-Z]{2,}[a-z]/;
-const WHOLE_IDENTIFIER = /^[A-Za-z_$][\w$]*(?:(?:::|\.)[A-Za-z_$][\w$]*)*$/;
+export const IDENTIFIER_SHAPE = /[_$]|\.|::|[a-z][A-Z]|[A-Z]{2,}[a-z]/;
+export const WHOLE_IDENTIFIER = /^[A-Za-z_$][\w$]*(?:(?:::|\.)[A-Za-z_$][\w$]*)*$/;
 
 function isFileName(token: string): boolean {
   const extension = token.slice(token.lastIndexOf(".") + 1).toLowerCase();
@@ -194,7 +194,7 @@ export function clampPromptContextTokens(value: number | undefined): number {
 }
 
 /** Keeps whole lines of `text` up to `maxTokens`, and says how much was left out. */
-function fitLines(text: string, maxTokens: number, more: string): string {
+export function fitWholeLines(text: string, maxTokens: number, more: string): string {
   if (countTokens(text) <= maxTokens) return text;
   const kept: string[] = [];
   let used = countTokens(more) + 1;
@@ -276,10 +276,10 @@ export async function promptContext(input: PromptContextInput): Promise<PromptCo
           maxMemberMatches: MAX_DEFINITIONS,
         });
         if (!card) return "";
-        return fitLines(
+        return fitWholeLines(
           card.text,
           tokens,
-          `… more: openez context ${oneLine(card.symbol.label)} or read ${oneLine(card.definition.path)}`,
+          `… more: openez context ${oneLineIndexText(card.symbol.label)} or read ${oneLineIndexText(card.definition.path)}`,
         );
       },
     });
@@ -293,10 +293,10 @@ export async function promptContext(input: PromptContextInput): Promise<PromptCo
     sections.push({
       match: { kind: "file", name, resolved: outline.path, path: outline.path },
       render: async (tokens) =>
-        fitLines(
-          `[file: ${oneLine(outline.path)}]\n${outline.outlineText}`,
+        fitWholeLines(
+          `[file: ${oneLineIndexText(outline.path)}]\n${outline.outlineText}`,
           tokens,
-          `… more: openez outline ${oneLine(outline.path)}`,
+          `… more: openez outline ${oneLineIndexText(outline.path)}`,
         ),
     });
   }

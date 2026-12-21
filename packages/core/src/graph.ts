@@ -477,6 +477,8 @@ export async function symbolCard(input: {
    *  (`Validate` -> `A::Validate`, `B::Validate`, ...) gets no card when more
    *  than this many match: such a common word says too little to pick one. */
   maxMemberMatches?: number;
+  /** Append the definition's numbered source (default true). */
+  includeSource?: boolean;
 }): Promise<SymbolCard | null> {
   const listLimit = Math.max(1, Math.min(200, input.listLimit ?? SYMBOL_LIST_LIMIT));
   const context = await codeContext({
@@ -596,7 +598,7 @@ export async function symbolCard(input: {
 
   let text = head.join("\n");
   let usedTokens = countTokens(text);
-  const fileLines = input.readLines(symbol.path);
+  const fileLines = input.includeSource === false ? null : input.readLines(symbol.path);
   if (fileLines && symbol.startLine) {
     const end = Math.min(fileLines.length, symbol.endLine ?? symbol.startLine);
     const source = fileLines.slice(symbol.startLine - 1, end);

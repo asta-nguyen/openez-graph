@@ -52,15 +52,23 @@ export function formatPromptHookOutput(agent: PromptContextAgent, context: strin
  * Looks up the context for a prompt typed in `cwd`. Returns null when the folder is not in a
  * registered OpenEZ workspace. It never creates the registry or registers anything.
  */
+/**
+ * The registered workspace that holds `cwd`, for a hook. Returns null when there is none. It never
+ * creates the registry or registers anything.
+ */
+export async function findHookWorkspace(cwd: string) {
+  // Cheap checks first: most events in an agent with a user-level hook come from other folders.
+  if (!(await findLocalWorkspaceConfig(cwd))) return null;
+  if (!fs.existsSync(resolveRegistryDbPath())) return null;
+  return (await findRegisteredWorkspace(cwd)) ?? null;
+}
+
 export async function promptContextFor(
   prompt: string,
   cwd: string,
   maxTokens?: number,
 ): Promise<PromptContextResult | null> {
-  // Cheap checks first: most prompts in an agent with a user-level hook come from other folders.
-  if (!(await findLocalWorkspaceConfig(cwd))) return null;
-  if (!fs.existsSync(resolveRegistryDbPath())) return null;
-  const workspace = await findRegisteredWorkspace(cwd);
+  const workspace = await findHookWorkspace(cwd);
   if (!workspace) return null;
   return promptContext({
     workspaceId: workspace.id,
@@ -85,7 +93,7 @@ interface PromptHookOptions {
  * agent's hook JSON with the context, or nothing. It never fails the prompt: errors, timeouts,
  * unindexed folders and prompts with nothing worth adding all print nothing and exit 0.
  */
-export function registerPromptHookCommand(program: Command): void {
+export function registerPromptHookCommand(program: Command): Command {
   const hook = program
     .command("hook")
     .description("Commands that agent hooks run (written by 'openez setup')");
@@ -157,4 +165,5 @@ export function registerPromptHookCommand(program: Command): void {
         console.error = error;
       }
     });
+  return hook;
 }

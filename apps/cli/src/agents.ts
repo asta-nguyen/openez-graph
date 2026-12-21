@@ -9,6 +9,7 @@ import {
   getHookScriptDir,
   HOOK_SCRIPT_FILES,
   PROMPT_CONTEXT_HOOK_MARKER,
+  SEARCH_CONTEXT_HOOK_MARKER,
   PROMPT_HOOK_FILE,
   SEARCH_HOOK_FILE,
   SESSION_HOOK_FILE,
@@ -301,12 +302,18 @@ export function removeMcpEntry(location: McpLocation, label = MCP_SERVER_LABEL):
 }
 
 // What marks an OpenEZ hook command at each kind of location: a hook script's file name, or the
-// arguments of the opt-in prompt context hook (`openez hook prompt-context`).
+// arguments of the opt-in prompt and search context hooks (`openez hook prompt-context`,
+// `openez hook search-context`).
 function hookFilesFor(kind: HookLocation["kind"]): string[] {
   if (kind === "claude-project")
-    return [SEARCH_HOOK_FILE, PROMPT_HOOK_FILE, PROMPT_CONTEXT_HOOK_MARKER];
+    return [
+      SEARCH_HOOK_FILE,
+      PROMPT_HOOK_FILE,
+      PROMPT_CONTEXT_HOOK_MARKER,
+      SEARCH_CONTEXT_HOOK_MARKER,
+    ];
   if (kind === "copilot-file") return [SESSION_HOOK_FILE];
-  return [SESSION_HOOK_FILE, PROMPT_CONTEXT_HOOK_MARKER];
+  return [SESSION_HOOK_FILE, PROMPT_CONTEXT_HOOK_MARKER, SEARCH_CONTEXT_HOOK_MARKER];
 }
 
 /** The hook commands OpenEZ wrote into a location, without changing anything. */
