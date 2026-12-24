@@ -17,6 +17,7 @@ AOT_BENCH_RESULT.
 """
 
 import argparse
+import difflib
 import json
 import os
 import re
@@ -52,10 +53,18 @@ SEARCHES = {
         ["outline", "src/vs/base/common/strings.ts"],
         ["impact", "registerSingleton"],
     ],
+    "huge": [
+        ["query", "NewSharedInformerFactory"],
+        ["query", "how does the scheduler score nodes"],
+        ["query", "what calls NewSharedInformerFactory"],
+        ["callers", "NewSharedInformerFactory"],
+        ["outline", "pkg/scheduler/scheduler.go"],
+    ],
 }
 LATENCY = {
     "openez": (["query", "where are workspaces registered"], ["callers", "indexWorkspace"]),
     "big": (["query", "how are extensions activated"], ["callers", "createDecorator"]),
+    "huge": (["query", "how does the scheduler score nodes"], ["callers", "NewSharedInformerFactory"]),
 }
 
 
@@ -137,9 +146,9 @@ def normalize(text, root):
 def edit_files(root, run_index):
     picked = []
     for base, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in (".git", ".openez", "node_modules"))
+        dirs[:] = sorted(d for d in dirs if d not in (".git", ".openez", "node_modules", "vendor"))
         for name in sorted(files):
-            if name.endswith(".ts") and not name.endswith(".d.ts"):
+            if name.endswith((".ts", ".go")) and not name.endswith(".d.ts"):
                 picked.append(os.path.join(base, name))
                 if len(picked) == 30:
                     break
@@ -147,7 +156,10 @@ def edit_files(root, run_index):
             break
     for i, path in enumerate(picked):
         with open(path, "a", encoding="utf-8") as fh:
-            fh.write(f"\nexport const openezBenchEdit{run_index}_{i} = {run_index};\n")
+            if path.endswith(".go"):
+                fh.write(f"\nconst openezBenchEdit{run_index}x{i} = {run_index}\n")
+            else:
+                fh.write(f"\nexport const openezBenchEdit{run_index}_{i} = {run_index};\n")
 
 
 def bench(name, binary, projects, out_dir, runs):
@@ -214,6 +226,11 @@ def main():
         a, b = (os.path.join(args.out, "search", n) for n in names)
         differing = [f for f in sorted(os.listdir(a)) if open(os.path.join(a, f), encoding="utf-8").read() != open(os.path.join(b, f), encoding="utf-8").read()]
         results["search"] = {"compared": len(os.listdir(a)), "differing": differing}
+        for name in differing:
+            left = open(os.path.join(a, name), encoding="utf-8").read().splitlines()
+            right = open(os.path.join(b, name), encoding="utf-8").read().splitlines()
+            diff = list(difflib.unified_diff(left, right, names[0], names[1], lineterm="", n=1))
+            print(f"--- search diff {name} ---\n" + "\n".join(diff[:60]), flush=True)
 
     with open(os.path.join(args.out, "results.json"), "w", encoding="utf-8") as fh:
         json.dump(results, fh, indent=1)

@@ -3,7 +3,7 @@ name: aot-bench
 # Spike: builds the CLI twice on each platform, the default `bun build --compile --trim` executable
 # and the `bun compile --aot` one (#93), smoke-tests both, then compares startup, full and
 # incremental indexing, query latency, peak memory and search output on this repository and on
-# a large public one (microsoft/vscode at a pinned tag). Results are printed in the log
+# two large public ones (microsoft/vscode and kubernetes/kubernetes at pinned tags). Results are printed in the log
 # (AOT_BENCH_RESULT) and kept as an artifact. Nothing is published.
 on:
   workflow_dispatch:
@@ -94,13 +94,15 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/proj-openez"
-          git archive HEAD | tar -x -C "$RUNNER_TEMP/proj-openez"
+          # On Windows tar reads the drive letter in -C "D:/..." as a remote host, so extract from inside the folder.
+          git archive HEAD | (cd "$RUNNER_TEMP/proj-openez" && tar -x)
           git -C "$RUNNER_TEMP/proj-openez" init -q
           git -C "$RUNNER_TEMP/proj-openez" add -A
           git -C "$RUNNER_TEMP/proj-openez" -c user.name=bench -c user.email=bench@localhost commit -qm bench
           git -c advice.detachedHead=false clone -q --depth 1 --branch 1.96.4 https://github.com/microsoft/vscode.git "$RUNNER_TEMP/proj-big"
           git -C "$RUNNER_TEMP/proj-big" rev-parse HEAD
-          find "$RUNNER_TEMP/proj-big" -type f -not -path '*/.git/*' | wc -l
+          git -c advice.detachedHead=false -c core.longpaths=true clone -q --depth 1 --branch v1.32.0 https://github.com/kubernetes/kubernetes.git "$RUNNER_TEMP/proj-huge"
+          for p in big huge; do echo "$p: $(find "$RUNNER_TEMP/proj-$p" -type f -not -path '*/.git/*' | wc -l) files"; done
 
       - name: Benchmark
         shell: bash
@@ -113,6 +115,7 @@ jobs:
           "$py" benchmarks/scripts/aot-bench.py \
             --bin "trim=bench-bins/openez-trim$EXE" --bin "aot=$aot" \
             --project "openez=$RUNNER_TEMP/proj-openez" --project "big=$RUNNER_TEMP/proj-big" \
+            --project "huge=$RUNNER_TEMP/proj-huge" \
             --out "$RUNNER_TEMP/bench-out" --runs 3
 
       - name: Upload results
