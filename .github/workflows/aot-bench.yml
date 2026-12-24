@@ -1,0 +1,125 @@
+name: aot-bench
+
+# Spike: builds the CLI twice on each platform, the default `bun build --compile --trim` executable
+# and the `bun compile --aot` one (#93), smoke-tests both, then compares startup, full and
+# incremental indexing, query latency, peak memory and search output on this repository and on
+# a large public one (microsoft/vscode at a pinned tag). Results are printed in the log
+# (AOT_BENCH_RESULT) and kept as an artifact. Nothing is published.
+on:
+  workflow_dispatch:
+  push:
+    branches: [spike/aot-bench]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aot-bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bench:
+    name: ${{ matrix.target }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: linux-x64
+          - runner: ubuntu-22.04-arm
+            target: linux-arm64
+          - runner: macos-15
+            target: darwin-arm64
+          - runner: macos-15-intel
+            target: darwin-x64
+          - runner: windows-latest
+            target: win32-x64
+    runs-on: ${{ matrix.runner }}
+    env:
+      EXE: ${{ startsWith(matrix.target, 'win32') && '.exe' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        env:
+          HUSKY: "0"
+
+      - name: Build native extension
+        shell: bash
+        run: |
+          rm -f packages/native/*.node
+          pnpm --filter @openez-graph/native build
+
+      - name: Build trim executable
+        shell: bash
+        run: bun apps/cli/scripts/build-binary.ts --target ${{ matrix.target }} --outfile "bench-bins/openez-trim$EXE"
+
+      - name: Build AOT executable
+        id: aot
+        continue-on-error: true
+        shell: bash
+        run: bun apps/cli/scripts/build-binary.ts --target ${{ matrix.target }} --aot --outfile "bench-bins/openez-aot$EXE"
+
+      - name: Ad-hoc sign (macOS)
+        if: startsWith(matrix.target, 'darwin')
+        shell: bash
+        run: |
+          for f in bench-bins/openez-*; do codesign --force --sign - "$f"; done
+
+      - name: Smoke test trim
+        shell: bash
+        run: apps/cli/scripts/smoke-binary.sh "bench-bins/openez-trim$EXE"
+
+      - name: Smoke test AOT
+        id: aot-smoke
+        if: steps.aot.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: apps/cli/scripts/smoke-binary.sh "bench-bins/openez-aot$EXE"
+
+      - name: Prepare projects
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/proj-openez"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/proj-openez"
+          git -C "$RUNNER_TEMP/proj-openez" init -q
+          git -C "$RUNNER_TEMP/proj-openez" add -A
+          git -C "$RUNNER_TEMP/proj-openez" -c user.name=bench -c user.email=bench@localhost commit -qm bench
+          git -c advice.detachedHead=false clone -q --depth 1 --branch 1.96.4 https://github.com/microsoft/vscode.git "$RUNNER_TEMP/proj-big"
+          git -C "$RUNNER_TEMP/proj-big" rev-parse HEAD
+          find "$RUNNER_TEMP/proj-big" -type f -not -path '*/.git/*' | wc -l
+
+      - name: Benchmark
+        shell: bash
+        run: |
+          set -euo pipefail
+          # On Windows, python3 can be the Microsoft Store stub.
+          if [ -n "$EXE" ]; then py=python; else py=python3; fi
+          aot="bench-bins/openez-aot$EXE"
+          if [ "${{ steps.aot-smoke.outcome }}" != "success" ]; then aot="bench-bins/missing-aot"; fi
+          "$py" benchmarks/scripts/aot-bench.py \
+            --bin "trim=bench-bins/openez-trim$EXE" --bin "aot=$aot" \
+            --project "openez=$RUNNER_TEMP/proj-openez" --project "big=$RUNNER_TEMP/proj-big" \
+            --out "$RUNNER_TEMP/bench-out" --runs 3
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aot-bench-${{ matrix.target }}
+          path: ${{ runner.temp }}/bench-out/
+          retention-days: 7
+          if-no-files-found: warn
