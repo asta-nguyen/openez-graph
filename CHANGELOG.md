@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Standalone executables are built with Bun 1.5.0, pinned in every workflow so a new Bun release no longer changes the build on its own, and with `--trim`, which keeps them near their Bun 1.4 size (Bun 1.5 makes them about 50% bigger).
+
 ## [1.11.0] - 2026-12-21
 
 ### Security

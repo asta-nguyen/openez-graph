@@ -167,6 +167,9 @@ execFileSync(
   [
     "build",
     "--compile",
+    // Bun 1.5 executables are ~50% bigger; --trim drops unused runtime parts and keeps them at the 1.4 size.
+    // A removed API throws ERR_FEATURE_REMOVED at run time. Bun 1.4 ignores the flag.
+    "--trim",
     `--target=${bunTarget}`,
     "--define",
     `__OPENEZ_BUILD_ID__=${JSON.stringify(buildId)}`,
