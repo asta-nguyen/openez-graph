@@ -1,0 +1,306 @@
+/// One index run: find the files that changed, cut them up, and write them, one batch at a time.
+namespace openez.index
+
+/// Another process may take the workspace over this long after the last sign of life.
+const LEASE_SECONDS: i64 = 60
+const REFRESH_MS: i64 = 15000
+const BATCH_FILES: u64 = 2000
+const BATCH_BYTES: u64 = 33554432
+/// Within a batch, one part is parsed on the other cores while the part before it is written.
+const PART_FILES: u64 = 256
+const PART_BYTES: u64 = 4194304
+/// `sha256('{"targetTokens":1024,"overlapTokens":128}')`: other chunk sizes mean chunking again.
+const CHUNKING: str = "{\"targetTokens\":1024,\"overlapTokens\":128}"
+pub const VERSION: str = "1.11.0"
+
+pub struct Skipped { pub path: str, pub bytes: u64, pub limit: u64 }
+
+pub struct Summary {
+    pub workspace: str,
+    pub scanned: u64,
+    pub updated: u64,
+    pub chunks: u64,
+    pub max_file_bytes: u64,
+    pub max_code_bytes: u64,
+    pub skipped: Vec<Skipped>,
+}
+
+pub fn Summary.write(s: Summary, mut w: std.json.Writer) {
+    w.begin_object()
+    w.field_str("workspaceId", s.workspace)
+    w.field_u64("filesScanned", s.scanned)
+    w.field_u64("filesUpdated", s.updated)
+    w.field_u64("chunksWritten", s.chunks)
+    w.field_u64("embeddingsWritten", 0)
+    w.field_u64("embeddingFailures", 0)
+    w.field_u64("maxFileBytes", s.max_file_bytes)
+    w.field_u64("maxCodeFileBytes", s.max_code_bytes)
+    w.key("skippedLargeFiles")
+    w.begin_array()
+    for f in s.skipped { w.begin_object(); w.field_str("path", f.path); w.field_u64("bytes", f.bytes); w.field_u64("limit", f.limit); w.end_object() }
+    w.end_array()
+    w.end_object()
+}
+
+/// The claim on a workspace while a run is under way.
+struct Lease {
+    reg: openez.db.Db,
+    id: str,
+    owner: str,
+    renewed_ms: i64,
+    dirty: bool,
+    /// Writes are in the fast mode, to be set back at the end.
+    fast: bool,
+    /// Prints how far the run is, for `openez reindex`.
+    talk: bool,
+    files: u64,
+}
+
+fn Lease.say(l: Lease, percent: u64, what: str) needs { std.sys.Stdio } { if l.talk { let _ = try std.sys.Stdio.write_out("[$percent%] $what\n") } }
+
+/// How far a step is on its way from `from` percent, when the whole step is worth `span`.
+fn Lease.part(l: Lease, from: u64, span: u64, done: u64) -> u64 { std.num.min(from + (done * span * 2 + l.files) / (l.files * 2), from + span) }
+
+fn claim(reg: openez.db.Db, id: str, talk: bool) -> Lease needs { openez.db.Sqlite, std.sys.Clock, std.sys.Random } fails { openez.Fail } {
+    let owner = openez.clock.new_id()?
+    let now = openez.clock.now()
+    let n = openez.db.change(reg, "UPDATE workspaces SET status = 'indexing', indexing_status = 'running', index_build_owner = ?, index_lease_expires_at = ?, last_error = '', updated_at = ? WHERE id = ? AND (indexing_status != 'running' OR index_lease_expires_at IS NULL OR index_lease_expires_at < ?)",
+        [.Text(owner.clone()), .Text(openez.clock.in_seconds(LEASE_SECONDS)), .Text(now.clone()), .Text(id.clone()), .Text(now)])?
+    if n == 0 { fail openez.Fail { message: "Workspace '$id' is already being indexed" } }
+    Lease { reg, id: id.clone(), owner, renewed_ms: openez.clock.now_ms(), dirty: false, fast: false, talk, files: 0 }
+}
+
+/// Renews the claim, at most every 15 seconds unless `now`; stops the run when it was lost.
+fn Lease.renew(mut l: Lease, now: bool) needs { openez.db.Sqlite, std.sys.Clock } fails { openez.Fail } {
+    let ms = openez.clock.now_ms()
+    if !now && ms - l.renewed_ms < REFRESH_MS { return }
+    let n = openez.db.change(l.reg, "UPDATE workspaces SET index_lease_expires_at = ?, updated_at = ? WHERE id = ? AND indexing_status = 'running' AND index_build_owner = ?",
+        [.Text(openez.clock.in_seconds(LEASE_SECONDS)), .Text(openez.clock.now()), .Text(l.id.clone()), .Text(l.owner.clone())])?
+    if n == 0 { fail openez.Fail { message: "Indexing lease lost for workspace '${l.id}'" } }
+    l.renewed_ms = ms
+}
+
+fn Lease.release(l: Lease, error: str) needs { openez.db.Sqlite, std.sys.Clock } fails { openez.Fail } {
+    openez.db.run(l.reg, "UPDATE workspaces SET status = 'error', indexing_status = 'failed', index_build_owner = NULL, index_lease_expires_at = NULL, last_error = ?, updated_at = ? WHERE id = ? AND indexing_status = 'running' AND index_build_owner = ?",
+        [.Text(error.clone()), .Text(openez.clock.now()), .Text(l.id.clone()), .Text(l.owner.clone())])?
+}
+
+/// The call graph no longer matches the files; the next graph question builds it again.
+fn invalidate_graph(reg: openez.db.Db, id: str) needs { openez.db.Sqlite, std.sys.Clock } fails { openez.Fail } {
+    openez.db.run(reg, "UPDATE workspaces SET index_generation = index_generation + 1, graph_status = CASE WHEN graph_status = 'running' THEN 'running' ELSE 'pending' END, updated_at = ? WHERE id = ?",
+        [.Text(openez.clock.now()), .Text(id.clone())])?
+}
+
+/// Marks the index as changed, once a run.
+fn Lease.touch(mut l: Lease) needs { openez.db.Sqlite, std.sys.Clock } fails { openez.Fail } {
+    if !l.dirty { invalidate_graph(l.reg, l.id)? }
+    l.dirty = true
+}
+
+fn Lease.speed_up(mut l: Lease, db: openez.db.Db) needs { openez.db.Sqlite } fails { openez.Fail } {
+    if !l.fast { openez.store.bulk_mode(db, true)? }
+    l.fast = true
+}
+
+struct Task { path: str, info: openez.languages.Info, text: str, hash: str, size: u64, mtime_ms: i64, old: Option<str> }
+
+pub fn run(reg: openez.workspace.Registry, w: openez.workspace.Workspace, full: bool, talk: bool = false) -> Summary
+    needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { openez.Fail } {
+    let lease = claim(reg.db, w.id, talk)?
+    try { hold(reg, w, full, mut lease)? } catch {
+        openez.Fail { message } => {
+            // Readers must not take a graph built from the half-written index for a current one.
+            if lease.dirty { let _ = try invalidate_graph(reg.db, w.id) }
+            let _ = try lease.release(message)
+            fail openez.Fail { message }
+        }
+    }
+}
+
+fn hold(reg: openez.workspace.Registry, w: openez.workspace.Workspace, full: bool, mut lease: Lease) -> Summary
+    needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { openez.Fail } {
+    openez.workspace.write_hint(w)?
+    let db = openez.store.open(w.root)?
+    defer openez.db.close(db)
+    let run = openez.clock.new_id()?
+    if full { lease.speed_up(db)?; openez.store.reset(db)?; lease.touch()? }
+    // A newer parser finds more even in files that did not change.
+    if openez.store.meta(db, "graph_parser_versions")? != openez.parse.GRAPH {
+        lease.touch()?
+        openez.store.set_meta(db, "graph_parser_versions", openez.parse.GRAPH)?
+    }
+    openez.db.run(db, "INSERT INTO index_runs (id, mode, status, files_scanned, files_updated, chunks_written, embeddings_written, started_at) VALUES (?, ?, 'running', 0, 0, 0, 0, ?)",
+        [.Text(run.clone()), .Text(if full { "full" } else { "incremental" }), .Text(openez.clock.now())])?
+    let s = Summary { workspace: w.id.clone(), scanned: 0, updated: 0, chunks: 0, max_file_bytes: openez.workspace.max_file_bytes(reg)?, max_code_bytes: openez.workspace.max_code_bytes(reg)?, skipped: [] }
+    let error = try { update(db, w, full, mut lease, mut s)?; "" } catch { openez.Fail { message } => message }
+    if lease.fast { let _ = try openez.store.bulk_mode(db, false) }
+    openez.db.run(db, "UPDATE index_runs SET finished_at = ?, status = ?, files_scanned = ?, files_updated = ?, chunks_written = ?, embeddings_written = 0, error_message = ? WHERE id = ?",
+        [.Text(openez.clock.now()), .Text(if error.is_empty() { "completed" } else { "failed" }), .Int(s.scanned.to_i64()), .Int(s.updated.to_i64()), .Int(s.chunks.to_i64()), if error.is_empty() { .Null } else { .Text(error.clone()) }, .Text(run)])?
+    if !error.is_empty() { fail openez.Fail { message: error } }
+    s.skipped.sort_by { (a: Skipped, b: Skipped) -> Ordering => openez.text.locale_cmp(a.path, b.path) }
+    lease.say(98, "Finalizing index run...")
+    let now = openez.clock.now()
+    openez.db.run(reg.db, "UPDATE workspaces SET status = 'indexed', indexing_status = 'completed', last_indexed_at = ?, document_count = ?, chunk_count = ?, node_count = ?, edge_count = ?, last_error = '', index_build_owner = NULL, index_lease_expires_at = NULL, updated_at = ? WHERE id = ? AND indexing_status = 'running' AND index_build_owner = ?",
+        [.Text(now.clone()), .Int(openez.store.count_rows(db, "documents")?), .Int(openez.store.count_rows(db, "chunks")?), .Int(openez.store.count_rows(db, "graph_nodes")?), .Int(openez.store.count_rows(db, "graph_edges")?), .Text(now), .Text(w.id.clone()), .Text(lease.owner.clone())])?
+    lease.say(100, "Index complete")
+    s
+}
+
+fn update(db: openez.db.Db, w: openez.workspace.Workspace, full: bool, mut lease: Lease, mut s: Summary)
+    needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { openez.Fail } {
+    let table = openez.languages.Table.new()
+    lease.say(5, "Scanning workspace files...")
+    let files: Vec<openez.scan.File> = []
+    for f in openez.scan.files(w.root, w.include, w.exclude) {
+        let limit = if table.infer(f.path).kind is .Code { s.max_code_bytes } else { s.max_file_bytes }
+        if f.size.to_u64() > limit { s.skipped.push(Skipped { path: f.path.clone(), bytes: f.size.to_u64(), limit }); continue }
+        files.push(f.clone())
+    }
+    lease.renew(true)?
+    lease.files = files.len()
+    if files.is_empty() { lease.say(100, "No files matched the workspace filters") } else { lease.say(10, "Queued ${files.len()} file(s) for indexing") }
+
+    let known = openez.store.documents(db)?
+    let gone: Vec<str> = []
+    let here = Set.new<str>()
+    for f in files { here.insert(f.path.clone()) }
+    for d in known.values_view() { if !here.contains(d.path) { gone.push(d.id.clone()) } }
+    if !gone.is_empty() { openez.store.remove(db, gone)?; lease.touch()? }
+
+    let chunking = openez.chunks.hash(CHUNKING)
+    let again = full || openez.store.meta(db, "chunking_fingerprint")? != chunking
+    let new_components = openez.store.meta(db, "component_parser_version")? != openez.parse.COMPONENT
+    let tasks: Vec<Task> = []
+    let bytes: u64 = 0
+    for f in files {
+        lease.renew(false)?
+        let info = table.infer(f.path)
+        let reparse = again || (new_components && openez.parse.reads_components(info.language))
+        let old = known.lookup_str(f.path)
+        if old is .Some(d) { if !reparse && d.mtime_ms == f.mtime_ms && d.size == f.size.to_u64() { s.scanned = s.scanned + 1; continue } }
+        let limit = if info.kind is .Code { s.max_code_bytes } else { s.max_file_bytes }
+        let raw = try { std.sys.Fs.read_regular_bounded("${w.root}/${f.path}", limit)? } catch {
+            std.sys.IoError { kind, .. } => {
+                // It grew past the limit since the scan: treated as if the scan had skipped it.
+                let size = try { std.sys.Fs.stat("${w.root}/${f.path}")?.len } catch { std.sys.IoError { .. } => 0 }
+                if size <= limit { fail openez.Fail { message: "Cannot read ${f.path}: ${kind.message()}" } }
+                s.skipped.push(Skipped { path: f.path.clone(), bytes: size, limit })
+                if old is .Some(d) { openez.store.remove(db, [d.id.clone()])?; lease.touch()? }
+                continue
+            }
+        }
+        s.scanned = s.scanned + 1
+        let text = std.text.from_utf8_lossy(raw)
+        let hash = openez.chunks.hash(text)
+        if old is .Some(d) {
+            if !reparse && d.hash == hash {
+                openez.db.run(db, "UPDATE documents SET updated_at = ?, absolute_path = ?, size_bytes = ?, mtime_ms = ? WHERE id = ?",
+                    [.Text(openez.clock.now()), .Text("${w.root}/${f.path}"), .Int(f.size), .Int(f.mtime_ms), .Text(d.id.clone())])?
+                continue
+            }
+        }
+        if !tasks.is_empty() && (tasks.len() >= BATCH_FILES || bytes + f.size.to_u64() > BATCH_BYTES) {
+            write(db, w.root, move tasks, mut lease, mut s)?
+            tasks = []
+            bytes = 0
+        }
+        bytes = bytes + f.size.to_u64()
+        tasks.push(Task { path: f.path.clone(), info, text, hash, size: f.size.to_u64(), mtime_ms: f.mtime_ms, old: if old is .Some(d) { .Some(d.id.clone()) } else { .None } })
+    }
+    if !tasks.is_empty() { write(db, w.root, move tasks, mut lease, mut s)? }
+    if openez.store.meta(db, "chunking_fingerprint")? != chunking { openez.store.set_meta(db, "chunking_fingerprint", chunking)? }
+    if new_components { openez.store.set_meta(db, "component_parser_version", openez.parse.COMPONENT)? }
+    if openez.store.meta(db, "openez_version")? != VERSION { openez.store.set_meta(db, "openez_version", VERSION)? }
+}
+
+/// A chunk as it goes into the database. Counting tokens and hashing cost as much as parsing, so
+/// they happen with it, on all cores.
+struct Row { title: Option<str>, content: str, tokens: i64, hash: str, metadata: str, words: str }
+
+struct Ready { rows: Vec<Row>, symbols: str, imports: str, calls: str, called: str, version: str }
+
+fn prepare(t: Task) -> Ready needs { openez.tree.Ts } {
+    let p = openez.parse.file(t.info, t.path, t.text)
+    let rows: Vec<Row> = []
+    for c in p.chunks {
+        rows.push(Row { title: c.heading.clone(), content: c.content.clone(), tokens: openez.chunks.tokens(c.content).to_i64(), hash: openez.chunks.hash(c.content), metadata: c.metadata(), words: c.search_body() })
+    }
+    Ready { rows, symbols: p.code.symbols_json(), imports: p.code.imports_json(), calls: p.code.calls_json(), called: p.code.called_json(), version: p.version.clone() }
+}
+
+/// Where the part of `tasks` that starts at `from` ends.
+fn part_end(tasks: [Task], from: u64) -> u64 {
+    let end = from
+    let bytes: u64 = 0
+    while end < tasks.len() && end - from < PART_FILES && (end == from || bytes + tasks[end].size <= PART_BYTES) {
+        bytes = bytes + tasks[end].size
+        end = end + 1
+    }
+    end
+}
+
+/// Parses a batch and writes it in one transaction, so a run that stops keeps whole batches only.
+fn write(db: openez.db.Db, root: str, move tasks: Vec<Task>, mut lease: Lease, mut s: Summary)
+    needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { openez.Fail } {
+    let done = s.updated + tasks.len()
+    lease.say(lease.part(10, 40, done), "Parsing $done/${lease.files} files...")
+    lease.renew(true)?
+    lease.speed_up(db)?
+    lease.touch()?
+    openez.store.transaction(db) {
+        openez.store.drop_triggers(db)?
+        let old = false
+        for t in tasks { if t.old is .Some(id) { openez.store.clear(db, id, t.path)?; old = true } }
+        // A search row outlives its chunk while the triggers are down.
+        if old { openez.store.sweep(db)? }
+        let now = openez.clock.now()
+        let ms = openez.clock.now_ms()
+        let ids = openez.clock.ids()?
+        let doc = openez.db.prepare(db, "INSERT INTO documents (id, path, absolute_path, kind, language, content_hash, size_bytes, mtime_ms, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9) ON CONFLICT(id) DO UPDATE SET absolute_path = ?3, kind = ?4, language = ?5, content_hash = ?6, size_bytes = ?7, mtime_ms = ?8, updated_at = ?9")?
+        defer doc.close()
+        let chunk = openez.db.prepare(db, "INSERT INTO chunks (id, document_id, chunk_index, heading, content, token_count, content_hash, metadata, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)")?
+        defer chunk.close()
+        let fts = openez.db.prepare(db, "INSERT INTO chunks_fts (chunk_id, path, heading, language, search_text) VALUES (?, ?, ?, ?, ?)")?
+        defer fts.close()
+        // Not `INSERT OR REPLACE`: its savepoint makes the search table write out its buffer, once per file.
+        let cache = openez.db.prepare(db, "INSERT INTO parsed_documents (document_id, content_hash, symbols, imports, calls, called_identifiers, parser_version, parsed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")?
+        defer cache.close()
+        let from: u64 = 0
+        let to = part_end(tasks, 0)
+        let parsed = std.tasks.par_map_dynamic(tasks[..to], 1) { t => prepare(t) }
+        while from < to {
+            let after = part_end(tasks, to)
+            parsed = scope {
+                let next = fork { std.tasks.par_map_dynamic(tasks[to..after], 1) { t => prepare(t) } }
+                let error = try {
+                    for i in from..to {
+                        let t = tasks[i]
+                        let p = parsed[i - from]
+                        let id = if t.old is .Some(id) { id.clone() } else { ids.next() }
+                        let language: openez.db.Arg = if t.info.language.is_empty() { .Null } else { .Text(t.info.language.clone()) }
+                        let _ = doc.run([.Text(id.clone()), .Text(t.path.clone()), .Text("$root/${t.path}"), .Text(t.info.kind.name()), language, .Text(t.hash.clone()), .Int(t.size.to_i64()), .Int(t.mtime_ms), .Text(now.clone())])?
+                        for k in 0..p.rows.len() {
+                            let r = p.rows[k]
+                            let chunk_id = ids.next()
+                            let heading: openez.db.Arg = if r.title is .Some(h) { .Text(h.clone()) } else { .Null }
+                            let _ = chunk.run([.Text(chunk_id.clone()), .Text(id.clone()), .Int(k.to_i64()), heading, .Text(r.content.clone()), .Int(r.tokens), .Text(r.hash.clone()), .Text(r.metadata.clone()), .Text(now.clone())])?
+                            let _ = fts.run([.Text(chunk_id), .Text(t.path.clone()), .Text(if r.title is .Some(h) { h.clone() } else { "" }), .Text(t.info.language.clone()), .Text(r.words.clone())])?
+                        }
+                        let _ = cache.run([.Text(id), .Text(t.hash.clone()), .Text(p.symbols.clone()), .Text(p.imports.clone()), .Text(p.calls.clone()), .Text(p.called.clone()), .Text(p.version.clone()), .Int(ms)])?
+                        s.updated = s.updated + 1
+                        s.chunks = s.chunks + p.rows.len()
+                    }
+                    ""
+                } catch { openez.Fail { message } => message }
+                let ready = std.tasks.Task.join_ok(move next)
+                if !error.is_empty() { fail openez.Fail { message: error } }
+                ready
+            }
+            from = to
+            to = after
+            lease.renew(false)?
+        }
+        openez.store.restore_triggers(db)?
+    }?
+    lease.say(lease.part(50, 45, s.updated), "Writing ${s.updated}/${lease.files}...")
+}

@@ -1,0 +1,23 @@
+/// Lower-rank rules: `~pattern` lines in `.openezignore`. A matching path stays in the results but
+/// comes after every other one. The deepest match decides: a file's own beats its folder's.
+namespace openez.rank
+
+pub struct Rules { priv rules: Vec<openez.ignore.Rule> }
+
+pub fn load(root: str) -> Rules needs { std.sys.Fs } { Rules { rules: openez.ignore.read(root).lower } }
+
+pub fn parse(text: str) -> Rules { Rules { rules: openez.ignore.split(text).lower } }
+
+pub fn Rules.is_empty(r: Rules) -> bool { r.rules.is_empty() }
+
+pub fn Rules.is_lowered(r: Rules, path: str) -> bool {
+    if r.rules.is_empty() { return false }
+    if openez.ignore.last_match(r.rules, path, false) is .Some(own) { return own }
+    let dir = path.clone()
+    while true {
+        let at = dir.rfind("/") ?? return false
+        dir = dir[..at].clone()
+        if openez.ignore.last_match(r.rules, dir, true) is .Some(own) { return own }
+    }
+    false
+}

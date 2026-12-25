@@ -1,0 +1,683 @@
+/// Questions that follow the graph over many edges: what a change reaches, which tests cover it, and
+/// how one symbol reaches another. The Blood port of `packages/core/src/graph-analysis.ts`.
+namespace openez.impact
+
+/// A hub symbol must not make a walk run away.
+const MAX_NODES: u64 = 20000
+/// A common name matches many symbols; only this many are used.
+const MAX_SEEDS: u64 = 20
+/// Ways into each node that are kept to rebuild paths, and how many paths are counted.
+const MAX_WAYS: u64 = 64
+const MAX_PATHS: u64 = 1000
+const BATCH: u64 = 500
+const EDGES: [str; 3] = ["calls", "extends", "implements"]
+
+/// A symbol, a whole file, or the top-level code of a file.
+@derive(Copy, Eq)
+pub enum What { Symbol, File, Module }
+
+pub struct Node { pub what: What, pub label: str, pub path: str, pub first: Option<i64> = .None, pub last: Option<i64> = .None, pub kind: str = "" }
+
+/// `path#label`, or the path for a file: a name the commands accept again.
+fn Node.reference(n: Node) -> str {
+    if n.what != .Symbol { place_of(n) } else if n.path.is_empty() { n.label.clone() } else { "${n.path}#${n.label}" }
+}
+
+fn place_of(n: Node) -> str { if n.path.is_empty() { n.label.clone() } else { n.path.clone() } }
+
+/// How a file shows up: as itself when it was named, as its top-level code when edges led there.
+fn Node.shown(n: Node, file: What) -> Node {
+    if n.what == .Symbol { return n.clone() }
+    Node { what: file, label: if file == .Module { "top-level code" } else { place_of(n) }, path: place_of(n) }
+}
+
+const LOAD: str = "SELECT n.id, n.type, n.label,
+      coalesce(json_extract(n.metadata, '$$.filePath'), json_extract(n.metadata, '$$.path')),
+      coalesce(json_extract(c.metadata, '$$.symbolStartLine'), json_extract(c.metadata, '$$.startLine'), json_extract(n.metadata, '$$.startLine')),
+      coalesce(json_extract(c.metadata, '$$.symbolEndLine'), json_extract(c.metadata, '$$.endLine'), json_extract(n.metadata, '$$.endLine')),
+      json_extract(n.metadata, '$$.symbolType')
+    FROM graph_nodes n LEFT JOIN chunks c ON c.id = n.ref_id WHERE n.id IN"
+
+/// Queries take at most `BATCH` values at a time.
+fn batches(count: u64) -> u64 { (count + BATCH - 1) / BATCH }
+
+fn batch(values: Vec<str>, n: u64) -> [str] from { values } { values[n * BATCH..std.num.min(values.len(), (n + 1) * BATCH)] }
+
+fn load(db: openez.db.Db, ids: Vec<str>) -> Map<str, Node> needs { openez.db.Sqlite } fails { openez.Fail } {
+    let out = Map.new<str, Node>()
+    for b in 0..batches(ids.len()) {
+        let some = batch(ids, b)
+        for r in openez.db.rows(db, "$LOAD (${openez.db.marks(some.len())})", openez.db.texts(some))? {
+            let n = Node { what: if r.text(1) == "file" { .File } else { .Symbol }, label: r.text(2), path: r.text(3), kind: r.text(6) }
+            if r.text(1) == "symbol" { n.first = r.int(4); n.last = r.int(5) }
+            out.insert(r.text(0), n)
+        }
+    }
+    out
+}
+
+fn shown_all(ids: Vec<str>, nodes: Map<str, Node>) -> Vec<Node> {
+    let out: Vec<Node> = []
+    for id in ids { if nodes.get_view_str(id) is .Some(n) { out.push(n.shown(.File)) } }
+    out
+}
+
+// ── Walking ──
+
+/// Another node of the walk, by its number, and the edge that leads there.
+struct Way { from: u64, relation: str }
+
+struct Visit { depth: u64, ways: Vec<Way> = [] }
+
+/// The nodes a walk reached, in the order it found them; `visits` has the same order as `ids`.
+struct Walk { ids: Vec<str>, at: Map<str, u64>, visits: Vec<Visit>, truncated: bool }
+
+fn Walk.add(mut w: Walk, id: str, move v: Visit) {
+    w.at.insert(id.clone(), w.ids.len())
+    w.ids.push(id.clone())
+    w.visits.push(v)
+}
+
+/// Follows edges of the given kinds breadth first, one query per layer and batch: against their
+/// direction with `back` (from a function to its callers), else along it. Every node keeps its
+/// shortest depth and up to `most_ways` ways that lead there. The walk ends with the layer that
+/// first reaches one of `goals`.
+fn walk(db: openez.db.Db, seeds: Vec<str>, back: bool, kinds: Vec<str>, max_depth: u64, most_ways: u64, goals: Vec<str>) -> Walk needs { openez.db.Sqlite } fails { openez.Fail } {
+    let w = Walk { ids: [], at: Map.new(), visits: [], truncated: false }
+    for s in seeds { if !w.at.contains_str(s) { w.add(s, Visit { depth: 0 }) } }
+    let wanted = Set.new<str>()
+    for g in goals { let _ = wanted.insert(g.clone()) }
+    let near = if back { "to_node_id" } else { "from_node_id" }
+    let far = if back { "from_node_id" } else { "to_node_id" }
+    let from: u64 = 0
+    for depth in 1..=max_depth {
+        let layer = w.ids[from..].to_vec()
+        if layer.is_empty() || w.truncated || (layer.view_of().any { id => wanted.contains_str(id) }) { break }
+        from = w.ids.len()
+        for b in 0..batches(layer.len()) {
+            let some = batch(layer, b)
+            let args = openez.db.texts(some)
+            args.append_move(openez.db.texts(kinds))
+            let sql = "SELECT $near, $far, type FROM graph_edges WHERE $near IN (${openez.db.marks(some.len())}) AND type IN (${openez.db.marks(kinds.len())}) ORDER BY rowid"
+            for r in openez.db.rows(db, sql, args)? {
+                let way = Way { from: w.at.lookup_str(r.text(0)) ?? 0, relation: r.text(2) }
+                let id = r.text(1)
+                if w.at.lookup_str(id) is .Some(n) {
+                    // Another shortest way into a node this layer found.
+                    let seen: view Visit = w.visits[n]
+                    if seen.depth == depth && seen.ways.len() < most_ways && !(seen.ways.view_of().any { x => x.from == way.from }) { w.visits[n].ways.push(way) }
+                } else if w.ids.len() >= MAX_NODES { w.truncated = true }
+                else { w.add(id, Visit { depth, ways: [way] }) }
+            }
+        }
+    }
+    w
+}
+
+// ── What a command starts from ──
+
+pub struct Ambiguous { pub reference: str, pub matches: u64, pub used: u64 }
+
+/// Symbols and files by name, or the symbols a git diff changes.
+pub struct Change { pub names: Vec<str> = [], pub diff: bool = false, pub scope: openez.diff.Scope = openez.diff.Scope {} }
+
+struct Seeds {
+    ids: Vec<str> = [],
+    /// Files named as such, which also affect the files that import them.
+    files: Vec<str> = [],
+    /// Files whose code outside every symbol changed.
+    top_level: Vec<str> = [],
+    changed_files: Vec<str> = [],
+    deleted: Vec<Node> = [],
+    ambiguous: Vec<Ambiguous> = [],
+    unresolved: Vec<str> = [],
+    warnings: Vec<str> = [],
+}
+
+/// A name as typed, with a path relative to the workspace.
+fn normalized(reference: str, root: str) -> str {
+    let s = openez.text.trim(reference)
+    if s.starts_with("/") {
+        let full = std.path.normalize(s)
+        if full.starts_with("$root/") && !full.starts_with("$root/..") { s = full[root.len() + 1..].clone() }
+    }
+    s = s.replace("\\", "/")
+    if s.starts_with("./") { s[2..].clone() } else { s }
+}
+
+/// `name`, `Class.method`, `path#symbol`, `path:line`, or a file, which stands for its top-level
+/// code and every symbol in it. A name that several symbols share stands for all of them.
+fn by_name(db: openez.db.Db, root: str, names: Vec<str>) -> Seeds needs { openez.db.Sqlite } fails { openez.Fail } {
+    let s = Seeds {}
+    let seen = Set.new<str>()
+    for raw in names {
+        let reference = normalized(raw, root)
+        if reference.is_empty() { continue }
+        let found = openez.graph.find(db, reference, 200)?
+        let symbols: u64 = 0
+        for n in found {
+            if !n.is_symbol { continue }
+            symbols = symbols + 1
+            if symbols <= MAX_SEEDS && seen.insert(n.id.clone()) { s.ids.push(n.id.clone()) }
+        }
+        if symbols > 1 { s.ambiguous.push(Ambiguous { reference: raw.clone(), matches: symbols, used: std.num.min(symbols, MAX_SEEDS) }) }
+        if symbols > 0 { continue }
+        found.retain { n => n.is_file }
+        if found.is_empty() { s.unresolved.push(raw.clone()) }
+        for n in found {
+            openez.text.push_new(mut s.files, n.label.clone())
+            if seen.insert(n.id.clone()) { s.ids.push(n.id.clone()) }
+            for r in openez.db.rows(db, "SELECT to_node_id FROM graph_edges WHERE from_node_id = ? AND type = 'defines'", [.Text(n.id.clone())])? {
+                if seen.insert(r.text(0)) { s.ids.push(r.text(0)) }
+            }
+        }
+    }
+    for a in s.ambiguous {
+        if a.used < a.matches { s.warnings.push("'${a.reference}' matches ${a.matches} symbols; only the first ${a.used} were used. Pass path#symbol to pick one.") }
+    }
+    s
+}
+
+fn meets_any(ranges: Vec<openez.diff.Range>, s: openez.diff.Symbol) -> bool {
+    for r in ranges { if r.meets(s.first, s.last) { return true } }
+    false
+}
+
+/// The symbols whose own lines a diff changes. The report counts the unchanged lines around a change
+/// too, so the same diff without them decides.
+fn by_diff(db: openez.db.Db, root: str, scope: openez.diff.Scope) -> Seeds needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Fs, std.sys.Process } fails { openez.Fail } {
+    let report = openez.diff.analyze(db, root, scope, 0)?
+    let exact = Map.new<str, openez.diff.File>()
+    for f in openez.diff.exact(root, scope) { exact.insert(f.path.clone(), f.clone()) }
+    let s = Seeds { warnings: report.warnings() }
+    let seen = Set.new<str>()
+    for f in report.files {
+        s.changed_files.push(f.path.clone())
+        let lines = exact.lookup_str(f.path)
+        let changed = f.symbols.clone()
+        if lines is .Some(l) { changed.retain { c => meets_any(l.now, c) } }
+        let names = Set.new<str>()
+        for c in changed { let _ = names.insert(c.name.clone()) }
+        let ranges = if lines is .Some(l) { l.now.clone() } else { f.now.clone() }
+        // A changed line outside every changed symbol: imports, constants, exports.
+        let outside = ranges.view_of().any { r => !(changed.view_of().any { c => c.first <= r.start && c.last >= r.end }) }
+        if f.change != .Deleted && outside { s.top_level.push(f.path.clone()) }
+        for o in f.old {
+            if o.change == .Deleted {
+                s.deleted.push(Node { what: .Symbol, label: o.name.clone(), path: f.path.clone(), first: .Some(o.first.to_i64()), last: .Some(o.last.to_i64()) })
+            } else if lines is .None || (lines is .Some(l) && meets_any(l.before, o)) { let _ = names.insert(o.name.clone()) }
+        }
+        if names.is_empty() { continue }
+        let args: Vec<openez.db.Arg> = [.Text(f.path.clone())]
+        args.append_move(openez.db.texts(names.items_view()))
+        let found = Set.new<str>()
+        for r in openez.db.rows(db, "SELECT id, label FROM graph_nodes WHERE type = 'symbol' AND json_extract(metadata, '$$.filePath') = ? AND label IN (${openez.db.marks(names.len())})", args)? {
+            if seen.insert(r.text(0)) { s.ids.push(r.text(0)) }
+            let _ = found.insert(r.text(1))
+        }
+        for n in names.items_view() { if !found.contains(n) { s.unresolved.push("${f.path}#$n") } }
+    }
+    if !s.deleted.is_empty() {
+        s.warnings.push("Deleted symbols have no node in the current graph, so their former callers are not traced. Search for their names to find leftover calls.")
+    }
+    s
+}
+
+fn seeds(db: openez.db.Db, root: str, c: Change) -> Seeds needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Fs, std.sys.Process } fails { openez.Fail } {
+    let names = c.names.filter { n => !openez.text.trim(n).is_empty() }
+    if !c.scope.rev.is_empty() && c.scope.staged { fail openez.Fail { message: "Cannot combine a git ref with staged changes" } }
+    if names.is_empty() && !c.diff { fail openez.Fail { message: "Pass at least one symbol or file, or use the git diff (diff, ref or staged)." } }
+    if !names.is_empty() && c.diff { fail openez.Fail { message: "Pass either symbols/files or a git diff, not both." } }
+    if c.diff { by_diff(db, root, c.scope)? } else { by_name(db, root, names)? }
+}
+
+fn is_test(path: str) -> bool { openez.graph.is_test_path(path) }
+
+fn by_test(a: bool, b: bool) -> Ordering { if a == b { .Equal } else if b { .Less } else { .Greater } }
+
+/// Files that import one of `files`, each with the file it imports.
+fn importers(db: openez.db.Db, files: Vec<str>) -> Vec<(str, str, str)> needs { openez.db.Sqlite } fails { openez.Fail } {
+    let out: Vec<(str, str, str)> = []
+    for b in 0..batches(files.len()) {
+        let some = batch(files, b)
+        let sql = "SELECT importer.id AS id, importer.label AS importer, target.label AS target
+         FROM graph_edges e
+         JOIN graph_nodes importer ON importer.id = e.from_node_id
+         JOIN graph_nodes target ON target.id = e.to_node_id
+        WHERE e.type = 'imports' AND target.type = 'file'
+          AND target.label IN (${openez.db.marks(some.len())})
+        ORDER BY importer.label"
+        for r in openez.db.rows(db, sql, openez.db.texts(some))? { out.push((r.text(0), r.text(1), r.text(2))) }
+    }
+    out
+}
+
+// ── Impact ──
+
+pub struct Hit { pub node: Node, pub depth: u64, pub via: str, pub relation: str, pub in_test: bool }
+
+pub struct FileHit { pub path: str, pub symbols: u64, pub depth: u64, pub in_test: bool }
+
+/// What impact and tests both say about the change itself.
+pub struct Start {
+    pub changed: Vec<Node>,
+    pub changed_files: Option<Vec<str>>,
+    pub deleted: Vec<Node>,
+    pub ambiguous: Vec<Ambiguous>,
+    pub unresolved: Vec<str>,
+    pub warnings: Vec<str>,
+}
+
+fn start_of(move s: Seeds, move changed: Vec<Node>, diff: bool, stopped: str) -> Start {
+    if !stopped.is_empty() { s.warnings.push(stopped.clone()) }
+    Start { changed, changed_files: if diff { .Some(s.changed_files) } else { .None }, deleted: s.deleted, ambiguous: s.ambiguous, unresolved: s.unresolved, warnings: s.warnings }
+}
+
+fn some_unused(list: Vec<Ambiguous>) -> bool { list.view_of().any { a => a.used < a.matches } }
+
+pub struct Impact {
+    pub start: Start,
+    pub depth: u64,
+    pub total: u64,
+    /// How many hits each depth has, closest first.
+    pub by_depth: Vec<(u64, u64)>,
+    pub hits: Vec<Hit>,
+    pub files: Vec<FileHit>,
+    pub truncated: bool,
+}
+
+/// Everything within `depth` hops that a change can break: callers of the changed symbols, their
+/// callers, and subtypes. Each node is listed once, with the node it was reached from.
+pub fn impact(db: openez.db.Db, root: str, change: Change, depth: u64, limit: u64, edges: Vec<str>) -> Impact needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Fs, std.sys.Process } fails { openez.Fail } {
+    let kinds = edge_kinds(edges, EDGES)?
+    let s = seeds(db, root, change)?
+    let w = walk(db, s.ids, true, kinds, depth, 1, [])?
+    let nodes = load(db, w.ids)?
+    let hits: Vec<Hit> = []
+    for i in s.ids.len()..w.ids.len() {
+        let way: view Way = w.visits[i].ways[0]
+        let .Some(n) = nodes.get_view_str(w.ids[i]) else { continue }
+        let .Some(to) = nodes.get_view_str(w.ids[way.from]) else { continue }
+        hits.push(Hit { node: n.shown(.Module), depth: w.visits[i].depth, via: to.reference(), relation: way.relation.clone(), in_test: is_test(n.path) })
+    }
+    // An import is not a chain of calls, so importers count one hop only.
+    let sources = s.files.clone()
+    for f in s.top_level { openez.text.push_new(mut sources, f.clone()) }
+    for r in importers(db, sources)? {
+        if w.at.contains_str(r.0) { continue }
+        w.add(r.0, Visit { depth: 1 })
+        hits.push(Hit { node: Node { what: .File, label: r.1.clone(), path: r.1.clone() }, depth: 1, via: r.2.clone(), relation: "imports", in_test: is_test(r.1) })
+    }
+    if !s.top_level.is_empty() {
+        let known = Set.new<str>()
+        for id in s.ids { let _ = known.insert(id.clone()) }
+        let more: Vec<str> = []
+        for r in openez.db.rows(db, "SELECT id FROM graph_nodes WHERE type = 'file' AND label IN (${openez.db.marks(s.top_level.len())})", openez.db.texts(s.top_level))? {
+            if known.insert(r.text(0)) { more.push(r.text(0)) }
+        }
+        for n in load(db, more)?.entries() { nodes.insert(n.0.clone(), n.1.clone()) }
+        s.ids.append_move(more)
+    }
+    hits.sort_by { (a: Hit, b: Hit) -> Ordering =>
+        a.depth.cmp(b.depth).then(by_test(a.in_test, b.in_test)).then(openez.text.locale_cmp(a.node.path, b.node.path))
+            .then((a.node.first ?? 0).cmp(b.node.first ?? 0)).then(openez.text.locale_cmp(a.node.label, b.node.label))
+    }
+
+    let by_depth: Vec<(u64, u64)> = []
+    let files: Vec<FileHit> = []
+    let slots = Map.new<str, u64>()
+    for h in hits {
+        if by_depth.is_empty() || by_depth[by_depth.len() - 1].0 != h.depth { by_depth.push((h.depth, 0)) }
+        let last = by_depth.len() - 1
+        by_depth[last] = (h.depth, by_depth[last].1 + 1)
+        if h.node.path.is_empty() { continue }
+        let n = slots.ensure(h.node.path.clone(), files.len())
+        if n == files.len() { files.push(FileHit { path: h.node.path.clone(), symbols: 0, depth: h.depth, in_test: h.in_test }) }
+        files[n].symbols = files[n].symbols + 1
+    }
+    files.sort_by { (a: FileHit, b: FileHit) -> Ordering =>
+        a.depth.cmp(b.depth).then(by_test(a.in_test, b.in_test)).then(b.symbols.cmp(a.symbols)).then(openez.text.locale_cmp(a.path, b.path))
+    }
+    let total = hits.len()
+    hits.truncate(limit)
+    files.truncate(limit)
+    let changed = shown_all(s.ids, nodes)
+    Impact {
+        depth, total, by_depth, hits, files, truncated: w.truncated || total > limit || some_unused(s.ambiguous),
+        start: start_of(s, changed, change.diff, if w.truncated { "The walk stopped after $MAX_NODES nodes; lower depth or name a narrower symbol." } else { "" }),
+    }
+}
+
+/// The edge kinds to follow: `given`, or the usual ones.
+fn edge_kinds(given: Vec<str>, usual: [str]) -> Vec<str> fails { openez.Fail } {
+    let unknown = given.filter { k => !openez.text.listed(" calls extends implements imports mentions ", k) }
+    if !unknown.is_empty() { fail openez.Fail { message: "Unknown edge type: ${std.text.join(unknown, ", ")}. Use calls, extends, implements, imports, mentions." } }
+    let out: Vec<str> = []
+    for k in given { openez.text.push_new(mut out, k.clone()) }
+    if out.is_empty() { usual.to_vec() } else { out }
+}
+
+// ── Tests ──
+
+/// Why a test file is listed: it changed, its code calls the change, or it imports a changed file.
+@derive(Copy, Eq)
+pub enum Reason { Changed, Calls, Imports }
+
+pub fn Reason.name(r: Reason) -> str { match r { .Changed => "changed", .Calls => "calls", .Imports => "imports" } }
+
+fn Reason.rank(r: Reason) -> u64 { match r { .Changed => 0, .Calls => 1, .Imports => 2 } }
+
+pub struct TestFile {
+    pub path: str,
+    pub reason: Reason,
+    pub depth: u64 = 0,
+    /// Test functions that reach the change, with their first line.
+    pub cases: Vec<(str, Option<i64>)> = [],
+    /// One shortest way from the test to the change.
+    pub chain: Vec<str> = [],
+}
+
+pub struct Tests { pub start: Start, pub depth: u64, pub total: u64, pub tests: Vec<TestFile>, pub truncated: bool }
+
+/// The test files to run for a change. `imports` adds those that only import a changed file, because
+/// calls through an interface are not in the graph.
+pub fn tests(db: openez.db.Db, root: str, change: Change, depth: u64, limit: u64, imports: bool) -> Tests needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Fs, std.sys.Process } fails { openez.Fail } {
+    let s = seeds(db, root, change)?
+    let w = walk(db, s.ids, true, EDGES.to_vec(), depth, 1, [])?
+    let nodes = load(db, w.ids)?
+    let paths = Set.new<str>()
+    for f in s.changed_files { let _ = paths.insert(f.clone()) }
+    for f in s.files { let _ = paths.insert(f.clone()) }
+    for id in s.ids { if nodes.get_view_str(id) is .Some(n) && !n.path.is_empty() { let _ = paths.insert(n.path.clone()) } }
+
+    let out: Vec<TestFile> = []
+    let slots = Map.new<str, u64>()
+    let sources: Vec<str> = []
+    for p in paths.items_view() {
+        if !is_test(p) { sources.push(p.clone()); continue }
+        slots.insert(p.clone(), out.len())
+        out.push(TestFile { path: p.clone(), reason: .Changed })
+    }
+    // Visits are in order of depth already.
+    let reached: Vec<(u64, str)> = []
+    for i in s.ids.len()..w.ids.len() {
+        if nodes.get_view_str(w.ids[i]) is .Some(n) && is_test(n.path) { reached.push((i, n.path.clone())) }
+    }
+    for r in reached {
+        let i = r.0
+        let slot = slots.ensure(r.1.clone(), out.len())
+        if slot == out.len() { out.push(TestFile { path: r.1.clone(), reason: .Calls, depth: w.visits[i].depth, chain: chain(w, nodes, i) }) }
+        if out[slot].reason != .Calls { continue }
+        if nodes.get_view_str(w.ids[i]) is .Some(n) && n.what == .Symbol { out[slot].cases.push((n.label.clone(), n.first)) }
+    }
+    if imports {
+        for r in importers(db, sources)? {
+            if is_test(r.1) && slots.ensure(r.1.clone(), out.len()) == out.len() { out.push(TestFile { path: r.1.clone(), reason: .Imports }) }
+        }
+    }
+    out.sort_by { (a: TestFile, b: TestFile) -> Ordering =>
+        a.reason.rank().cmp(b.reason.rank()).then(a.depth.cmp(b.depth)).then(openez.text.locale_cmp(a.path, b.path))
+    }
+    for t in mut out { t.cases.sort_by { (a: (str, Option<i64>), b: (str, Option<i64>)) -> Ordering => (a.1 ?? 0).cmp(b.1 ?? 0) } }
+    let total = out.len()
+    out.truncate(limit)
+    let changed = shown_all(s.ids, nodes)
+    Tests {
+        depth, total, tests: out, truncated: w.truncated || total > limit || some_unused(s.ambiguous),
+        start: start_of(s, changed, change.diff, if w.truncated { "The walk stopped after $MAX_NODES nodes." } else { "" }),
+    }
+}
+
+/// The way from a node back to the change.
+fn chain(w: Walk, nodes: Map<str, Node>, from: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let i = from
+    while true {
+        if nodes.get_view_str(w.ids[i]) is .Some(n) { out.push(n.reference()) }
+        if w.visits[i].ways.is_empty() { return out }
+        i = w.visits[i].ways[0].from
+    }
+    out
+}
+
+// ── Path ──
+
+/// One symbol of a path, and how it reaches the next one.
+pub struct Step { pub node: Node, pub relation: str = "", pub line: Option<i64> = .None }
+
+pub struct Path {
+    pub from: Vec<Node>,
+    pub to: Vec<Node>,
+    pub found: bool = false,
+    pub length: u64 = 0,
+    pub paths: Vec<Vec<Step>> = [],
+    /// Shortest paths found, of which `paths` holds the first few.
+    pub total: u64 = 0,
+    /// The length of a path the other way, when there is none this way.
+    pub reverse: Option<u64> = .None,
+    pub max_depth: u64,
+    pub ambiguous: Vec<Ambiguous>,
+    pub unresolved: Vec<str>,
+    pub truncated: bool = false,
+    pub hint: str = "",
+}
+
+/// The shortest ways `from` reaches `to` over call edges. Any symbol with the name can start or end
+/// a path. Without one, says whether `to` reaches `from`.
+pub fn path(db: openez.db.Db, mut files: openez.source.Reader, from: str, to: str, max_depth: u64, limit: u64, edges: Vec<str>) -> Path needs { openez.db.Sqlite, std.sys.Fs } fails { openez.Fail } {
+    let kinds = edge_kinds(edges, ["calls"])?
+    let source = by_name(db, files.root, [from.clone()])?
+    let target = by_name(db, files.root, [to.clone()])?
+    let ends = source.ids.clone()
+    ends.append_cloned(target.ids)
+    let known = load(db, ends)?
+    let p = Path { from: shown_all(source.ids, known), to: shown_all(target.ids, known), max_depth, ambiguous: source.ambiguous.clone(), unresolved: source.unresolved.clone() }
+    p.ambiguous.append_cloned(target.ambiguous)
+    p.unresolved.append_cloned(target.unresolved)
+    if !p.unresolved.is_empty() { p.hint = "Check the names with code_query, or pass path#symbol."; return p }
+
+    // A symbol both names stand for is no answer unless they stand for the same symbols.
+    let starts = source.ids.clone()
+    let goals = without(target.ids, source.ids)
+    if goals.is_empty() {
+        let others = without(source.ids, target.ids)
+        if !others.is_empty() { starts = others }
+        goals = target.ids.clone()
+    }
+    let w = walk(db, starts, false, kinds, max_depth, MAX_WAYS, goals)?
+    p.truncated = w.truncated
+    let reached: Vec<u64> = []
+    for g in goals { if w.at.lookup_str(g) is .Some(i) { reached.push(i) } }
+    if reached.is_empty() {
+        let back = walk(db, goals, false, kinds, max_depth, 1, starts)?
+        for s in starts {
+            if back.at.lookup_str(s) is .Some(i) { p.reverse = .Some(std.num.min(p.reverse ?? back.visits[i].depth, back.visits[i].depth)) }
+        }
+        if p.reverse is .Some(_) { p.hint = "No path from '$from' to '$to', but '$to' reaches '$from'. Swap them to see that path."; return p }
+        p.truncated = w.truncated || back.truncated
+        p.hint = if p.truncated {
+            "The search stopped after $MAX_NODES nodes before finding a path, so a longer path may still exist. Lower maxDepth or name narrower symbols."
+        } else { "No path within $max_depth hops. Calls through dynamic dispatch, callbacks or unresolved imports are not in the graph." }
+        return p
+    }
+
+    p.length = w.visits[reached[0]].depth
+    for i in reached { p.length = std.num.min(p.length, w.visits[i].depth) }
+    let chains: Vec<Vec<u64>> = []
+    for i in reached { if w.visits[i].depth == p.length { ways_to(w, i, [], limit, mut chains, mut p.total) } }
+    p.found = true
+    p.truncated = p.truncated || p.total > chains.len()
+    let ids: Vec<str> = []
+    for c in chains { for i in c { ids.push(w.ids[i].clone()) } }
+    let nodes = load(db, ids)?
+    for c in chains {
+        let steps: Vec<Step> = []
+        for at in 0..c.len() {
+            let .Some(n) = nodes.get_view_str(w.ids[c[at]]) else { continue }
+            let step = Step { node: n.shown(.Module) }
+            if at + 1 < c.len() {
+                for x in w.visits[c[at + 1]].ways { if x.from == c[at] { step.relation = x.relation.clone(); break } }
+                if step.relation == "calls" && n.what == .Symbol && n.first is .Some(first) && nodes.get_view_str(w.ids[c[at + 1]]) is .Some(next) && files.load(n.path) is .Some(slot) {
+                    step.line = openez.calls.first_call(files.file(slot), openez.graph.short_name(next.label), first, n.last ?? first)
+                }
+            }
+            steps.push(step)
+        }
+        p.paths.push(steps)
+    }
+    p
+}
+
+fn without(list: Vec<str>, gone: Vec<str>) -> Vec<str> {
+    let skip = Set.new<str>()
+    for g in gone { let _ = skip.insert(g.clone()) }
+    list.filter { s => !skip.contains(s) }
+}
+
+/// Every shortest path that ends in `suffix` behind node `i`: counts up to `MAX_PATHS`, keeps `limit`.
+fn ways_to(w: Walk, i: u64, suffix: Vec<u64>, limit: u64, mut out: Vec<Vec<u64>>, mut total: u64) {
+    if total >= MAX_PATHS { return }
+    let steps: Vec<u64> = [i]
+    steps.append_cloned(suffix)
+    if w.visits[i].depth > 0 { for x in w.visits[i].ways { ways_to(w, x.from, steps, limit, mut out, mut total) }; return }
+    total = total + 1
+    if out.len() < limit { out.push(steps) }
+}
+
+// ── Writing ──
+
+fn Node.fields(n: Node, mut w: std.json.Writer) {
+    w.field_str("label", n.label)
+    if !n.path.is_empty() { w.field_str("path", n.path) }
+    if n.first is .Some(a) { w.field_i64("startLine", a) }
+    if n.last is .Some(b) && b != (n.first ?? b - 1) { w.field_i64("endLine", b) }
+    if !n.kind.is_empty() { w.field_str("kind", n.kind) }
+    if n.what != .Symbol { w.field_str("scope", if n.what == .File { "file" } else { "module" }) }
+}
+
+fn write_nodes(mut w: std.json.Writer, name: str, list: Vec<Node>) {
+    w.key(name)
+    w.begin_array()
+    for n in list { w.begin_object(); n.fields(mut w); w.end_object() }
+    w.end_array()
+}
+
+fn write_ambiguous(mut w: std.json.Writer, list: Vec<Ambiguous>) {
+    if list.is_empty() { return }
+    w.key("ambiguous")
+    w.begin_array()
+    for a in list {
+        w.begin_object()
+        w.field_str("reference", a.reference)
+        w.field_u64("matches", a.matches)
+        w.field_u64("seeded", a.used)
+        w.end_object()
+    }
+    w.end_array()
+}
+
+/// The TypeScript command lists the deleted symbols for `impact` only.
+fn Start.write(s: Start, mut w: std.json.Writer, deleted: bool) {
+    if s.changed_files is .Some(files) { openez.json.texts(mut w, "changedFiles", files) }
+    if deleted && !s.deleted.is_empty() { write_nodes(mut w, "deletedSymbols", s.deleted) }
+    write_ambiguous(mut w, s.ambiguous)
+    if !s.unresolved.is_empty() { openez.json.texts(mut w, "unresolved", s.unresolved) }
+    if !s.warnings.is_empty() { openez.json.texts(mut w, "warnings", s.warnings) }
+}
+
+pub fn Impact.write(r: Impact, mut w: std.json.Writer) {
+    w.begin_object()
+    write_nodes(mut w, "changed", r.start.changed)
+    w.field_u64("depthLimit", r.depth)
+    w.field_u64("totalAffected", r.total)
+    w.key("byDepth")
+    w.begin_array()
+    for d in r.by_depth { w.begin_object(); w.field_u64("depth", d.0); w.field_u64("count", d.1); w.end_object() }
+    w.end_array()
+    w.key("affected")
+    w.begin_array()
+    for h in r.hits {
+        w.begin_object()
+        h.node.fields(mut w)
+        w.field_u64("depth", h.depth)
+        w.field_str("via", h.via)
+        w.field_str("relation", h.relation)
+        if h.in_test { w.field_bool("test", true) }
+        w.end_object()
+    }
+    w.end_array()
+    w.key("files")
+    w.begin_array()
+    for f in r.files {
+        w.begin_object()
+        w.field_str("path", f.path)
+        w.field_u64("symbols", f.symbols)
+        w.field_u64("minDepth", f.depth)
+        if f.in_test { w.field_bool("test", true) }
+        w.end_object()
+    }
+    w.end_array()
+    w.field_bool("truncated", r.truncated)
+    r.start.write(mut w, true)
+    w.end_object()
+}
+
+pub fn Tests.write(r: Tests, mut w: std.json.Writer) {
+    w.begin_object()
+    write_nodes(mut w, "changed", r.start.changed)
+    w.field_u64("depthLimit", r.depth)
+    w.field_u64("total", r.total)
+    w.key("tests")
+    w.begin_array()
+    for t in r.tests {
+        w.begin_object()
+        w.field_str("path", t.path)
+        w.field_str("reason", t.reason.name())
+        if t.reason == .Calls { w.field_u64("depth", t.depth); openez.json.texts(mut w, "chain", t.chain) }
+        if !t.cases.is_empty() {
+            w.key("cases")
+            w.begin_array()
+            for c in t.cases {
+                w.begin_object()
+                w.field_str("label", c.0)
+                if c.1 is .Some(n) { w.field_i64("startLine", n) }
+                w.end_object()
+            }
+            w.end_array()
+        }
+        w.end_object()
+    }
+    w.end_array()
+    w.field_bool("truncated", r.truncated)
+    r.start.write(mut w, false)
+    w.end_object()
+}
+
+pub fn Path.write(r: Path, mut w: std.json.Writer) {
+    w.begin_object()
+    write_nodes(mut w, "from", r.from)
+    write_nodes(mut w, "to", r.to)
+    w.field_bool("found", r.found)
+    w.key("paths")
+    w.begin_array()
+    for steps in r.paths {
+        w.begin_array()
+        for s in steps {
+            w.begin_object()
+            s.node.fields(mut w)
+            if !s.relation.is_empty() { w.field_str("relation", s.relation) }
+            if s.line is .Some(n) { w.field_i64("callLine", n) }
+            w.end_object()
+        }
+        w.end_array()
+    }
+    w.end_array()
+    w.field_u64("maxDepth", r.max_depth)
+    w.field_bool("truncated", r.truncated)
+    write_ambiguous(mut w, r.ambiguous)
+    if !r.unresolved.is_empty() { openez.json.texts(mut w, "unresolved", r.unresolved) }
+    if r.reverse is .Some(n) { w.key("reverse"); w.begin_object(); w.field_bool("found", true); w.field_u64("length", n); w.end_object() }
+    if !r.hint.is_empty() { w.field_str("hint", r.hint) }
+    if r.found { w.field_u64("length", r.length); w.field_u64("totalPaths", r.total) }
+    w.end_object()
+}

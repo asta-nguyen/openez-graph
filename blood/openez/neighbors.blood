@@ -1,0 +1,76 @@
+/// The nodes and edges around a place in the graph.
+namespace openez.neighbors
+
+pub struct Edge { pub id: str, pub from: str, pub to: str, pub kind: str, pub weight: i64 }
+
+pub struct Near { pub nodes: Vec<openez.graph.Node>, pub edges: Vec<Edge> }
+
+/// Walks `depth` hops out from `seeds`. Each hop reads at most `limit` edges for each edge type and direction,
+/// and takes them in turn, so a type with many edges leaves room for the others. Empty `types` are all.
+pub fn walk(db: openez.db.Db, move seeds: Vec<openez.graph.Node>, depth: u64, limit: u64, types: [str]) -> Near needs { openez.db.Sqlite } fails { openez.Fail } {
+    let seen = Set.new<str>()
+    let taken = Set.new<str>()
+    let batch: Vec<str> = []
+    for s in seeds { let _ = seen.insert(s.id.clone()); batch.push(s.id.clone()) }
+    let out = Near { nodes: seeds, edges: [] }
+    for _ in 0..depth {
+        if batch.is_empty() { break }
+        let args = openez.db.texts(batch)
+        args.append_move(openez.db.texts(types))
+        args.push(.Int(limit.to_i64()))
+        let groups: Map<str, Vec<openez.db.Row>> = Map.new()
+        for column in ["to_node_id", "from_node_id"] {
+            let sql = "SELECT id, from_node_id, to_node_id, type, weight FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY type ORDER BY rowid) AS rn FROM graph_edges WHERE $column IN (${openez.db.marks(batch.len())})${if types.is_empty() { "" } else { " AND type IN (${openez.db.marks(types.len())})" }}) WHERE rn <= ? ORDER BY rn"
+            for r in openez.db.rows(db, sql, args)? { groups.push_entry("$column ${r.text(3)}", r.clone()) }
+        }
+        let next: Vec<str> = []
+        let turn: u64 = 0
+        let more = true
+        while more {
+            more = false
+            for g in groups.values_view() {
+                if turn >= g.len() { continue }
+                more = true
+                let from = g[turn].text(1)
+                let to = g[turn].text(2)
+                for id in [from.clone(), to.clone()] { if seen.insert(id.clone()) { next.push(id.clone()) } }
+                if taken.insert(g[turn].text(0)) { out.edges.push(Edge { id: g[turn].text(0), from, to, kind: g[turn].text(3), weight: g[turn].int(4) ?? 1 }) }
+            }
+            turn = turn + 1
+        }
+        out.nodes.append_move(openez.graph.by_ids(db, next)?)
+        batch = next
+    }
+    out
+}
+
+/// The nodes and edges around the node called `label`, at most `limit` edges. Nodes that no edge in
+/// the answer touches are left out, except the ones the label names.
+pub fn json(db: openez.db.Db, label: str, depth: u64, limit: u64, types: Vec<str>) -> str needs { openez.db.Sqlite } fails { openez.Fail } {
+    let kinds = types.filter { t => !t.is_empty() }
+    let seeds = openez.graph.find(db, label, limit.to_i64())?
+    let first = seeds.len()
+    let near = walk(db, seeds, depth, limit, kinds)?
+    let labels = Map.new<str, str>()
+    for n in near.nodes { labels.insert(n.id.clone(), n.label.clone()) }
+    let touched = Set.new<str>()
+    let edges: Vec<str> = []
+    for e in near.edges {
+        if edges.len() == limit { break }
+        let (.Some(from), .Some(to)) = (labels.lookup(e.from), labels.lookup(e.to)) else { continue }
+        edges.push("{\"from\":${openez.chunks.quoted(from)},\"to\":${openez.chunks.quoted(to)},\"type\":\"${e.kind}\",\"weight\":${e.weight}}")
+        let _ = touched.insert(from)
+        let _ = touched.insert(to)
+    }
+    let nodes: Vec<str> = []
+    for i in 0..near.nodes.len() {
+        let n: view openez.graph.Node = near.nodes[i]
+        if i >= first && !touched.contains(n.label) { continue }
+        let more: str = ""
+        let path = openez.graph.meta_str(n.meta, "filePath") ?? openez.graph.meta_str(n.meta, "path") ?? ""
+        if !path.is_empty() { more.push(",\"path\":${openez.chunks.quoted(path)}") }
+        for name in ["startLine", "endLine"] { if openez.graph.meta_int(n.meta, name) is .Some(line) { more.push(",\"$name\":$line") } }
+        nodes.push("{\"id\":\"${n.id}\",\"type\":\"${n.kind}\",\"label\":${openez.chunks.quoted(n.label)}$more}")
+    }
+    "{\"nodes\":[${std.text.join(nodes, ",")}],\"edges\":[${std.text.join(edges, ",")}]}"
+}

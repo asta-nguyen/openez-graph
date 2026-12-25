@@ -1,0 +1,184 @@
+/// What the page calls. Up to `read_surface_surfaces` this is the frame of the UI library's own browser preview.
+namespace dashboard
+
+struct State {
+    model: Model
+    surface: web.Surface<Msg>
+}
+
+@export("open_surface")
+pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
+    std.hot.box_new<State>(State {
+        model: Model.new()
+        surface: web.Surface.open<Msg>(width, height, reduced)
+    })
+}
+
+@export("close_surface")
+pub fn close_surface(handle: u64) -> bool {
+    std.hot.try_box_drop<State>(handle)
+}
+
+@export("step_surface")
+pub fn step_surface(
+    handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32],
+) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let letters = s.model.letters.clone()
+    let h = s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, letters, draw, on)
+    web.write_header(h, mut header)
+}
+
+@export("edit_surface")
+pub fn edit_surface(
+    handle: u64, id: u64, time_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, data: [u8],
+) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.surface.edit_with(mut s.model, id, time_ns, basis, command, anchor, caret, data, draw, on)
+}
+
+// Reborrow `out` as `out[0u64..len]` so its scope ends before `defer` restores `s`
+// (all `Surface.copy_*` planes hold plain `Copy` values, never views into `s`).
+@export("read_surface_text")
+pub fn read_surface_text(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_text(mut out[0u64..len])
+}
+
+@export("read_surface_quads")
+pub fn read_surface_quads(handle: u64, mut out: [ui.engine.QuadInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_quads(mut out[0u64..len])
+}
+
+@export("read_surface_tris")
+pub fn read_surface_tris(handle: u64, mut out: [ui.engine.TriInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_tris(mut out[0u64..len])
+}
+
+@export("read_surface_icons")
+pub fn read_surface_icons(handle: u64, mut out: [ui.engine.IconRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_icons(mut out[0u64..len])
+}
+
+@export("read_surface_runs")
+pub fn read_surface_runs(handle: u64, mut out: [ui.engine.TextRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_runs(mut out[0u64..len])
+}
+
+@export("read_surface_glyphs")
+pub fn read_surface_glyphs(handle: u64, mut out: [ui.engine.GlyphInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_glyphs(mut out[0u64..len])
+}
+
+@export("read_surface_strokes")
+pub fn read_surface_strokes(handle: u64, mut out: [ui.engine.StrokeInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_strokes(mut out[0u64..len])
+}
+
+@export("read_surface_images")
+pub fn read_surface_images(handle: u64, mut out: [ui.engine.ImageInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_images(mut out[0u64..len])
+}
+
+@export("read_surface_clips")
+pub fn read_surface_clips(handle: u64, mut out: [ui.engine.ClipRect]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_clips(mut out[0u64..len])
+}
+
+@export("read_surface_controls")
+pub fn read_surface_controls(handle: u64, mut out: [ui.engine.A11yNode]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_controls(mut out[0u64..len])
+}
+
+@export("read_surface_names")
+pub fn read_surface_names(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_names(mut out[0u64..len])
+}
+
+@export("read_surface_surfaces")
+pub fn read_surface_surfaces(handle: u64, mut out: [web.SurfaceWire]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_surfaces(mut out[0u64..len])
+}
+
+/// Hands over what the page has to say; see `Model.told`.
+@export("app_tell")
+pub fn app_tell(handle: u64, kind: u32, id: u64, status: u32, body: [u8]) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.told(kind, id, status, std.text.from_utf8_lossy(body))
+    s.surface.win.invalidate()
+}
+
+/// Copies the next message for the page, a JSON object, and forgets it. Answers with its length, 0 when there is none;
+/// one that does not fit stays.
+@export("app_next")
+pub fn app_next(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if s.model.out.is_empty() { return 0u32 }
+    let bytes = std.bytes.of_str(s.model.out[0])
+    if bytes.len() > out.len() { return bytes.len().to_u32() }
+    for i in 0..bytes.len() { out[i] = bytes[i] }
+    let _ = try s.model.out.remove(0)
+    bytes.len().to_u32()
+}
+
+/// Moves the picture on by one frame: +1 while it still moves, +2 when it was painted anew.
+@export("app_picture")
+pub fn app_picture(handle: u64, w: f32, h: f32, scale: f32) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let moving = s.model.picture.settle()
+    let painted = s.model.picture.paint(w, h, scale)
+    // The names over the picture belong to the UI.
+    if painted { s.surface.win.invalidate() }
+    (if moving { 1u32 } else { 0u32 }) + (if painted { 2u32 } else { 0u32 })
+}
+
+/// The picture's pixels, row by row, four bytes each.
+@export("app_pixels")
+pub fn app_pixels(handle: u64, mut out: [u32]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let n = s.model.picture.pixels.len()
+    if out.len() < n { return 0u32 }
+    for i in 0..n { out[i] = s.model.picture.pixels[i] }
+    n.to_u32()
+}

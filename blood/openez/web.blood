@@ -1,0 +1,137 @@
+/// `openez serve --web`: the dashboard and its API, for a browser on this machine only.
+namespace openez.web
+
+/// Loopback alone does not keep other websites out: any page in the user's browser can send requests to it. So
+/// - Host must name this machine and this port. A website can point its own name at 127.0.0.1, but the browser
+///   still sends that name.
+/// - What changes something must come from a page of this server.
+/// - The API wants the token written into the page. Another website cannot read the page, so it cannot send it.
+const TOKEN_HEADER: str = "X-Openez-Token"
+const CHANGELOG: u32 = 100
+const PAGE: u32 = 101
+/// A graph of 25,000 nodes and 75,000 edges is about 30 MB.
+const MAX_REPLY: u64 = 134217728
+
+fn hosts(port: u16) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in ["127.0.0.1", "localhost", "[::1]"] {
+        out.push("$name:$port")
+        if port == 80 { out.push(name.clone()) }
+    }
+    out
+}
+
+/// Where a page that sends this request came from, as `http://host:port`.
+fn origin(req: http.Request) -> str {
+    if req.header("origin") is .Some(o) { return openez.text.lower(o) }
+    let from = openez.text.lower(req.header("referer") ?? "")
+    let host = from.strip_prefix("http://") ?? return ""
+    "http://${host[..host.find("/") ?? host.len()]}"
+}
+
+/// Why this request is turned away, or "".
+fn refusal(req: http.Request, port: u16, token: str) -> str {
+    let known = hosts(port)
+    if !known.contains(openez.text.lower(req.header("host") ?? "")) { return "request was not addressed to the local OpenEZ server" }
+    let m = req.method()
+    if m != .Get && m != .Head && m != .Options {
+        let from = origin(req)
+        if !(known.view_of().any { h => from == "http://$h" }) { return "request did not come from the local OpenEZ UI" }
+    }
+    let is_api = std.text.from_utf8_lossy(req.path()).starts_with("/api/")
+    if is_api && m != .Options && !std.crypto.ct_eq(openez.text.as_bytes(req.header(TOKEN_HEADER) ?? ""), openez.text.as_bytes(token)) { return "missing or invalid dashboard token" }
+    ""
+}
+
+fn json(status: u16, text: str) -> http.Response { http.Response { status, content_type: "application/json", headers: "", body: .Text(text.clone()) } }
+
+/// The page carries the token, so no copy of it may outlive this server, and no other site may show it in a frame.
+fn page(token: str) -> http.Response {
+    let html = std.text.from_utf8_lossy(openez.page.INDEX).replace("</head>", "<meta name=\"openez-token\" content=\"$token\" /></head>")
+    http.Response { status: 200, content_type: "text/html; charset=utf-8", headers: "Cache-Control: no-store\r\nX-Frame-Options: DENY\r\n", body: .Text(html) }
+}
+
+/// Checks each request before its body is read, and answers with the page and its files.
+layer Door(port: u16, token: str): http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        for i in 0..openez.web_api.ROUTES.len() {
+            let route = openez.web_api.ROUTES[i]
+            let space = route.find(" ") ?? 0
+            let method: http.Method = match route[..space] { "GET" => .Get, "POST" => .Post, "PUT" => .Put, "PATCH" => .Patch, _ => .Delete }
+            b.add_with_plan(method, route[space + 1..].clone(), i.to_u32(), .Worker {})?
+        }
+        b.add(.Get, "/api/changelog", CHANGELOG)?
+        b.add(.Get, "/*path", PAGE)?
+    }
+
+    fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        let why = refusal(req, port, token)
+        if why.is_empty() { .Proceed } else { .Reply(json(403, openez.json.object { w => w.field_str("error", "Forbidden: $why. Open the dashboard from its own address and reload.") })) }
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(answer) { return .Reply(answer) }
+        if meta.route_id == CHANGELOG { return .Reply(json(200, openez.json.object { w => w.field_str("content", std.text.from_utf8_lossy(openez.page.CHANGELOG)) })) }
+        let path = std.text.from_utf8_lossy(req.path())
+        if path.starts_with("/api/") { return .Reply(.status(404)) }
+        // Any other address is a place inside the dashboard.
+        let .Some((kind, bytes)) = openez.page.file(path) else { return .Reply(page(token)) }
+        .Reply(http.Response.bytes(200, bytes).with_content_type(kind).with_header("Content-Encoding", "gzip").with_header("Cache-Control", "no-store"))
+    }
+}
+
+/// Answers the API: a child process per request, `program` being this very program. Threads cannot share the
+/// environment, a long indexing run holds up nothing else, and a crash leaves the dashboard running.
+layer Desk(program: str): http.WorkerHandler needs { std.sys.Process } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let c = std.sys.command(program)
+        for a in ["serve", "--answer", openez.web_api.ROUTES[meta.route_id.to_u64()].clone(), req.param(0) ?? "", std.text.from_utf8_lossy(req.query())] { std.sys.arg(mut c, a) }
+        try {
+            let run = std.sys.spawn_stdin(c)?
+            let _ = try run.write_all(std.text.from_utf8_lossy(req.body_bytes()))
+            let o = run.close()?
+            let status = if o.stdout.len() > 4 { std.num.parse_u64(o.stdout[..3]) ?? 500 } else { 500 }
+            if o.status != .Code(0) || o.stdout.len() <= 4 { .Reply(json(500, "{\"error\":\"openez stopped before it had an answer\"}")) } else { .Reply(json(status.to_u16(), o.stdout[4..].clone())) }
+        } catch { std.sys.IoError { kind, .. } => .Reply(json(500, openez.json.object { w => w.field_str("error", "Could not start openez: ${kind.message()}") })) }
+    }
+}
+
+/// `openez serve --answer ROUTE ID QUERY`, the child of a dashboard: the body comes in on standard input, the status
+/// and the JSON go out.
+pub fn child(route: str, id: str, query: str) -> u8
+    needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let body = std.bytes.Bytes.new()
+    while (try { std.sys.Stdio.read_in(mut body)? } catch { std.sys.IoError { .. } => 0 }) > 0 {}
+    let r = openez.web_api.answer(openez.web_api.Ask { route: route.clone(), id: id.clone(), query: http.Form.parse(query), body: std.text.from_utf8_lossy(body.view_of()) })
+    try { std.sys.Stdio.write_out("${r.status} ${r.json}")?; 0 } catch { std.sys.IoError { .. } => 1 }
+}
+
+pub fn serve(port: u16) -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    provide { http.SseHub.None, http.PipeLane.None, http.Ticker.None, Desk(openez.install.here().location) } {
+        try {
+            let token = "${openez.clock.new_id()?}${openez.clock.new_id()?}".replace("-", "")
+            let listener = http.listen(port)?
+            defer { std.sys.Net.close_quiet(move listener) }
+            let pool = http.WorkerPool.new(http.WorkerConfig { max_response_bytes: MAX_REPLY })?
+            defer pool.release()
+            openez.command.print("OpenEZ Graph web dashboard:\n  http://127.0.0.1:$port\n  Press Ctrl+C to stop")
+            scope {
+                let workers = fork { pool.run() }
+                defer { pool.close(); std.tasks.Task.join_ok<()>(move workers) }
+                provide { Door(port, token), http.WorkerLane.FromPool(pool) } { http.serve_exchange_on(listener, http.ServeOptions {})? }
+            }
+            0
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                // "Address already in use" on Linux and on macOS.
+                let taken = if kind is .Other { code } { code == 98 || code == 48 } else { false }
+                std.sys.Stdio.eprintln(if taken { "Error: port $port is already in use. Choose another with --port." } else { "Error: could not serve on port $port: ${kind.message()}" })
+                1
+            }
+            http.WorkerLimitExceeded { .. } => { std.sys.Stdio.eprintln("Error: too few threads for the dashboard"); 1 }
+            openez.Fail { message } => { std.sys.Stdio.eprintln("Error: $message"); 1 }
+            _ => { std.sys.Stdio.eprintln("Error: two of the dashboard's routes clash"); 1 }
+        }
+    }
+}

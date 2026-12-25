@@ -1,0 +1,75 @@
+/// Parsers: what one file gives. The full check compares real projects with openez 1.11.
+namespace openez.parse_tests
+
+fn parsed(path: str, language: str, text: str) -> openez.code.Code needs { openez.tree.Ts } {
+    let p = openez.parse.file(openez.languages.Table.new().infer(path), path, text)
+    p.code.clone()
+}
+
+fn calls(c: openez.code.Code) -> str {
+    let out: Vec<str> = []
+    for k in c.calls { out.push("${k.caller}>${k.callee}${if k.shadowed { "!" } else { "" }}") }
+    std.text.join(out, " ")
+}
+
+test "a row reads back as it was written" {
+    let symbols = r#"[{"name":"A","symbolType":"class","type":"class","exported":true,"startLine":1,"endLine":9,"decorators":["x"],"component":{"selector":"a-b","fields":{"s":"T"}},"heritage":[{"kind":"extends","target":"B"}]},{"name":"f","symbolType":"method","type":"method","startLine":2,"endLine":2,"receiver":"R","paramMin":0,"paramMax":-1}]"#
+    let imports = r#"{"v":1,"paths":["m"],"importBindings":[{"local":"a","module":"m","imported":"*","scopeStart":0,"scopeEnd":4}],"exportBindings":[{"name":"q","kind":"reexport","module":"m","imported":"z","typeOnly":true}]}"#
+    let calls = r#"[{"callerName":"f","calleeName":"g","argCount":0,"line":2,"start":0,"shadowedLocal":true,"receiverType":"T"}]"#
+    let c = openez.code.read(symbols, imports, calls, r#"["g","é\n"]"#)
+    assert c.symbols_json() == symbols
+    assert c.imports_json() == imports
+    assert c.calls_json() == calls
+    assert c.called_json() == r#"["g","é\n"]"#
+    assert openez.code.read("[{", "", "null", "7").symbols.is_empty()
+}
+
+test "Python receivers, locals, imports and bases" {
+    let text = r#"from .db import (Store as S, other)
+import a.b
+class A(m.Base, Generic[T], metaclass=M):
+    def __init__(self, store: Optional[Store], x: "S"):
+        self.store = store
+        self.log = Log("a # b")  # Log()
+    def run(self, items):
+        self.store.save()
+        self.log.write()
+        items.sort()
+        for one, two in items: two()
+        other()
+"#
+    provide { openez.tree.Ts } {
+        let c = parsed("a.py", "python", text)
+        assert calls(c) == "A::__init__>Log A::run>Store.save A::run>Log.write A::run>items.sort! A::run>two! A::run>other"
+        assert c.imports_json().contains(r#""importBindings":[{"local":"S","module":".db","imported":"Store"},{"local":"other","module":".db","imported":"other"},{"local":"a","module":"a.b","imported":"*"}]"#)
+        assert c.symbols[0].bases.len() == 2 && c.symbols[0].bases[1].target == "Generic"
+    }
+}
+
+test "Rust calls in macros and names a function binds" {
+    let text = r##"fn run(input: &str, Kind: u8) {
+    let (a, Some(b)) = pair() else { return };
+    assert_eq!(check(input), self.items.len(), r#"no("x")"#);
+    match a { Shape::Dot { size } if big(size) => size(), other => other() }
+    a();
+    b();
+    done();
+}
+"##
+    provide { openez.tree.Ts } {
+        let c = parsed("a.rs", "rust", text)
+        assert calls(c).contains("run>check")
+        assert calls(c).contains("run>a!") && calls(c).contains("run>b!") && calls(c).contains("run>other!")
+        assert calls(c).contains("run>done") && !calls(c).contains("run>done!") && !calls(c).contains("run>no")
+    }
+}
+
+test "odd input never stops the index" {
+    provide { openez.tree.Ts } {
+        for text in ["", "\n", "def", "class A(", "x = '''", "from", "import a, \\", "é = 'é\\é", "\"\\", "fn f() { match x { ", "m!(", "r#\"", "'\\", "/*", "| |"] {
+            let _ = parsed("a.py", "python", text)
+            let _ = parsed("a.rs", "rust", text)
+            let _ = parsed("a.go", "go", text)
+        }
+    }
+}

@@ -1,0 +1,609 @@
+/// The architecture report: files that depend on each other as clusters (Louvain communities over
+/// imports and calls), the most connected and the bridging symbols, hub files, entry points, and the
+/// heaviest dependencies between clusters. The same graph always gives the same report.
+namespace openez.report
+
+struct File { path: str, language: str, is_test: bool, symbols: u64 }
+
+struct Symbol { id: str, label: str, path: str, kind: str, file: u64 }
+
+/// Calls and imports from one file to another, tests left out.
+struct Link { from: u64, to: u64, imports: u64, calls: u64 }
+
+pub struct Count { pub name: str, pub files: u64 }
+
+/// `cohesion` is the share of the links of its files that stay inside, in hundredths.
+struct Cluster { name: str, members: Vec<u64>, tests: u64, symbols: u64, cohesion: u64, directories: Vec<Count>, hub: str, keys: Vec<str> }
+
+struct Entry { file: u64, reach: u64, reason: str }
+
+struct Between { from: u64, to: u64, imports: u64, calls: u64 }
+
+/// Edges as sorted lists of targets without doubles: those of `i` are `to[at[i]..at[i + 1]]`.
+struct Lists { at: Vec<u64>, to: Vec<u64> }
+
+fn Lists.count(l: Lists, i: u64) -> u64 { l.at[i + 1] - l.at[i] }
+
+fn lists(n: u64, pairs: Vec<(u64, u64)>, back: bool) -> Lists {
+    let keys = [(if back { p.1 * n + p.0 } else { p.0 * n + p.1 }) for p in pairs]
+    keys.sort_u64()
+    keys.dedup()
+    let at: Vec<u64> = Vec.filled(n + 1, 0)
+    for k in keys { at[k / n + 1] = at[k / n + 1] + 1 }
+    for i in 0..n { at[i + 1] = at[i + 1] + at[i] }
+    Lists { at, to: [k % n for k in keys] }
+}
+
+const TEST: openez.re.Regex = openez.re.compile(r#"(^|\/)(__tests__|tests?|spec|__mocks__|testdata|fixtures)\/|\.(test|spec)\.[^/]+$|(^|\/)test_[^/]+\.py$|_test\.(go|py)$|Tests?\.(cs|java|kt)$"#)
+/// File names that usually start a program. `index` is mostly a list of re-exports, so it is not one.
+const ENTRY_NAME: openez.re.Regex = openez.re.compile(r#"(^|\/)(main|cli|server|app|__main__|manage|program|wsgi|asgi)\.[^/.]+$|(^|\/)(bin|cmd)\/[^/]+$"#, "i")
+const NOT_ENTRY: openez.re.Regex = openez.re.compile(r#"\.config\.[^/]+$|\.d\.ts$|(^|\/)(scripts?|benchmarks?|examples?|docs?)\/"#, "i")
+const MAIN: openez.re.Regex = openez.re.compile(r#"^(main|Main)$|(\.|::)(main|Main)$"#)
+
+const BETWEENNESS_SOURCES: u64 = 64
+/// Steps spent on finding bridges, so that a huge graph stays quick.
+const BETWEENNESS_WORK: u64 = 40000000
+/// Each candidate costs one walk over the files.
+const ENTRY_CANDIDATES: u64 = 100
+const RANKED: u64 = 100
+
+fn folder(path: str) -> str {
+    let at = path.rfind("/") ?? 0
+    if at == 0 { "." } else { path[..at].clone() }
+}
+
+fn top(names: Vec<str>, limit: u64) -> Vec<Count> {
+    let slots: Map<str, u64> = Map.new()
+    let out: Vec<Count> = []
+    for n in names {
+        if slots.lookup_str(n) is .Some(i) { out[i].files = out[i].files + 1 } else { slots.insert(n.clone(), out.len()); out.push(Count { name: n.clone(), files: 1 }) }
+    }
+    out.sort_by { (a: Count, b: Count) -> Ordering => if a.files != b.files { b.files.cmp(a.files) } else { openez.text.locale_cmp(a.name, b.name) } }
+    out.truncate(limit)
+    out
+}
+
+/// The deepest folder that holds more than half of the files, or else the three largest ones.
+fn cluster_name(paths: Vec<str>) -> str {
+    let dirs = paths.map { p => folder(p) }
+    let counts: Map<str, u64> = Map.new()
+    for d in dirs {
+        if d == "." { continue }
+        for i in 0..d.len() + 1 { if i == d.len() || d.byte(i) == '/' { counts.insert(d[..i].clone(), (counts.lookup_str(d[..i]) ?? 0) + 1) } }
+    }
+    let best: str = ""
+    let (depth, most) = (0u64, 0u64)
+    for prefix in counts.keys_view() {
+        let n = counts.lookup_str(prefix) ?? 0
+        if n * 2 <= dirs.len() { continue }
+        let deep = prefix.split("/").len()
+        if best.is_empty() || deep > depth || (deep == depth && (n > most || (n == most && prefix < best))) { best = prefix.clone(); depth = deep; most = n }
+    }
+    if !best.is_empty() { return best }
+    let names = top(dirs, 3).map { c => c.name.clone() }
+    if names.len() == 1 { names[0].clone() } else { "mixed: ${std.text.join(names, ", ")}" }
+}
+
+struct Edge { to: u64, weight: f64 }
+
+/// Neighbours in the order they were first seen, which decides ties.
+struct Weights { edges: Vec<Vec<Edge>>, slots: Map<u64, u64> }
+
+fn Weights.new(n: u64) -> Weights { Weights { edges: [Vec.new<Edge>() for _ in 0..n], slots: Map.new() } }
+
+fn Weights.add(mut w: Weights, from: u64, to: u64, weight: f64) {
+    let key = from * w.edges.len() + to
+    if w.slots.lookup(key) is .Some(i) { w.edges[from][i].weight = w.edges[from][i].weight + weight; return }
+    w.slots.insert(key, w.edges[from].len())
+    w.edges[from].push(Edge { to, weight })
+}
+
+/// Louvain clustering: every file joins the neighbouring group that raises modularity most, then the
+/// groups become the nodes of the next round. Gives a group number for each node.
+fn louvain(start: Weights) -> Vec<u64> {
+    let member: Vec<u64> = [i for i in 0..start.edges.len()]
+    let w = start.clone()
+    let own: Vec<f64> = Vec.filled(start.edges.len(), 0.0)
+    for _ in 0..20 {
+        let n = w.edges.len()
+        let degree: Vec<f64> = []
+        let total = 0.0
+        for i in 0..n {
+            let sum = 2.0 * own[i]
+            for e in w.edges[i] { sum = sum + e.weight }
+            degree.push(sum)
+            total = total + sum
+        }
+        if total == 0.0 { break }
+        let group: Vec<u64> = [i for i in 0..n]
+        let sums = degree.clone()
+        // The weight from one node to each group, with the groups in the order they were met.
+        let linked: Vec<f64> = Vec.filled(n, 0.0)
+        let seen: Vec<bool> = Vec.filled(n, false)
+        let any = false
+        for _ in 0..50 {
+            let moved = false
+            for i in 0..n {
+                let now = group[i]
+                let k = degree[i]
+                let met: Vec<u64> = []
+                for e in w.edges[i] {
+                    let g = group[e.to]
+                    if !seen[g] { seen[g] = true; met.push(g) }
+                    linked[g] = linked[g] + e.weight
+                }
+                sums[now] = sums[now] - k
+                let best = now
+                let gain = linked[now] - (sums[now] * k) / total
+                for g in met {
+                    let v = linked[g] - (sums[g] * k) / total
+                    if v > gain + 0.000000000001 { best = g; gain = v }
+                }
+                sums[best] = sums[best] + k
+                if best != now { group[i] = best; moved = true; any = true }
+                for g in met { linked[g] = 0.0; seen[g] = false }
+            }
+            if !moved { break }
+        }
+        if !any { break }
+
+        let number: Map<u64, u64> = Map.new()
+        for g in group { if number.lookup(g) is .None { number.insert(g, number.len()) } }
+        let new_of: Vec<u64> = [(number.lookup(g) ?? 0) for g in group]
+        for m in 0..member.len() { member[m] = new_of[member[m]] }
+        let next = Weights.new(number.len())
+        let next_own: Vec<f64> = Vec.filled(number.len(), 0.0)
+        for i in 0..n {
+            let a = new_of[i]
+            next_own[a] = next_own[a] + own[i]
+            for e in w.edges[i] {
+                let b = new_of[e.to]
+                if a != b { next.add(a, b, e.weight) } else if i < e.to { next_own[a] = next_own[a] + e.weight }
+            }
+        }
+        if next.edges.len() == n { break }
+        w = next
+        own = next_own
+    }
+    member
+}
+
+/// How often each symbol lies on the shortest paths from evenly spaced sample symbols (Brandes).
+fn betweenness(out: Lists, into: Lists, n: u64, sample: u64) -> Vec<f64> {
+    let scores: Vec<f64> = Vec.filled(n, 0.0)
+    let sources: Vec<u64> = [i for i in 0..n if out.count(i) > 0]
+    let count = std.num.min(sample, sources.len())
+    let paths: Vec<f64> = Vec.filled(n, 0.0)
+    let share: Vec<f64> = Vec.filled(n, 0.0)
+    // 0 is unseen, so a source is at 1.
+    let far: Vec<u32> = Vec.filled(n, 0)
+    for s in 0..count {
+        let source = sources[s * sources.len() / count]
+        let order: Vec<u64> = [source]
+        paths[source] = 1.0
+        far[source] = 1
+        let head: u64 = 0
+        while head < order.len() {
+            let v = order[head]
+            head = head + 1
+            for e in out.at[v]..out.at[v + 1] {
+                let t = out.to[e]
+                if far[t] == 0 { far[t] = far[v] + 1; order.push(t) }
+                if far[t] == far[v] + 1 { paths[t] = paths[t] + paths[v] }
+            }
+        }
+        for k in 1..order.len() {
+            let t = order[order.len() - k]
+            for e in into.at[t]..into.at[t + 1] {
+                let v = into.to[e]
+                if far[v] > 0 && far[v] + 1 == far[t] { share[v] = share[v] + (paths[v] / paths[t]) * (1.0 + share[t]) }
+            }
+            scores[t] = scores[t] + share[t]
+        }
+        for v in order { paths[v] = 0.0; share[v] = 0.0; far[v] = 0 }
+    }
+    scores
+}
+
+fn hundredths(part: f64, whole: f64) -> u64 { if whole > 0.0 { (part / whole * 100.0 + 0.5).floor().to_u64() } else { 0 } }
+
+/// `83` as `0.83`, `50` as `0.5` and `100` as `1`, the way JavaScript prints them.
+fn share_text(n: u64) -> str {
+    let rest = n % 100
+    if rest == 0 { "${n / 100}" } else if rest % 10 == 0 { "${n / 100}.${rest / 10}" } else { "${n / 100}.${rest / 10}${rest % 10}" }
+}
+
+struct Shown { label: str, path: str, line: Option<i64>, kind: str, in_: u64, out: u64, bridge: Option<u64>, cluster: str }
+
+struct Used { path: str, by: u64, uses: u64, cluster: str }
+
+pub struct Report {
+    id: str,
+    name: str,
+    files: u64,
+    pub code_files: u64,
+    test_files: u64,
+    symbols: u64,
+    /// Imports, calls, extends and implements.
+    edges: [u64; 4],
+    languages: Vec<Count>,
+    clusters: Vec<Cluster>,
+    all_clusters: u64,
+    more_files: u64,
+    alone: u64,
+    alone_in: Vec<Count>,
+    central: Vec<Shown>,
+    bridges: Vec<Shown>,
+    hubs: Vec<Used>,
+    entries: Vec<(str, u64, str, str)>,
+    between: Vec<Between>,
+}
+
+const TYPES: [str; 4] = ["imports", "calls", "extends", "implements"]
+
+/// Generated names can run to thousands of characters.
+fn clip(s: str) -> str { if openez.text.js_len(s) > 160 { "${openez.text.js_cut(s, 159)}…" } else { s.clone() } }
+
+/// `limit` cuts every list, and those of bridges and hub files to half of it.
+pub fn of(db: openez.db.Db, w: openez.workspace.Workspace, limit: u64) -> Report needs { openez.db.Sqlite } fails { openez.Fail } {
+    let files: Vec<File> = []
+    // Files and symbols share one id table; a symbol counts from `files.len()`.
+    let ids: Map<str, u64> = Map.new()
+    let by_path: Map<str, u64> = Map.new()
+    for r in openez.db.rows(db, "SELECT id, label, coalesce(json_extract(metadata, '$$.language'), '') FROM graph_nodes WHERE type = 'file' ORDER BY label, id", [])? {
+        let path = r.text(1)
+        ids.insert(r.text(0), files.len())
+        if !by_path.contains_str(path) { by_path.insert(path.clone(), files.len()) }
+        files.push(File { is_test: TEST.matches(path), language: r.text(2), path, symbols: 0 })
+    }
+    let n = files.len()
+    let symbols: Vec<Symbol> = []
+    for r in openez.db.rows(db, "SELECT id, label, coalesce(json_extract(metadata, '$$.filePath'), '') AS file, coalesce(json_extract(metadata, '$$.symbolType'), '') FROM graph_nodes WHERE type = 'symbol' ORDER BY file, label, id", [])? {
+        let .Some(file) = by_path.lookup_str(r.text(2)) else { continue }
+        ids.insert(r.text(0), n + symbols.len())
+        files[file].symbols = files[file].symbols + 1
+        symbols.push(Symbol { id: r.text(0), label: r.text(1), path: r.text(2), kind: r.text(3), file })
+    }
+
+    // Tests stay out of clusters and ranks: they would glue the modules they test together. Each
+    // test file is counted with the cluster it links to most.
+    let edges: [u64; 4] = [0, 0, 0, 0]
+    let links: Vec<Link> = []
+    let slots: Map<u64, u64> = Map.new()
+    let tests: Map<u64, Map<u64, u64>> = Map.new()
+    let pairs: Vec<(u64, u64)> = []
+    for r in openez.db.rows(db, "SELECT from_node_id, to_node_id, type FROM graph_edges WHERE type IN ('imports', 'calls', 'extends', 'implements') ORDER BY id", [])? {
+        let kind: u64 = match r.text(2) { "imports" => 0, "calls" => 1, "extends" => 2, _ => 3 }
+        edges[kind] = edges[kind] + 1
+        let (.Some(from), .Some(to)) = (ids.lookup_str(r.text(0)), ids.lookup_str(r.text(1))) else { continue }
+        let a = if from < n { from } else { symbols[from - n].file }
+        let b = if to < n { to } else { symbols[to - n].file }
+        if kind > 0 && from >= n && to >= n && from != to && !files[a].is_test && !files[b].is_test { pairs.push((from - n, to - n)) }
+        if kind > 1 || a == b { continue }
+        if files[a].is_test || files[b].is_test {
+            let (from_test, other) = if files[a].is_test { (a, b) } else { (b, a) }
+            if files[other].is_test { continue }
+            let seen = tests.lookup(from_test) ?? Map.new()
+            seen.insert(other, (seen.lookup(other) ?? 0) + 1)
+            tests.insert(from_test, seen)
+            continue
+        }
+        let key = a * n + b
+        if slots.lookup(key) is .None { slots.insert(key, links.len()); links.push(Link { from: a, to: b, imports: 0, calls: 0 }) }
+        let i = slots.lookup(key) ?? 0
+        if kind == 0 { links[i].imports = links[i].imports + 1 } else { links[i].calls = links[i].calls + 1 }
+    }
+    let file_pairs = links.map { l => (l.from, l.to) }
+    let (uses, used) = (lists(n, file_pairs, false), lists(n, file_pairs, true))
+    let is_code: Vec<bool> = [(files[i].symbols > 0 || uses.count(i) > 0 || used.count(i) > 0 || tests.contains(i)) for i in 0..n]
+
+    // ── Clusters ──
+    let linked: Vec<u64> = []
+    let alone: Vec<str> = []
+    let local: Vec<u64> = Vec.filled(n, 0)
+    for i in 0..n {
+        if !is_code[i] || files[i].is_test { continue }
+        if uses.count(i) + used.count(i) > 0 { local[i] = linked.len(); linked.push(i) } else { alone.push(folder(files[i].path)) }
+    }
+    let near = Weights.new(linked.len())
+    for l in links {
+        // An import counts once; many calls between two files count for more, but not linearly.
+        let weight = (if l.imports > 0 { 1.0 } else { 0.0 }) + (if l.calls > 0 { 1.0 + std.f64.log2(l.calls.to_f64()) } else { 0.0 })
+        near.add(local[l.from], local[l.to], weight)
+        near.add(local[l.to], local[l.from], weight)
+    }
+    let clusters: Vec<Cluster> = []
+    let group_slots: Map<u64, u64> = Map.new()
+    let groups = louvain(near)
+    for i in 0..groups.len() {
+        if group_slots.lookup(groups[i]) is .None {
+            group_slots.insert(groups[i], clusters.len())
+            clusters.push(Cluster { name: "", members: [], tests: 0, symbols: 0, cohesion: 100, directories: [], hub: "", keys: [] })
+        }
+        clusters[group_slots.lookup(groups[i]) ?? 0].members.push(linked[i])
+    }
+    for c in 0..clusters.len() { clusters[c].name = cluster_name(clusters[c].members.map { f => files[f].path.clone() }) }
+    clusters.sort_by { (a: Cluster, b: Cluster) -> Ordering => if a.members.len() != b.members.len() { b.members.len().cmp(a.members.len()) } else { openez.text.locale_cmp(a.name, b.name) } }
+    // The cluster of each file, counted from 1 like the names `C1`, `C2`; 0 is none.
+    let cluster_of: Vec<u64> = Vec.filled(n, 0)
+    for c in 0..clusters.len() { for f in clusters[c].members { cluster_of[f] = c + 1 } }
+    for targets in tests.values_view() {
+        let weights: Vec<u64> = Vec.filled(clusters.len() + 1, 0)
+        for f in targets.keys_view() { let count = targets.lookup(f) ?? 0; weights[cluster_of[f]] = weights[cluster_of[f]] + count }
+        let best: u64 = 0
+        for c in 1..weights.len() { if weights[c] > 0 && (best == 0 || weights[c] > weights[best]) { best = c } }
+        if best > 0 { clusters[best - 1].tests = clusters[best - 1].tests + 1 }
+    }
+
+    // ── Symbols ──
+    let m = symbols.len()
+    let (calls, called) = (lists(m, pairs, false), lists(m, pairs, true))
+    let work = 2 * (m + calls.to.len())
+    let between = betweenness(calls, called, m, std.num.clamp(BETWEENNESS_WORK / std.num.max(work, 1), 1, BETWEENNESS_SOURCES))
+    let most = 0.0
+    for i in 0..m { if between[i] > most { most = between[i] } }
+    let ranked: Vec<u64> = [i for i in 0..m if !files[symbols[i].file].is_test && calls.count(i) + called.count(i) > 0]
+    let bridging: Vec<u64> = [i for i in ranked if between[i] > 0.0]
+    ranked.sort_by { (a: u64, b: u64) -> Ordering =>
+        let (x, y) = (calls.count(a) + called.count(a), calls.count(b) + called.count(b))
+        if x != y { y.cmp(x) } else if called.count(a) != called.count(b) { called.count(b).cmp(called.count(a)) } else { same_rank(symbols[a], symbols[b]) }
+    }
+    bridging.sort_by { (a: u64, b: u64) -> Ordering => if between[a] != between[b] { if between[a] > between[b] { .Less } else { .Greater } } else { same_rank(symbols[a], symbols[b]) } }
+
+    // ── What a cluster holds ──
+    let key_slots: Vec<Vec<u64>> = [Vec.new<u64>() for _ in 0..clusters.len()]
+    for i in ranked { let c = cluster_of[symbols[i].file]; if c > 0 { key_slots[c - 1].push(i) } }
+    for c in 0..clusters.len() {
+        let inside = 0.0
+        let all = 0.0
+        let symbol_count: u64 = 0
+        let hub: Option<u64> = .None
+        for f in clusters[c].members {
+            symbol_count = symbol_count + files[f].symbols
+            for e in near.edges[local[f]] {
+                all = all + e.weight
+                if cluster_of[linked[e.to]] == c + 1 { inside = inside + e.weight }
+            }
+            if hub is .Some(h) { if by_use(used, files, f, h) == .Less { hub = .Some(f) } } else { hub = .Some(f) }
+        }
+        clusters[c].symbols = symbol_count
+        if all > 0.0 { clusters[c].cohesion = hundredths(inside, all) }
+        if hub is .Some(h) { if used.count(h) > 0 { clusters[c].hub = files[h].path.clone() } }
+        clusters[c].directories = top(clusters[c].members.map { f => folder(files[f].path) }, 3)
+        // Their overall order is kept inside the cluster; here equal totals go by name alone.
+        key_slots[c].sort_by { (a: u64, b: u64) -> Ordering =>
+            let (x, y) = (calls.count(a) + called.count(a), calls.count(b) + called.count(b))
+            if x != y { y.cmp(x) } else { same_rank(symbols[a], symbols[b]) }
+        }
+        for i in key_slots[c] { if clusters[c].keys.len() < 3 { let label = clip(symbols[i].label); openez.text.push_new(mut clusters[c].keys, label) } }
+    }
+
+    // ── Files ──
+    let hubs: Vec<u64> = [i for i in 0..n if !files[i].is_test && used.count(i) > 0]
+    hubs.sort_by { (a: u64, b: u64) -> Ordering => by_use(used, files, a, b) }
+    let starts: Vec<bool> = Vec.filled(n, false)
+    for s in symbols { if MAIN.matches(s.label) { starts[s.file] = true } }
+    let maybe: Vec<u64> = []
+    for i in 0..n {
+        if !is_code[i] || files[i].is_test || NOT_ENTRY.matches(files[i].path) { continue }
+        // A file that others import is a module, even when it is named like an entry point.
+        if starts[i] || (used.count(i) == 0 && (uses.count(i) > 0 || ENTRY_NAME.matches(files[i].path))) { maybe.push(i) }
+    }
+    maybe.sort_by { (a: u64, b: u64) -> Ordering => uses.count(b).cmp(uses.count(a)) }
+    maybe.truncate(ENTRY_CANDIDATES)
+    let entries: Vec<Entry> = []
+    for i in maybe {
+        let reason = if starts[i] { "defines main" } else if ENTRY_NAME.matches(files[i].path) { "entry name" } else { "no importers" }
+        entries.push(Entry { file: i, reach: reach(uses, i, n), reason })
+    }
+    entries.sort_by { (a: Entry, b: Entry) -> Ordering => if a.reach != b.reach { b.reach.cmp(a.reach) } else { openez.text.locale_cmp(files[a.file].path, files[b.file].path) } }
+
+    // ── Clusters that depend on each other ──
+    let ways: Vec<Between> = []
+    let way_slots: Map<u64, u64> = Map.new()
+    for l in links {
+        let (a, b) = (cluster_of[l.from], cluster_of[l.to])
+        if a == b || a == 0 || b == 0 { continue }
+        let key = a * (clusters.len() + 1) + b
+        if way_slots.lookup(key) is .None { way_slots.insert(key, ways.len()); ways.push(Between { from: a, to: b, imports: 0, calls: 0 }) }
+        let i = way_slots.lookup(key) ?? 0
+        ways[i].imports = ways[i].imports + l.imports
+        ways[i].calls = ways[i].calls + l.calls
+    }
+    ways.sort_by { (a: Between, b: Between) -> Ordering =>
+        let (x, y) = (a.imports + a.calls, b.imports + b.calls)
+        if x != y { y.cmp(x) } else if a.from != b.from { a.from.cmp(b.from) } else { a.to.cmp(b.to) }
+    }
+
+    // ── The part that is shown ──
+    let half = (limit + 1) / 2
+    ranked.truncate(std.num.min(limit, RANKED))
+    bridging.truncate(RANKED)
+    let bridges: Vec<u64> = [i for i in bridging if !ranked.contains(i)]
+    bridges.truncate(half)
+    let central_shown: Vec<Shown> = []
+    for i in ranked { central_shown.push(show(db, symbols[i], called.count(i), calls.count(i), .None, cluster_of)?) }
+    let bridges_shown: Vec<Shown> = []
+    for i in bridges { bridges_shown.push(show(db, symbols[i], called.count(i), calls.count(i), .Some(hundredths(between[i], most)), cluster_of)?) }
+    hubs.truncate(half)
+    entries.truncate(limit)
+    ways.truncate(limit)
+    let all_clusters = clusters.len()
+    let more_files: u64 = 0
+    for c in std.num.min(limit, all_clusters)..all_clusters { more_files = more_files + clusters[c].members.len() }
+    clusters.truncate(limit)
+    let code: Vec<u64> = [i for i in 0..n if is_code[i]]
+    Report {
+        id: w.id.clone(), name: w.name.clone(), files: n, code_files: code.len(), test_files: [i for i in code if files[i].is_test].len(), symbols: m, edges,
+        languages: top(code.map { i => if files[i].language.is_empty() { "unknown" } else { files[i].language.clone() } }, 6),
+        clusters, all_clusters, more_files, alone: alone.len(), alone_in: top(alone, 3), central: central_shown, bridges: bridges_shown,
+        hubs: hubs.map { i => Used { path: files[i].path.clone(), by: used.count(i), uses: uses.count(i), cluster: mark(cluster_of[i]) } },
+        entries: entries.map { e => (files[e.file].path.clone(), e.reach, e.reason.clone(), mark(cluster_of[e.file])) },
+        between: ways,
+    }
+}
+
+fn mark(cluster: u64) -> str { if cluster == 0 { "" } else { "C$cluster" } }
+
+fn same_rank(a: Symbol, b: Symbol) -> Ordering {
+    let by_label = openez.text.locale_cmp(a.label, b.label)
+    if by_label == .Equal { openez.text.locale_cmp(a.path, b.path) } else { by_label }
+}
+
+/// The file more files use comes first.
+fn by_use(used: Lists, files: Vec<File>, a: u64, b: u64) -> Ordering {
+    if used.count(a) != used.count(b) { used.count(b).cmp(used.count(a)) } else { openez.text.locale_cmp(files[a].path, files[b].path) }
+}
+
+/// How many files `start` needs, directly or through others.
+fn reach(uses: Lists, start: u64, n: u64) -> u64 {
+    let seen: Vec<bool> = Vec.filled(n, false)
+    seen[start] = true
+    let queue: Vec<u64> = [start]
+    let head: u64 = 0
+    while head < queue.len() {
+        let f = queue[head]
+        head = head + 1
+        for e in uses.at[f]..uses.at[f + 1] { let t = uses.to[e]; if !seen[t] { seen[t] = true; queue.push(t) } }
+    }
+    queue.len() - 1
+}
+
+fn show(db: openez.db.Db, s: Symbol, in_: u64, out: u64, bridge: Option<u64>, cluster_of: Vec<u64>) -> Shown needs { openez.db.Sqlite } fails { openez.Fail } {
+    let line: Option<i64> = .None
+    for r in openez.db.rows(db, "SELECT coalesce(json_extract(chunks.metadata, '$$.symbolStartLine'), json_extract(chunks.metadata, '$$.startLine')) FROM graph_nodes JOIN chunks ON chunks.id = graph_nodes.ref_id WHERE graph_nodes.id = ?", [.Text(s.id.clone())])? { line = r.int(0) }
+    Shown { label: clip(s.label), path: clip(s.path), line, kind: s.kind.clone(), in_, out, bridge, cluster: mark(cluster_of[s.file]) }
+}
+
+// ── Output ──
+
+pub const EMPTY: str = "The graph is empty. Index the project first ('openez index'), or check that it holds supported source files."
+const HINT: str = "Clusters group files that import or call each other, named by their main directory. Ask code_query about a listed symbol or path for its code, callers and callees."
+
+fn plural(n: u64, word: str) -> str { "$n $word${if n == 1 { "" } else { "s" }}" }
+
+fn tag(cluster: str) -> str { if cluster.is_empty() { "" } else { " [$cluster]" } }
+
+fn Shown.at(s: Shown) -> str { if s.line is .Some(n) { "${s.path}:$n" } else { s.path.clone() } }
+
+pub fn Report.text(r: Report) -> str {
+    let out: Vec<str> = ["Architecture of ${r.name}: ${plural(r.files, "file")} (${r.code_files} code, ${r.test_files} test), ${plural(r.symbols, "symbol")}, ${plural(r.all_clusters, "cluster")}."]
+    if !r.languages.is_empty() { out.push("Languages: ${std.text.join(r.languages.map { l => "${l.name} ${l.files}" }, ", ")}.") }
+    out.push("Edges: ${r.edges[0]} imports, ${r.edges[1]} calls, ${r.edges[2]} extends, ${r.edges[3]} implements.")
+    if !r.clusters.is_empty() { out.push("\nClusters (largest first):") }
+    for i in 0..r.clusters.len() {
+        let c = r.clusters[i]
+        let line = "C${i + 1} ${clip(c.name)}: ${plural(c.members.len(), "file")}${if c.tests > 0 { " (+${c.tests} test)" } else { "" }}, ${plural(c.symbols, "symbol")}, cohesion ${share_text(c.cohesion)}"
+        if c.directories.len() > 1 || c.directories[0].name != clip(c.name) { line.push("; dirs ${std.text.join(c.directories.map { d => "${d.name} (${d.files})" }, ", ")}") }
+        if !c.hub.is_empty() { line.push("; hub ${c.hub}") }
+        if !c.keys.is_empty() { line.push("; key ${std.text.join(c.keys, ", ")}") }
+        out.push(line)
+    }
+    if r.all_clusters > r.clusters.len() { out.push("… ${plural(r.all_clusters - r.clusters.len(), "more cluster")} with ${plural(r.more_files, "file")}") }
+    if r.alone > 0 { out.push("Unclustered: ${plural(r.alone, "file")} with no import or call link (${std.text.join(r.alone_in.map { d => d.name.clone() }, ", ")}).") }
+    if !r.central.is_empty() { out.push("\nMost connected symbols (callers in / callees out):") }
+    for s in r.central { out.push("- ${s.label} ${s.at()} in ${s.in_} out ${s.out}${tag(s.cluster)}") }
+    if !r.bridges.is_empty() { out.push("\nBridge symbols (on many call paths):") }
+    for s in r.bridges { out.push("- ${s.label} ${s.at()} bridge ${share_text(s.bridge ?? 0)}${tag(s.cluster)}") }
+    if !r.hubs.is_empty() { out.push("\nHub files:") }
+    for f in r.hubs { out.push("- ${f.path}: used by ${plural(f.by, "file")}, uses ${f.uses}${tag(f.cluster)}") }
+    if !r.entries.is_empty() { out.push("\nEntry points:") }
+    for (path, reach, reason, cluster) in r.entries { out.push("- $path: reaches ${plural(reach, "file")} ($reason)${tag(cluster)}") }
+    if !r.between.is_empty() { out.push("\nDependencies between clusters:") }
+    for d in r.between { out.push("- C${d.from} -> C${d.to}: ${d.imports} imports, ${d.calls} calls") }
+    std.text.join(out, "\n")
+}
+
+fn counts(mut w: std.json.Writer, name: str, key: str, list: Vec<Count>) {
+    w.key(name)
+    w.begin_array()
+    for c in list { w.begin_object(); w.field_str(key, c.name); w.field_u64("files", c.files); w.end_object() }
+    w.end_array()
+}
+
+fn shown_json(mut w: std.json.Writer, name: str, list: Vec<Shown>) {
+    w.key(name)
+    w.begin_array()
+    for s in list {
+        w.begin_object()
+        w.field_str("label", s.label)
+        w.field_str("path", s.path)
+        if s.line is .Some(n) { w.field_i64("line", n) }
+        if !s.kind.is_empty() { w.field_str("kind", s.kind) }
+        w.field_u64("fanIn", s.in_)
+        w.field_u64("fanOut", s.out)
+        if s.bridge is .Some(b) { let _ = try w.field_raw("bridge", share_text(b)) }
+        in_cluster(mut w, s.cluster)
+        w.end_object()
+    }
+    w.end_array()
+}
+
+fn in_cluster(mut w: std.json.Writer, cluster: str) { if !cluster.is_empty() { w.field_str("cluster", cluster) } }
+
+pub fn Report.write(r: Report, mut w: std.json.Writer) {
+    w.begin_object()
+    w.field_str("workspaceId", r.id)
+    w.field_str("workspaceName", r.name)
+    w.key("summary")
+    w.begin_object()
+    w.field_u64("files", r.files)
+    w.field_u64("codeFiles", r.code_files)
+    w.field_u64("testFiles", r.test_files)
+    w.field_u64("symbols", r.symbols)
+    w.key("edges")
+    w.begin_object()
+    for i in 0..4 { w.field_u64(TYPES[i], r.edges[i]) }
+    w.end_object()
+    counts(mut w, "languages", "language", r.languages)
+    w.field_u64("clusters", r.all_clusters)
+    w.end_object()
+    w.key("clusters")
+    w.begin_array()
+    for i in 0..r.clusters.len() {
+        let c = r.clusters[i]
+        w.begin_object()
+        w.field_str("id", "C${i + 1}")
+        w.field_str("name", clip(c.name))
+        w.field_u64("files", c.members.len())
+        w.field_u64("testFiles", c.tests)
+        w.field_u64("symbols", c.symbols)
+        let _ = try w.field_raw("cohesion", share_text(c.cohesion))
+        counts(mut w, "directories", "path", c.directories)
+        if !c.hub.is_empty() { w.field_str("hubFile", c.hub) }
+        openez.json.texts(mut w, "keySymbols", c.keys)
+        w.end_object()
+    }
+    w.end_array()
+    if r.all_clusters > r.clusters.len() {
+        w.key("moreClusters")
+        w.begin_object()
+        w.field_u64("clusters", r.all_clusters - r.clusters.len())
+        w.field_u64("files", r.more_files)
+        w.end_object()
+    }
+    if r.alone > 0 {
+        w.key("unclustered")
+        w.begin_object()
+        w.field_u64("files", r.alone)
+        counts(mut w, "directories", "path", r.alone_in)
+        w.end_object()
+    }
+    shown_json(mut w, "centralSymbols", r.central)
+    shown_json(mut w, "bridgeSymbols", r.bridges)
+    w.key("hubFiles")
+    w.begin_array()
+    for f in r.hubs { w.begin_object(); w.field_str("path", f.path); w.field_u64("importedBy", f.by); w.field_u64("dependsOn", f.uses); in_cluster(mut w, f.cluster); w.end_object() }
+    w.end_array()
+    w.key("entryPoints")
+    w.begin_array()
+    for (path, reach, reason, cluster) in r.entries { w.begin_object(); w.field_str("path", path); w.field_u64("reach", reach); w.field_str("reason", reason); in_cluster(mut w, cluster); w.end_object() }
+    w.end_array()
+    w.key("dependencies")
+    w.begin_array()
+    for d in r.between { w.begin_object(); w.field_str("from", "C${d.from}"); w.field_str("to", "C${d.to}"); w.field_u64("imports", d.imports); w.field_u64("calls", d.calls); w.end_object() }
+    w.end_array()
+    w.field_str("hint", if r.code_files == 0 { EMPTY } else { HINT })
+    w.field_bool("cached", false)
+    w.end_object()
+}

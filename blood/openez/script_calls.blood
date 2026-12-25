@@ -1,0 +1,311 @@
+/// The calls of a JavaScript or TypeScript file: who calls what, whether the name is a local variable there, and
+/// the receiver's class where its declaration shows it.
+namespace openez.script_calls
+
+const NONE: u64 = openez.tree.NONE
+
+/// What a node means to the walk.
+@derive(Copy, Eq)
+enum Role { None, Function, Params, Class, Block, Switch, For, Catch, Declaration, Assignment, Call, New, Tag }
+
+fn role(kind: str) -> Role {
+    match kind {
+        "arrow_function" | "function_expression" | "generator_function" | "function_declaration" | "generator_function_declaration" => .Function,
+        "type_parameters" | "formal_parameters" => .Params, "class" | "class_declaration" | "abstract_class_declaration" => .Class,
+        "statement_block" => .Block, "switch_body" => .Switch, "for_statement" | "for_in_statement" => .For, "catch_clause" => .Catch,
+        "lexical_declaration" | "variable_declaration" => .Declaration, "assignment_expression" | "augmented_assignment_expression" => .Assignment,
+        "call_expression" => .Call, "new_expression" => .New, "jsx_opening_element" | "jsx_self_closing_element" => .Tag, _ => .None,
+    }
+}
+
+/// Names bound in one part of the code. Scopes stay in the list after the walk leaves them, since fields
+/// are typed only when the whole class has been read.
+struct Scope {
+    /// Name to class, "" when the class is not certain.
+    names: Map<str, str>,
+    up: u64,
+    /// First node after the scope.
+    end: u64,
+    /// Its bytes, for the imports of a `require` in it.
+    from: u64,
+    to: u64,
+    function: bool,
+    /// `this` is not the class's any more.
+    other_this: bool,
+}
+
+/// A `this.field.run()` call whose field has no declared class.
+struct Pending { call: u64, scope: u64, class: str, owner: u64, field: str }
+
+struct Walk {
+    typed: bool,
+    roles: Vec<Role>,
+    /// For the first node of every symbol, the node after it; 0 for other nodes.
+    skip: Vec<u64>,
+    scopes: Vec<Scope>,
+    top: u64,
+    /// Classes by name: node and fields.
+    classes: Map<str, u64>,
+    fields: Map<str, openez.script_tree.Fields>,
+    statics: Set<str>,
+    pending: Vec<Pending>,
+    imports: Vec<str>,
+    seen: Set<str>,
+    out: openez.code.Code,
+}
+
+/// The symbol whose code is being walked; the file itself has no name.
+struct Caller { name: str, kind: str, node: u64, class: str, own_this: bool }
+
+fn new_scope(w: Walk, t: openez.tree.Tree, n: u64) -> Scope {
+    let outer = if w.scopes.is_empty() { false } else { w.scopes[w.top].other_this }
+    Scope { names: Map.new(), up: w.top, end: t.end(n), from: t.from(n), to: t.to(n), function: false, other_this: outer }
+}
+
+fn enter(mut w: Walk, move s: Scope) { w.scopes.push(s); w.top = w.scopes.len() - 1 }
+
+/// The class of the innermost variable called `name`, "" when not certain; `.None` when no scope binds it.
+fn local(w: Walk, scope: u64, name: str) -> Option<str> {
+    let at = scope
+    while at != NONE {
+        if w.scopes[at].names.lookup_str(name) is .Some(class) { return .Some(class) }
+        at = w.scopes[at].up
+    }
+    .None
+}
+
+fn in_scope(w: Walk, name: str) -> bool { local(w, w.top, name) is .Some(_) }
+
+/// The names a function binds for its whole body: parameters, its own name, and every `var` outside inner functions.
+fn function_names(t: openez.tree.Tree, n: u64) -> Map<str, str> {
+    let names = Map.new<str, str>()
+    for p in openez.script_tree.params(t, n) { for name in openez.script_tree.bound(t, p.pattern) { openez.script_tree.note(mut names, name, p.type_name) } }
+    let own = if t.kind(n) == "method_definition" || t.kind(n) == "method_signature" { "" } else { openez.script_tree.name(t, n, "name") }
+    if !own.is_empty() && !names.contains_str(own) { names.insert(own, "") }
+    let i = if n == 0 { 0 } else { t.field(n, "body") }
+    if i == NONE { return names }
+    let end = t.end(i)
+    while i < end {
+        let kind = t.kind(i)
+        if openez.script_tree.is_function(kind) { i = t.end(i); continue }
+        if kind == "variable_declaration" {
+            for d in t.children(i) {
+                if t.kind(d) != "variable_declarator" || (!names.contains_str("require") && openez.script_tree.required(t, t.field(d, "value")) is .Some(_)) { continue }
+                for name in openez.script_tree.bound(t, t.field(d, "name")) { names.insert(name.clone(), "") }
+            }
+        }
+        if kind == "for_in_statement" && openez.script_tree.marked(t, i, "var") { for name in openez.script_tree.bound(t, t.field(i, "left")) { names.insert(name.clone(), "") } }
+        i = i + 1
+    }
+    names
+}
+
+/// Binds the variables of `let a = 1, b` in the scope they belong to. A `require` binds a module instead.
+fn declare(mut w: Walk, t: openez.tree.Tree, n: u64, in_symbol: bool) {
+    let into = w.top
+    if t.kind(n) == "variable_declaration" { while !w.scopes[into].function { into = w.scopes[into].up } }
+    let keeps = t.kind(n) == "lexical_declaration" && (w.typed || openez.script_tree.marked(t, n, "const"))
+    for d in t.children(n) {
+        if t.kind(d) != "variable_declarator" { continue }
+        let id = t.field(d, "name")
+        let value = t.field(d, "value")
+        if openez.script_tree.required(t, value) is .Some(module) && !in_scope(w, "require") {
+            if !in_symbol { continue }
+            for b in openez.script_tree.required_names(t, id) {
+                w.out.bindings.push(openez.code.Binding { local: b.0.clone(), module: module.clone(), imported: b.1.clone(), scope: .Some((w.scopes[into].from, w.scopes[into].to)) })
+            }
+            w.imports.push(module)
+            continue
+        }
+        let annotation = t.field(d, "type")
+        let class = if annotation != NONE { openez.script_tree.type_name(t, annotation) } else if keeps { openez.script_tree.made_type(t, value) } else { "" }
+        for name in openez.script_tree.bound(t, id) { openez.script_tree.note(mut w.scopes[into].names, name, if t.is(id, "identifier") { class } else { "" }) }
+    }
+}
+
+/// Binds what the statements of a block declare before walking it: names hold for the whole block.
+fn declare_block(mut w: Walk, t: openez.tree.Tree, statements: Vec<u64>, in_symbol: bool) {
+    for s in statements {
+        match t.kind(s) {
+            "lexical_declaration" | "variable_declaration" => declare(mut w, t, s, in_symbol),
+            "function_declaration" | "generator_function_declaration" | "class_declaration" | "abstract_class_declaration" | "enum_declaration" => {
+                let name = openez.script_tree.name(t, s, "name")
+                if !name.is_empty() { openez.script_tree.note(mut w.scopes[w.top].names, name, "") }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `{ .. }` of a namespace or `declare global` is no block: its names count as the file's.
+fn is_block(t: openez.tree.Tree, n: u64) -> bool {
+    let p = t.parent(n)
+    t.is(n, "statement_block") && !t.is(p, "internal_module") && !t.is(p, "module") && !t.is(p, "ambient_declaration")
+}
+
+/// The function whose own code starts at node `i`, or `NONE`.
+fn function_at(t: openez.tree.Tree, i: u64, r: Role) -> u64 {
+    if r == .Function { return i }
+    let p = t.parent(i)
+    if r == .Params && t.is(p, "method_definition") && openez.script_tree.head(t, p) == i { p } else { NONE }
+}
+
+fn walk(mut w: Walk, t: openez.tree.Tree, c: Caller, from: u64, end: u64) {
+    let i = from
+    while i < end {
+        while w.scopes[w.top].end <= i { w.top = w.scopes[w.top].up }
+        if w.skip[i] != 0 && i != from { i = w.skip[i]; continue }
+        let r = if t.named(i) && t.symbol(i) < w.roles.len() { w.roles[t.symbol(i)] } else { Role.None }
+        match r {
+            .None => {}
+            .Function | .Params => {
+                let f = function_at(t, i, r)
+                if f != NONE && f != c.node {
+                    let s = new_scope(w, t, f)
+                    s.names = function_names(t, f)
+                    s.function = true
+                    s.from = t.from(i)
+                    let class_method = r == .Params && t.is(t.parent(f), "class_body") && !openez.script_tree.marked(t, f, "static")
+                    if t.kind(f) != "arrow_function" && !class_method { s.other_this = true }
+                    enter(mut w, s)
+                }
+            }
+            .Class => if i != c.node { let s = new_scope(w, t, i); s.other_this = true; enter(mut w, s) },
+            .Block => if is_block(t, i) { enter(mut w, new_scope(w, t, i)); declare_block(mut w, t, openez.script_tree.kids(t, i), !c.kind.is_empty()) },
+            .Switch => {
+                let s = new_scope(w, t, i)
+                let cases = openez.script_tree.kids(t, i)
+                s.from = if cases.is_empty() { t.to(i) } else { t.from(cases[0]) }
+                enter(mut w, s)
+                for k in cases { declare_block(mut w, t, openez.script_tree.kids(t, k), !c.kind.is_empty()) }
+            }
+            .For => {
+                enter(mut w, new_scope(w, t, i))
+                let first = t.field(i, "initializer")
+                if first != NONE { declare_block(mut w, t, [first], !c.kind.is_empty()) }
+                if t.kind(i) == "for_in_statement" && t.field(i, "kind") != NONE { for name in openez.script_tree.bound(t, t.field(i, "left")) { openez.script_tree.note(mut w.scopes[w.top].names, name, "") } }
+            }
+            .Catch => {
+                let s = new_scope(w, t, i)
+                for name in openez.script_tree.bound(t, t.field(i, "parameter")) { s.names.insert(name.clone(), "") }
+                enter(mut w, s)
+            }
+            // Blocks, `for` and `switch` have declared theirs already.
+            .Declaration => if !is_block(t, t.parent(i)) && !openez.text.listed(" switch_case switch_default for_statement ", t.kind(t.parent(i))) { declare(mut w, t, i, !c.kind.is_empty()) },
+            .Assignment => if c.own_this && !w.scopes[w.top].other_this { store(mut w, t, i, c.class) },
+            .Call => if openez.script_tree.is_call(t, i) { call(mut w, t, i, c) },
+            .New => {
+                let of = t.field(i, "constructor")
+                if t.is(of, "identifier") || (t.is(of, "member_expression") && t.is(t.field(of, "object"), "identifier")) { add(mut w, t, i, c, openez.script_tree.path(t, of) ?? "", "") }
+            }
+            .Tag => add(mut w, t, i, c, component(t, t.field(i, "name")), ""),
+        }
+        i = i + 1
+    }
+}
+
+fn add(mut w: Walk, t: openez.tree.Tree, n: u64, c: Caller, name: str, receiver: str) {
+    if name.is_empty() { return }
+    w.out.calls.push(openez.code.Call { caller: c.name.clone(), callee: name.clone(), start: .Some(openez.script_tree.start(t, n)), shadowed: in_scope(w, openez.text.root(name)), receiver_type: receiver.clone() })
+    if w.seen.insert(name.clone()) { w.out.called.push(name.clone()) }
+}
+
+/// The component a JSX tag names, `Button` or `Form.Field`; "" for an element such as `div`.
+fn component(t: openez.tree.Tree, n: u64) -> str {
+    if n == NONE { return "" }
+    let name = openez.script_tree.path(t, n) ?? return ""
+    if name.contains(".") { if name.starts_with("this.") { "" } else { name } } else if name.byte(0) >= 'A' && name.byte(0) <= 'Z' { name } else { "" }
+}
+
+/// Notes the class of a value stored in `this.field`, or that some other value is stored there.
+fn store(mut w: Walk, t: openez.tree.Tree, n: u64, class: str) {
+    let left = t.field(n, "left")
+    if left == NONE || !w.fields.contains_str(class) { return }
+    let direct = t.kind(left) == "member_expression"
+    if !direct && t.kind(left) != "array_pattern" && t.kind(left) != "object_pattern" { return }
+    let type_name = if direct && t.kind(n) == "assignment_expression" { openez.script_tree.made_type(t, t.field(n, "right")) } else { "" }
+    for i in left..(if direct { left + 1 } else { t.end(left) }) {
+        if !t.is(i, "member_expression") || !t.is(t.field(i, "object"), "this") { continue }
+        let field = openez.script_tree.name(t, i, "property")
+        if !field.is_empty() { let _ = w.fields.modify(class, { f => openez.script_tree.note(mut f.stored, field, type_name) }) }
+    }
+}
+
+/// A type parameter of the calling symbol or of its class: never a class of that name.
+fn is_type_parameter(w: Walk, t: openez.tree.Tree, owner: u64, class: str, name: str) -> bool {
+    for n in [owner, w.classes.lookup_str(class) ?? NONE] {
+        let list = if n == NONE { NONE } else { t.field(n, "type_parameters") }
+        if list == NONE { continue }
+        for p in openez.script_tree.kids(t, list) { if openez.script_tree.name(t, p, "name") == name { return true } }
+    }
+    false
+}
+
+/// A receiver's class, unless the name means something else at the call.
+fn certain(w: Walk, t: openez.tree.Tree, scope: u64, owner: u64, class: str, type_name: str) -> str {
+    if type_name.is_empty() || local(w, scope, type_name) is .Some(_) || is_type_parameter(w, t, owner, class, type_name) { "" } else { type_name.clone() }
+}
+
+fn call(mut w: Walk, t: openez.tree.Tree, n: u64, c: Caller) {
+    let name = openez.script_tree.path(t, openez.script_tree.callee(t, n)) ?? return
+    let parts = name.split(".")
+    let receiver: str = ""
+    if parts.len() == 3 && parts[0] == "this" && c.own_this && !w.scopes[w.top].other_this && !c.class.is_empty() {
+        if w.fields.get_view_str(c.class) is .Some(known) {
+            if known.declared.lookup_str(parts[1]) is .Some(class) { receiver = class } else {
+                w.pending.push(Pending { call: w.out.calls.len(), scope: w.top, class: c.class.clone(), owner: c.node, field: parts[1].clone() })
+            }
+        }
+    } else if parts.len() == 2 && parts[0] != "this" { receiver = local(w, w.top, parts[0]) ?? "" }
+    let class = openez.text.root(c.name)
+    let static_name = "${parts[0]}.static.${name[std.num.min(parts[0].len() + 1, name.len())..]}"
+    if name.starts_with("this.") && (c.own_this || c.kind == "method") {
+        name = "$class${if c.name.contains(".static.") { ".static." } else { "." }}${name[5..]}"
+    } else if parts.len() > 1 && w.statics.contains_str(static_name) && w.classes.contains_str(parts[0]) && !in_scope(w, parts[0]) { name = static_name }
+    add(mut w, t, n, c, name, certain(w, t, w.top, c.node, c.class, receiver))
+}
+
+/// Fills in the calls, and the bindings and imports of `require` calls inside functions.
+pub fn read(t: openez.tree.Tree, owners: Vec<openez.script_symbols.Owner>, typed: bool, mut c: openez.code.Code) {
+    let w = Walk {
+        typed, roles: [], skip: Vec.filled(t.len(), 0), scopes: [], top: NONE, classes: Map.new(), fields: Map.new(), statics: Set.new(),
+        pending: [], imports: [], seen: Set.new(), out: openez.code.Code {},
+    }
+    for i in 0..t.kind_count() { w.roles.push(role(t.kind_name(i))) }
+    for o in owners {
+        w.skip[openez.script_tree.head(t, o.node)] = t.end(o.node)
+        if o.symbol.name.contains(".static.") { w.statics.insert(o.symbol.name.clone()) }
+        if o.symbol.kind != "class" { continue }
+        for d in openez.script_symbols.class_decorators(t, o.node) { if d < o.node { w.skip[d] = t.end(d) } }
+        w.classes.insert(o.symbol.name.clone(), o.node)
+        w.fields.insert(o.symbol.name.clone(), openez.script_tree.fields(t, o.node))
+    }
+    for o in owners {
+        let kind = o.symbol.kind
+        if kind != "function" && kind != "method" && kind != "class" { continue }
+        let instance = (kind != "function" || o.keeps_this) && !o.symbol.name.contains(".static.")
+        let who = Caller { name: o.symbol.name.clone(), kind: kind.clone(), node: o.node, class: if kind == "class" { o.symbol.name.clone() } else if o.symbol.name.contains(".") { openez.text.root(o.symbol.name) } else { "" }, own_this: instance }
+        run(mut w, t, who)
+    }
+    // Code outside every symbol is the file's, whose name is empty.
+    run(mut w, t, Caller { name: "", kind: "", node: 0, class: "", own_this: false })
+    for p in w.pending {
+        let stored = (w.fields.get_view_str(p.class) ?? continue).stored.lookup_str(p.field) ?? ""
+        w.out.calls[p.call].receiver_type = certain(w, t, p.scope, p.owner, p.class, stored)
+    }
+    c.calls = w.out.calls
+    c.called = w.out.called
+    for b in w.out.bindings { c.bindings.push(b.clone()) }
+    for path in w.imports { if !c.imports.contains(path) { c.imports.push(path.clone()) } }
+}
+
+fn run(mut w: Walk, t: openez.tree.Tree, c: Caller) {
+    w.top = NONE
+    let s = Scope { names: function_names(t, c.node), up: NONE, end: NONE, from: 0, to: 0, function: true, other_this: false }
+    let from = openez.script_tree.head(t, c.node)
+    s.from = t.from(from)
+    s.to = t.to(c.node)
+    enter(mut w, s)
+    if c.kind == "class" { for d in openez.script_symbols.class_decorators(t, c.node) { if d < c.node { walk(mut w, t, c, d, t.end(d)) } } }
+    walk(mut w, t, c, from, t.end(c.node))
+}

@@ -1,0 +1,543 @@
+/// The pages other than those about one workspace.
+namespace dashboard
+
+/// What stands in for an answer that is not here (yet).
+fn waiting(mut v: ui.View<Msg>, t: Theme, s: Model, path: str) {
+    let why = s.error("GET $path")
+    if why.is_empty() { quiet(mut v, t, "Loading...") } else { wrong(mut v, t, why) }
+}
+
+fn count_of(v: std.json.Value, key: str) -> str { commas(number(v, key)) }
+fn or_dash(s: str) -> str { if s.is_empty() { "-" } else { s.clone() } }
+/// `count` rows make this many pages.
+fn pages_of(count: u64) -> u64 { std.num.max((count + PAGE_SIZE - 1) / PAGE_SIZE, 1) }
+
+/// Words in frames, as many next to each other as fit.
+fn badges(mut v: ui.View<Msg>, t: Theme, key: str, list: [str], kind: Kind) {
+    let room = v.width()
+    col(mut v, key, ui.Box { gap: 6.0 }) { mut v =>
+        let i: u64 = 0
+        while i < list.len() {
+            row(mut v, "row$i", ui.Box { gap: 6.0 }) { mut v =>
+                let used: f32 = 0.0
+                let first = i
+                while i < list.len() {
+                    used = used + t.letters.width(list[i], 12.0, ui.FACE_SEMIBOLD) + 28.0
+                    if used > room && i > first { break }
+                    badge(mut v, t, "word$i", list[i], kind)
+                    i += 1
+                }
+            }
+        }
+    }
+}
+
+// ── Overview ──
+
+/// The numbers of how much `code_query` saved.
+fn savings(mut v: ui.View<Msg>, t: Theme, m: std.json.Value, saved: str) {
+    columns(mut v, "numbers", 4, 130.0) { mut v =>
+        figure(mut v, t, "queries", "Total queries", count_of(m, "totalQueries"), t.ink)
+        figure(mut v, t, "returned", "Tokens returned", count_of(m, "totalTokensReturned"), t.ink)
+        figure(mut v, t, "saved", saved, count_of(m, "totalTokensSaved"), t.good)
+        figure(mut v, t, "average", "Avg tokens/query", count_of(m, "avgTokensPerQuery"), t.ink)
+    }
+}
+
+fn recent_queries(mut v: ui.View<Msg>, t: Theme, m: std.json.Value, heads: [str; 5]) {
+    let list = part(m, "recentQueries")
+    if list.len() == 0 { return }
+    table(mut v, t, "recent", heads[..], [.Fr { n: 3.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }], list.len()) { mut v, i, c =>
+        let .Some(q) = list.at_view(i) else { return }
+        match c {
+            0 => say(mut v, text(q, "query"), 14.0, ui.FACE_MEDIUM, t.ink),
+            1 => plain(mut v, t, count_of(q, "resultCount")),
+            2 => plain(mut v, t, count_of(q, "tokensReturned")),
+            3 => say(mut v, count_of(q, "tokensSaved"), 14.0, ui.FACE_REGULAR, t.good),
+            _ => plain(mut v, t, count_of(q, "filesScanned")),
+        }
+    }
+}
+
+fn overview_page(mut v: ui.View<Msg>, t: Theme, s: Model) {
+    let .Some(d) = s.data.get_view("/api/dashboard") else { waiting(mut v, t, s, "/api/dashboard"); return }
+    let w = part(d, "workspace")
+    let stats = part(d, "stats")
+    heading(mut v, t, text(w, "name"), text(w, "root"))
+
+    let from = metrics_source(text(w, "id"))
+    let m = s.data.get_view(from)
+    card(mut v, t, "live", "Measured agent context") { mut v =>
+        quiet(mut v, t, "Actual serialized MCP responses compared with the indexed full files they replace.")
+        let why = s.error("GET $from")
+        if !why.is_empty() { wrong(mut v, t, why) }
+        columns(mut v, "numbers", 4, 130.0) { mut v =>
+            // A dash, not a zero, when there is no answer: a zero would read as "none".
+            for (name, key) in [("Queries", "totalQueries"), ("Response tokens", "totalTokensReturned"), ("Context avoided", "totalTokensSaved"), ("Candidate files", "totalFilesScanned")] {
+                figure(mut v, t, key, name, if m is .Some(x) { count_of(x, key) } else { "—" }, t.ink)
+            }
+        }
+        button(mut v, t, "method", "Method details →", .Outline, true, .Go("/benchmark"))
+    }
+
+    columns(mut v, "state", 2, 380.0) { mut v =>
+        card(mut v, t, "index", "Index state") { mut v =>
+            for (name, key) in [("Documents", "documents"), ("Chunks", "chunks"), ("Graph nodes", "graphNodes"), ("Graph edges", "graphEdges"), ("Memories", "memories")] { pair(mut v, t, key, name, count_of(stats, key)) }
+        }
+        card(mut v, t, "runs", "Latest runs") { mut v =>
+            let runs = part(d, "recentRuns")
+            if runs.len() == 0 { quiet(mut v, t, "No index runs recorded yet."); return }
+            table(mut v, t, "table", ["Mode", "Status", "Files", "Started"], [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.6 }], runs.len()) { mut v, i, c =>
+                let .Some(r) = runs.at_view(i) else { return }
+                plain(mut v, t, match c { 0 => text(r, "mode"), 1 => text(r, "status"), 2 => "${number(r, "filesUpdated")}/${number(r, "filesScanned")}", _ => s.when(text(r, "startedAt")) })
+            }
+        }
+        card(mut v, t, "documents", "Recent documents") { mut v => two_columns(mut v, t, part(d, "recentDocuments"), "Path", "path", "Kind", "kind") }
+        card(mut v, t, "notes", "Recent memories") { mut v => two_columns(mut v, t, part(d, "recentMemories"), "Title", "title", "Source", "source") }
+    }
+
+    if m is .Some(x) && number(x, "totalQueries") > 0 {
+        card(mut v, t, "evidence", "Agent context evidence") { mut v =>
+            savings(mut v, t, x, "Estimated context avoided")
+            small(mut v, t, "Context avoided is an estimate: token count of selected full files minus the serialized MCP response, floored at zero.")
+            recent_queries(mut v, t, x, ["Query", "Results", "Tokens", "Avoided estimate", "Candidates"])
+        }
+    }
+}
+
+fn two_columns(mut v: ui.View<Msg>, t: Theme, list: std.json.Value, a: str, a_key: str, b: str, b_key: str) {
+    table(mut v, t, "table", [a.clone(), b.clone()], [.Fr { n: 3.0 }, .Fr { n: 1.0 }], list.len()) { mut v, i, c =>
+        if list.at_view(i) is .Some(row) { plain(mut v, t, text(row, if c == 0 { a_key } else { b_key })) }
+    }
+}
+
+// ── Documents ──
+
+fn documents_page(mut v: ui.View<Msg>, t: Theme, s: Model) {
+    heading(mut v, t, "Documents", "Indexed document inventory ordered by latest update.")
+    card(mut v, t, "list", "Documents") { mut v =>
+        let from = s.list_source("documents")
+        let .Some(d) = s.data.get_view(from) else { waiting(mut v, t, s, from); return }
+        let list = part(d, "items")
+        let total = std.num.max(number(d, "totalCount"), 0).to_u64()
+        quiet(mut v, t, "Showing ${(s.page() - 1) * PAGE_SIZE + list.len()} of $total documents")
+        table(mut v, t, "table", ["Path", "Kind", "Language", "Updated"], [.Fr { n: 3.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.4 }], list.len()) { mut v, i, c =>
+            let .Some(x) = list.at_view(i) else { return }
+            if c == 3 { quiet(mut v, t, s.when(text(x, "updatedAt"))) } else { plain(mut v, t, if c == 0 { text(x, "path") } else if c == 1 { text(x, "kind") } else { or_dash(text(x, "language")) }) }
+        }
+        pages(mut v, t, s.page(), pages_of(total), "/documents")
+    }
+}
+
+// ── Memories ──
+
+fn memories_page(mut v: ui.View<Msg>, t: Theme, s: Model) {
+    row(mut v, "head", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+        heading(mut v, t, "Memories", "Technical decisions and agent notes persisted across sessions.")
+        button(mut v, t, "new", "+ New Memory", .Main, true, .Set("note", "new"))
+    }
+    let q = s.text("notes.q")
+    let searching = !std.text.trim(q).is_empty()
+    row(mut v, "search", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        input(mut v, t, s, "notes.q", "Search memories", "Search memories by title or content...")
+        if !q.is_empty() { button(mut v, t, "clear", "Clear", .Quiet, true, .Set("notes.q", "")) }
+    }
+    let from = s.notes_source()
+    let d = s.data.get_view(from)
+    let list = if d is .Some(x) { part(x, "items") } else { std.json.Value.Null }
+    let total = if d is .Some(x) { std.num.max(number(x, "totalCount"), 0).to_u64() } else { 0 }
+    card(mut v, t, "list", if searching { "Search results (${list.len()})" } else { "Memories ($total)" }) { mut v =>
+        if d is .None { waiting(mut v, t, s, from); return }
+        if list.len() == 0 { quiet(mut v, t, if searching { "No memories match your search." } else { "No memories yet. Create one to get started." }); return }
+        table(mut v, t, "table", ["Title", "Tags", "Source", "Updated", ""], [.Fr { n: 2.0 }, .Fr { n: 2.0 }, .Fr { n: 1.0 }, .Fr { n: 1.3 }, .Fixed { pt: 80.0 }], list.len()) { mut v, i, c =>
+            let .Some(x) = list.at_view(i) else { return }
+            let id = text(x, "id")
+            match c {
+                0 => link(mut v, t, "open$i", text(x, "title"), .Set("note", id)),
+                1 => { let tags = words(x, "tags"); if tags.is_empty() { quiet(mut v, t, "—") } else { badges(mut v, t, "tags", tags[..], .Plain) } }
+                2 => badge(mut v, t, "source", text(x, "source"), .Outline),
+                3 => quiet(mut v, t, s.when(text(x, "updatedAt"))),
+                _ => button(mut v, t, "delete$i", "Delete", .Quiet, !s.busy("DELETE", "/api/memories/${encoded(id)}"), .Do(.RemoveNote, id)),
+            }
+        }
+        if !searching { pages(mut v, t, s.page(), pages_of(total), "/memories") }
+    }
+}
+
+/// Text that goes somewhere when it is pressed.
+fn link(mut v: ui.View<Msg>, t: Theme, key: str, label: str, move msg: Msg) {
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(t.ink), bg: .Some(ui.Color.clear()), hover_bg: .Some(t.fill), radius: 4.0, pad: ui.Insets.xy(2.0, 2.0), focus_for: id })
+    v.button_box(key, label, .Fill, .Hug, st, move msg)
+}
+
+fn note_dialogs(mut v: ui.View<Msg>, t: Theme, s: Model) {
+    let which = s.text("note")
+    if which.is_empty() || s.path != "/memories" { return }
+    if which == "new" {
+        ui.kit.dialog(mut v, "note-new", true, "New Memory", kit(t), .Set("note", "")) { mut v =>
+            named(mut v, t, "title", "Title") { mut v => input(mut v, t, s, "note.title", "Title", "e.g. Use SQLite WAL mode for all workspaces") }
+            named(mut v, t, "content", "Content") { mut v => slot(mut v, t, "text", NOTE, 140.0) }
+            named(mut v, t, "tags", "Tags (comma-separated)") { mut v => input(mut v, t, s, "note.tags", "Tags", "e.g. architecture, storage, decision") }
+            let why = s.error("POST /api/memories")
+            if !why.is_empty() { wrong(mut v, t, why) }
+            let busy = s.busy("POST", "/api/memories")
+            row(mut v, "buttons", ui.Box { gap: 8.0 }) { mut v =>
+                v.space()
+                button(mut v, t, "cancel", "Cancel", .Outline, true, .Set("note", ""))
+                button(mut v, t, "create", if busy { "Creating..." } else { "Create" }, .Main, !busy, .Do(.AddNote, ""))
+            }
+        }
+        return
+    }
+    let .Some(d) = s.data.get_view(s.notes_source()) else { return }
+    let list = part(d, "items")
+    for i in 0..list.len() {
+        let .Some(x) = list.at_view(i) else { continue }
+        if text(x, "id") != which { continue }
+        ui.kit.dialog(mut v, "note-show", true, text(x, "title"), kit(t), .Set("note", "")) { mut v =>
+            let tags = words(x, "tags")
+            if !tags.is_empty() { badges(mut v, t, "tags", tags[..], .Plain) }
+            badge(mut v, t, "source", text(x, "source"), .Outline)
+            scroll(mut v, "content", ui.Box { max_h: 360.0 }) { mut v => plain(mut v, t, text(x, "content")) }
+            line(mut v, t, "line")
+            small(mut v, t, "Created: ${s.when(text(x, "createdAt"))}")
+            small(mut v, t, "Updated: ${s.when(text(x, "updatedAt"))}")
+            let path = "/api/memories/${encoded(which)}"
+            let why = s.error("DELETE $path")
+            if !why.is_empty() { wrong(mut v, t, why) }
+            row(mut v, "buttons", ui.Box { gap: 8.0 }) { mut v =>
+                button(mut v, t, "copy", "Copy", .Outline, true, .Copy(text(x, "content")))
+                v.space()
+                button(mut v, t, "close", "Close", .Outline, true, .Set("note", ""))
+                button(mut v, t, "delete", if s.busy("DELETE", path) { "Deleting..." } else { "Delete" }, .Danger, !s.busy("DELETE", path), .Do(.RemoveNote, which.clone()))
+            }
+        }
+    }
+}
+
+// ── Query ──
+
+struct Block { path: str, first: str, last: str, score: str, code: str }
+
+/// Cuts an answer at its `[source: PATH:1-20 | score: 0.9]` lines.
+fn blocks(raw: str) -> Vec<Block> {
+    let out: Vec<Block> = []
+    for l in raw.split("\n") {
+        if l.starts_with("[source: ") && l.ends_with("]") && l.contains(" | score: ") {
+            let inner = l["[source: ".len()..l.len() - 1].clone()
+            let bar = inner.find(" | score: ") ?? 0
+            let place = inner[..bar].clone()
+            let colon = place.rfind(":") ?? place.len()
+            let range = if colon < place.len() { place[colon + 1..].clone() } else { "" }
+            let dash = range.find("-") ?? range.len()
+            let last = if dash < range.len() { range[dash + 1..].clone() } else { "" }
+            let first = range[..dash].clone()
+            out.push(Block { path: place[..colon].clone(), first, last, score: inner[bar + " | score: ".len()..].clone(), code: "" })
+        } else if !out.is_empty() {
+            let at = out.len() - 1
+            if !out[at].code.is_empty() { out[at].code.push("\n") }
+            out[at].code.push(l)
+        }
+    }
+    out
+}
+
+/// Lines of code with their numbers, in a frame.
+fn code_lines(mut v: ui.View<Msg>, t: Theme, key: str, source: str, first: u64) {
+    let st = v.style(ui.Style { pad: ui.Insets.all(12.0) })
+    col(mut v, key, ui.Box { style: st, gap: 2.0 }) { mut v =>
+        let i: u64 = 0
+        for l in source.split("\n") {
+            grid(mut v, "line$i", ui.Box { gap: 10.0 }, [.Fixed { pt: 40.0 }, .Fr { n: 1.0 }]) { mut v =>
+                let gray = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_MONO, .Right), color: .Some(t.muted), opacity: 0.6 })
+                v.text("n", "${first + i}", gray)
+                code(mut v, t, if l.is_empty() { " " } else { l })
+            }
+            i += 1
+        }
+    }
+}
+
+fn node_ink(kind: str) -> ui.Color {
+    let c = node_color(kind)
+    ui.Color.srgb((c & 0xff).to_u8(), (c >> 8u32 & 0xff).to_u8(), (c >> 16u32 & 0xff).to_u8(), 1.0)
+}
+
+fn query_page(mut v: ui.View<Msg>, t: Theme, s: Model) {
+    let back = s.of("workspaceId")
+    row(mut v, "head", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        if !back.is_empty() { button(mut v, t, "back", "‹", .Quiet, true, .Go(place(back))) }
+        heading(mut v, t, "Query", "Test the retrieval flow against the indexed workspace.")
+    }
+    let busy = s.busy("POST", "/api/query")
+    card(mut v, t, "form", "Query interface") { mut v =>
+        named(mut v, t, "workspace", "Workspace ID") { mut v => input(mut v, t, s, "query.workspace", "Workspace ID", "openez") }
+        named(mut v, t, "query", "Query") { mut v => slot(mut v, t, "text", QUESTION, 90.0) }
+        button(mut v, t, "run", if busy { "Running..." } else { "Run query" }, .Main, !busy, .Do(.Query, ""))
+        let why = s.error("POST /api/query")
+        if !why.is_empty() { wrong(mut v, t, why) }
+    }
+    let .Some(d) = s.data.get_view("/api/query") else { return }
+    let context = text(d, "answerContext")
+    if !context.is_empty() {
+        card(mut v, t, "context", "Context") { mut v =>
+            let found = blocks(context)
+            if found.is_empty() { code(mut v, t, context); return }
+            let i: u64 = 0
+            for b in found {
+                let frame = boxed(mut v, t.bg, t.line, 8.0, 0.0)
+                col(mut v, "block$i", ui.Box { style: frame }) { mut v =>
+                    let head = v.style(ui.Style { bg: .Some(t.fill), pad: ui.Insets.xy(12.0, 6.0), radius: 8.0 })
+                    row(mut v, "head", ui.Box { style: head, gap: 8.0, align: .Center }) { mut v =>
+                        code(mut v, t, "${b.path}:${b.first}-${b.last}")
+                        v.space()
+                        badge(mut v, t, "score", b.score, .Outline)
+                        button(mut v, t, "copy", "Copy", .Quiet, true, .Copy(b.code.clone()))
+                    }
+                    code_lines(mut v, t, "code", b.code, std.num.parse_u64(b.first) ?? 1)
+                }
+                i += 1
+            }
+        }
+    }
+    let sources = part(d, "sources")
+    if sources.len() > 0 {
+        card(mut v, t, "sources", "Sources") { mut v =>
+            table(mut v, t, "table", ["Path", "Lines", "Score", "Reason"], [.Fr { n: 3.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 3.0 }], sources.len()) { mut v, i, c =>
+                let .Some(x) = sources.at_view(i) else { return }
+                match c {
+                    0 => code(mut v, t, text(x, "path")),
+                    1 => plain(mut v, t, "${known(x, "startLine")}-${known(x, "endLine")}"),
+                    2 => plain(mut v, t, fixed3(match x.get_view("score") { .Some(n) => n.as_f64() ?? 0.0, .None => 0.0 })),
+                    _ => plain(mut v, t, text(x, "reason")),
+                }
+            }
+        }
+    }
+    let nodes = part(d, "graphNodes")
+    let edges = part(d, "graphEdges")
+    if nodes.len() == 0 { return }
+    card(mut v, t, "graph", "Graph Relationships") { mut v =>
+        let labels = Map.new<str, str>()
+        for i in 0..nodes.len() { if nodes.at_view(i) is .Some(n) { let _ = labels.put(text(n, "id"), text(n, "label")) } }
+        for (title, kind) in [("FILES", "file"), ("SYMBOLS", "symbol")] {
+            let list = [text(item(nodes, i), "label") for i in 0..nodes.len() if text(item(nodes, i), "type") == kind]
+            if list.is_empty() { continue }
+            small(mut v, t, title)
+            badges(mut v, t, kind, list[..], .Outline)
+        }
+        if edges.len() == 0 { return }
+        small(mut v, t, "EDGES")
+        for i in 0..std.num.min(edges.len(), 20) {
+            let e = item(edges, i)
+            let (a, b) = (text(e, "from_node_id"), text(e, "to_node_id"))
+            code(mut v, t, "${labels.lookup_str(a) ?? first_chars(a, 8)}  → ${text(e, "type")} →  ${labels.lookup_str(b) ?? first_chars(b, 8)}")
+        }
+    }
+}
+
+fn known(v: std.json.Value, key: str) -> str { match v.get_view(key) { .Some(x) => match x.as_i64() { .Some(n) => "$n", .None => "?" }, .None => "?" } }
+
+/// `0.875` for a score, which is never negative.
+fn fixed3(x: f64) -> str {
+    let n = (x * 1000.0 + 0.5).to_u64()
+    let rest = "${n % 1000}"
+    while rest.len() < 3 { rest = "0$rest" }
+    "${n / 1000}.$rest"
+}
+
+// ── Benchmark ──
+
+/// From BENCHMARK.md: Recall@5 / MRR, no embeddings, Graphify 0.9.103 --code-only.
+const COMPARISON: [(str, str, str, str); 12] = [
+    ("Rust + TS desktop app", "Concept", ".40 / .37", ".53 / .27"), ("", "Identifiers", "1.00 / 1.00", "1.00 / 1.00"), ("", "Relations", "1.00 / .94", ".50 / .16"), ("", "Documentation", ".86 / .78", "N/A"),
+    ("Python FastAPI service", "Concept", ".91 / .71", ".45 / .31"), ("", "Identifiers", "1.00 / 1.00", ".80 / .80"), ("", "Relations", ".75 / .75", ".50 / .28"), ("", "Documentation", ".50 / .50", "N/A"),
+    ("TS Next.js frontend", "Concept", ".89 / .69", ".78 / .37"), ("", "Identifiers", "1.00 / 1.00", ".89 / .89"), ("", "Relations", ".75 / .75", ".75 / .25"), ("", "Documentation", ".80 / .80", "N/A"),
+]
+
+/// A list to choose from; what is chosen goes to `pick`.
+fn choice(mut v: ui.View<Msg>, t: Theme, s: Model, key: str, hint: str, names: [str], chosen: Option<u64>, pick: |u64| -> Msg) {
+    let open = s.text("open") == key
+    stack(mut v, "$key-place", ui.Box {}) { mut v =>
+        ui.kit.select(mut v, key, hint, names, chosen, open, kit(t), .Set("open", if open { "" } else { key.clone() }), pick)
+        // The library's select shows nothing to say that it opens.
+        let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0) })
+        row(mut v, "arrow", ui.Box { style: pad, w: .Fill, h: .Fill, align: .Center }) { mut v => v.space(); say(mut v, "▾", 12.0, ui.FACE_REGULAR, t.muted) }
+        v.decorative()
+    }
+}
+
+fn benchmark_page(mut v: ui.View<Msg>, t: Theme, s: Model) {
+    let from = metrics_source(s.of("workspaceId"))
+    let m = s.data.get_view(from)
+    let list = if s.data.get_view("/api/workspaces") is .Some(x) { part(x, "data") } else { std.json.Value.Null }
+    let name = if m is .Some(x) { text(x, "workspaceName") } else { "" }
+    heading(mut v, t, "Agent retrieval evidence", "Measured MCP payload size and the indexed full-file context it replaces${if name.is_empty() { "" } else { ", for $name" }}.")
+    if list.len() > 0 {
+        let ids = [text(item(list, i), "id") for i in 0..list.len()]
+        let names = [text(item(list, i), "name") for i in 0..list.len()]
+        let chosen = if m is .Some(x) { text(x, "workspaceId") } else { s.of("workspaceId") }
+        named(mut v, t, "picker", "Workspace") { mut v =>
+            col(mut v, "box", ui.Box { max_w: 320.0 }) { mut v => choice(mut v, t, s, "workspace", "Select a workspace", names[..], place_of(ids[..], chosen), |i| Msg.Go("/benchmark?workspaceId=${encoded(ids[i])}")) }
+        }
+    }
+    let .Some(x) = m else {
+        let why = s.error("GET $from")
+        if why.is_empty() { quiet(mut v, t, "Loading measured retrieval data..."); return }
+        card(mut v, t, "failed", "Query metrics unavailable") { mut v => quiet(mut v, t, "$why The numbers are not shown, because zeros here would read as no queries or no savings.") }
+        return
+    }
+    columns(mut v, "cards", 4, 200.0) { mut v =>
+        for (label, key, about) in [("Code queries", "totalQueries", "Recorded code_query calls"), ("Response tokens", "totalTokensReturned", "Serialized responses"), ("Context avoided", "totalTokensSaved", "Evidence-based estimate"), ("Candidate files", "totalFilesScanned", "Ranked retrieval candidates")] {
+            card(mut v, t, key, "") { mut v => quiet(mut v, t, label); say(mut v, count_of(x, key), 24.0, ui.FACE_SEMIBOLD, t.ink); small(mut v, t, about) }
+        }
+    }
+    columns(mut v, "text", 2, 380.0) { mut v =>
+        card(mut v, t, "method", "Measurement method") { mut v =>
+            quiet(mut v, t, text(x, "metricMethod"))
+            plain(mut v, t, "Response tokens are counted from the complete serialized MCP response.")
+            plain(mut v, t, "Context avoided equals the tokens of the selected files, each read whole from disk, minus response tokens, floored at zero. Files that cannot be read count as zero, and a response truncated to fit its token budget records zero.")
+            plain(mut v, t, "Candidate files means ranked retrieval candidates; it is not a claim about SQLite files physically scanned.")
+        }
+        card(mut v, t, "limits", "What this does not prove") { mut v =>
+            quiet(mut v, t, "Token efficiency and retrieval correctness are separate checks.")
+            quiet(mut v, t, "These numbers do not claim that an agent completed a task correctly.")
+            quiet(mut v, t, "Recall and MRR must come from a dated, reproducible retrieval run; they are no longer hard-coded into this dashboard.")
+            quiet(mut v, t, "Agent task completion should be compared separately against the same tasks using direct file reads.")
+        }
+    }
+    card(mut v, t, "graphify", "OpenEZ and Graphify") { mut v =>
+        quiet(mut v, t, "Recall@5 / MRR, measured 2026-11-06 without embeddings. Graphify 0.9.103 ran with --code-only, so it made no LLM calls and indexed no documentation.")
+        table(mut v, t, "table", ["Corpus", "Questions", "OpenEZ", "Graphify"], [.Fr { n: 2.0 }, .Fr { n: 1.4 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }], COMPARISON.len()) { mut v, i, c =>
+            let (corpus, suite, ours, theirs) = COMPARISON[i]
+            if c == 0 { say(mut v, corpus, 14.0, ui.FACE_MEDIUM, t.ink) } else { plain(mut v, t, if c == 1 { suite } else if c == 2 { ours } else { theirs }) }
+        }
+        quiet(mut v, t, "The Python and Next.js numbers are optimistic: OpenEZ's ranking was improved using those questions. The desktop app's concept questions were written first and never tuned against, so they are the fairest row.")
+        quiet(mut v, t, "Suites hold 4 to 15 questions, so small differences are noise. Warm query latency is comparable. These numbers are a snapshot and do not come from this workspace.")
+    }
+    card(mut v, t, "queries", "Recent code queries") { mut v =>
+        quiet(mut v, t, "Latest evidence recorded for ${if name.is_empty() { "this workspace" } else { name }}.")
+        if part(x, "recentQueries").len() == 0 { quiet(mut v, t, "No MCP query metrics recorded yet.") }
+        recent_queries(mut v, t, x, ["Query", "Results", "Response tokens", "Context avoided", "Candidates"])
+    }
+}
+
+// ── Changelog ──
+
+fn changelog_page(mut v: ui.View<Msg>, t: Theme, s: Model) {
+    heading(mut v, t, "Changelog", "Release history for OpenEZ Graph.")
+    let .Some(d) = s.data.get_view("/api/changelog") else { waiting(mut v, t, s, "/api/changelog"); return }
+    let content = text(d, "content")
+    if content.is_empty() { quiet(mut v, t, "No changelog found."); return }
+    let lines: Vec<str> = [l.clone() for l in content.split("\n")]
+    let starts = [i for i in 0..lines.len() if lines[i].starts_with("## [")]
+    let shown = std.num.parse_u64(s.text("releases")) ?? 5
+    for n in 0..std.num.min(starts.len(), shown) {
+        let first = starts[n]
+        let end = if n + 1 < starts.len() { starts[n + 1] } else { lines.len() }
+        let head = lines[first]["## [".len()..].clone()
+        card(mut v, t, "release$n", head.replace("] - ", "   ").replace("]", "")) { mut v =>
+            for i in first + 1..end {
+                let l = std.text.trim(lines[i]).clone()
+                if l.starts_with("### ") { small(mut v, t, upper(l["### ".len()..])) }
+                if l.starts_with("- ") {
+                    grid(mut v, "item$i", ui.Box { gap: 8.0 }, [.Fixed { pt: 10.0 }, .Fr { n: 1.0 }]) { mut v => quiet(mut v, t, "•"); plain(mut v, t, l[2..]) }
+                }
+            }
+        }
+    }
+    if shown < starts.len() { button(mut v, t, "more", "Show older releases", .Outline, true, .Set("releases", "${shown + 20}")) }
+}
+
+fn upper(s: str) -> str { let out = ""; for c in s.chars() { out.push_scalar(std.text.upper_char(c)) }; out }
+
+// ── Settings ──
+
+const PROVIDERS: [str; 4] = ["none", "openai", "ollama", "local"]
+const PROVIDER_NAMES: [str; 4] = ["none (disabled — FTS only)", "OpenAI", "Ollama (local)", "OpenEZ local (jina-code-static-256)"]
+
+struct Guide { name: str, setup: str, path: str, config: str }
+
+/// How to add the server to an agent by hand; in step with README.md and with what `openez setup` writes.
+fn guides() -> Vec<Guide> {
+    let desktop = "{\n  \"mcpServers\": {\n    \"openez\": { \"command\": \"openez\", \"args\": [\"serve\", \"--mcp\"] }\n  }\n}"
+    [
+        Guide { name: "Claude Code", setup: "openez setup claude .", path: "~/.claude.json", config: "{\n  \"mcpServers\": {\n    \"openez\": { \"type\": \"stdio\", \"command\": \"openez\", \"args\": [\"serve\", \"--mcp\"] }\n  }\n}" },
+        Guide { name: "Codex", setup: "openez setup codex .", path: "~/.codex/config.toml", config: "[mcp_servers.openez]\ncommand = \"openez\"\nargs = [\"serve\", \"--mcp\"]\nstartup_timeout_sec = 120" },
+        Guide { name: "OpenCode", setup: "openez setup opencode .", path: "~/.config/opencode/opencode.json", config: "{\n  \"mcp\": {\n    \"openez\": { \"type\": \"local\", \"command\": [\"openez\", \"serve\", \"--mcp\"], \"enabled\": true }\n  }\n}" },
+        Guide { name: "Claude Desktop", setup: "", path: "claude_desktop_config.json", config: desktop.clone() },
+        Guide { name: "Cline / VS Code", setup: "", path: "VS Code settings or Cline MCP config", config: desktop },
+    ]
+}
+
+fn settings_form(mut v: ui.View<Msg>, t: Theme, s: Model) {
+    let from = "/api/settings/embedding"
+    let .Some(c) = s.data.get_view(from) else { waiting(mut v, t, s, from); return }
+    let provider = s.text("set.provider")
+    named(mut v, t, "provider", "Embedding Provider") { mut v => choice(mut v, t, s, "provider", "Choose", PROVIDER_NAMES[..], place_of(PROVIDERS[..], provider), |i| Msg.Set("set.provider", PROVIDERS[i].clone())) }
+    match provider {
+        "openai" => {
+            named(mut v, t, "key", "API Key") { mut v => slot(mut v, t, "secret", API_KEY, 38.0) }
+            named(mut v, t, "base", "Base URL (optional)") { mut v => input(mut v, t, s, "set.openai_base_url", "Base URL", "https://api.openai.com/v1") }
+            named(mut v, t, "model", "Model") { mut v => input(mut v, t, s, "set.openai_model", "Model", "text-embedding-3-small") }
+        }
+        "ollama" => {
+            named(mut v, t, "base", "Base URL") { mut v => input(mut v, t, s, "set.ollama_base_url", "Base URL", "http://localhost:11434") }
+            named(mut v, t, "model", "Model") { mut v => input(mut v, t, s, "set.ollama_model", "Model", "bge-m3") }
+        }
+        "local" => {
+            let models = words(c, "localModels")
+            named(mut v, t, "model", "Model preset") { mut v => choice(mut v, t, s, "local", "Choose", models[..], place_of(models[..], s.text("set.local_model")), |i| Msg.Set("set.local_model", models[i].clone())) }
+            small(mut v, t, "Run openez embed [path] after saving to download once and create vectors.")
+        }
+        _ => {}
+    }
+    let busy = s.busy("PUT", from)
+    row(mut v, "save", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        button(mut v, t, "save", if busy { "Saving..." } else { "Save" }, .Main, !busy, .Do(.Save, ""))
+        if s.text("set.saved") == "yes" { say(mut v, "Saved!${if provider == "local" { " Run embed to create vectors." } else { "" }}", 14.0, ui.FACE_REGULAR, t.good) }
+        let why = s.error("PUT $from")
+        if !why.is_empty() { wrong(mut v, t, "Error: $why") }
+        let over = part(c, "dbOverrides").len()
+        if over > 0 { badge(mut v, t, "over", "$over DB override${if over > 1 { "s" } else { "" }}", .Plain) }
+    }
+}
+
+fn settings_page(mut v: ui.View<Msg>, t: Theme, s: Model) {
+    heading(mut v, t, "Settings", "Configure embedding provider for vector search.")
+    card(mut v, t, "embedding", "Embedding Configuration") { mut v => settings_form(mut v, t, s) }
+    card(mut v, t, "env", "Environment Fallbacks") { mut v =>
+        let .Some(e) = s.data.get_view("/api/settings/env") else { waiting(mut v, t, s, "/api/settings/env"); return }
+        for name in ["EMBEDDING_PROVIDER", "OPENAI_BASE_URL", "OPENAI_EMBEDDING_MODEL", "OLLAMA_EMBEDDING_MODEL"] {
+            let value = text(e, name)
+            pair(mut v, t, name, name, if !value.is_empty() { value } else if name == "OPENAI_BASE_URL" { "default" } else { "not set" })
+        }
+    }
+    card(mut v, t, "mcp", "MCP Server Setup") { mut v =>
+        small(mut v, t, "openez setup <agent> writes the entry for you. To add it by hand, use the full path from `which openez` if the agent does not see your shell's PATH.")
+        for g in guides() {
+            let st = boxed(mut v, t.card, t.line, 8.0, 14.0)
+            col(mut v, g.name, ui.Box { style: st, gap: 8.0 }) { mut v =>
+                row(mut v, "head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    say(mut v, g.name, 14.0, ui.FACE_SEMIBOLD, t.ink)
+                    badge(mut v, t, "stdio", "stdio", .Plain)
+                    v.space()
+                    button(mut v, t, "copy", "Copy", .Quiet, true, .Copy(g.config.clone()))
+                }
+                small(mut v, t, if g.setup.is_empty() { "Add to ${g.path}" } else { "Run ${g.setup} in your project, or add to ${g.path}" })
+                let box = boxed(mut v, t.fill, t.line, 6.0, 12.0)
+                col(mut v, "config", ui.Box { style: box }) { mut v => code(mut v, t, g.config) }
+            }
+        }
+    }
+}
+
+test "an answer is cut at its sources" {
+    let b = blocks("[source: src/a:b.ts:10-12 | score: 0.875]\nfn a\n\nend\n[source: b.md:?-? | score: 0.1]\nx")
+    assert(b.len() == 2)
+    assert(b[0].path == "src/a:b.ts" && b[0].first == "10" && b[0].last == "12" && b[0].score == "0.875")
+    assert(b[0].code == "fn a\n\nend")
+    assert(b[1].first == "?")
+    assert(fixed3(0.0494) == "0.049" && fixed3(1.0) == "1.000")
+}

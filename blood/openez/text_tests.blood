@@ -1,0 +1,25 @@
+/// Expected values come from openez 1.11.0 and gpt-tokenizer.
+namespace openez.text
+
+test "token counts match cl100k" {
+    assert openez.tokens.count("") == 0
+    assert openez.tokens.count("hello world") == 2
+    assert openez.tokens.count("function countTokens(text: string) {\n  return 1;\n}\n") == 14
+}
+
+test "a JavaScript property name is an ordinary search word" {
+    assert std.text.join(query_terms("constructor"), " ") == "constructor"
+}
+
+test "call sites" {
+    let file = openez.source.Lines.from_text("fn run() {\n// run()\nx.run(1)\nrerun()\nrun<T>()\n")
+    assert openez.calls.first_call(file, "run", 1, 5) == Option.Some(3)
+    let none: [(i64, i64)] = []
+    assert openez.calls.module_calls(file, "run", none).len() == 3
+}
+
+test "line numbers need the same text on disk" {
+    let file = openez.source.Lines.from_text("one\ntwo\nthree\n")
+    assert openez.source.number_chunk("two\nthree", 2, file) == Option.Some("2\ttwo\n3\tthree")
+    assert openez.source.number_chunk("two\nthree", 1, file) == Option.None
+}

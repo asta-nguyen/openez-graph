@@ -1,0 +1,395 @@
+/// The pages about workspaces: the list, a new one, one of them, and its graph.
+namespace dashboard
+
+fn plural(n: i64, what: str) -> str { "${commas(n)} $what" }
+
+fn workspaces_page(mut v: ui.View<Msg>, t: Theme, s: Model) {
+    row(mut v, "head", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+        heading(mut v, t, "Workspaces", "Manage indexed codebases and projects.")
+        button(mut v, t, "new", "+ New Workspace", .Main, true, .Go("/workspaces/new"))
+    }
+    let .Some(d) = s.data.get_view("/api/workspaces") else { waiting(mut v, t, s, "/api/workspaces"); return }
+    if !yes(d, "ok") {
+        card(mut v, t, "failed", "Registry unavailable") { mut v => quiet(mut v, t, "Could not open the registry database."); wrong(mut v, t, text(d, "error")) }
+        return
+    }
+    let list = part(d, "data")
+    if list.len() == 0 {
+        card(mut v, t, "none", "No workspaces yet") { mut v =>
+            quiet(mut v, t, "Create your first workspace to start indexing a codebase.")
+            button(mut v, t, "create", "+ Create Workspace", .Main, true, .Go("/workspaces/new"))
+        }
+        return
+    }
+    let last = pages_of(list.len())
+    let page = std.num.min(s.page(), last)
+    let first = (page - 1) * PAGE_SIZE
+    let end = std.num.min(first + PAGE_SIZE, list.len())
+    quiet(mut v, t, "Showing ${end - first} of ${list.len()} workspaces")
+    for i in first..end {
+        let .Some(w) = list.at_view(i) else { continue }
+        let id = text(w, "id")
+        let pinned = !text(w, "pinnedAt").is_empty()
+        let pin = "/api${place(id)}/pin"
+        card(mut v, t, "workspace$id", "") { mut v =>
+            row(mut v, "top", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                col(mut v, "name", ui.Box { w: .Hug }) { mut v => title_link(mut v, t, "open", text(w, "name"), .Go(place(id))) }
+                status(mut v, t, "status", text(w, "status"))
+                v.space()
+                button(mut v, t, "pin", if pinned { "★ Unpin" } else { "☆ Pin" }, .Quiet, !s.busy("PATCH", pin), .Do(if pinned { .Unpin } else { .Pin }, id.clone()))
+                button(mut v, t, "delete", "Delete", .Quiet, true, .Set("remove", id.clone()))
+            }
+            quiet(mut v, t, text(w, "rootPath"))
+            row(mut v, "numbers", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+                quiet(mut v, t, plural(number(w, "documentCount"), "docs"))
+                quiet(mut v, t, plural(number(w, "chunkCount"), "chunks"))
+                if number(w, "nodeCount") > 0 { quiet(mut v, t, plural(number(w, "nodeCount"), "nodes")) }
+                v.space()
+                status(mut v, t, "indexing", text(w, "indexingStatus"))
+                status(mut v, t, "graph", text(w, "graphStatus"))
+            }
+            small(mut v, t, "Last indexed: ${s.when(text(w, "lastIndexedAt"))}")
+            let why = s.error("PATCH $pin")
+            if !why.is_empty() { wrong(mut v, t, why) }
+        }
+    }
+    pages(mut v, t, page, last, "/workspaces")
+}
+
+fn title_link(mut v: ui.View<Msg>, t: Theme, key: str, label: str, move msg: Msg) {
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD), color: .Some(t.ink), bg: .Some(ui.Color.clear()), hover_bg: .Some(t.fill), radius: 4.0, pad: ui.Insets.xy(4.0, 2.0), focus_for: id })
+    v.button_box(key, label, .Hug, .Hug, st, move msg)
+}
+
+fn remove_dialog(mut v: ui.View<Msg>, t: Theme, s: Model) {
+    let id = s.text("remove")
+    if id.is_empty() || s.path != "/workspaces" { return }
+    let path = "/api${place(id)}"
+    let busy = s.busy("DELETE", path)
+    let kept = s.text("remove.kept")
+    ui.kit.dialog(mut v, "remove", true, "Delete workspace", kit(t), .Set("remove", "")) { mut v =>
+        if !kept.is_empty() {
+            plain(mut v, t, if kept == "no" { "Workspace removed, but with warnings:" } else { "Workspace was removed from the registry, but the data directory could not be fully deleted:" })
+            wrong(mut v, t, s.text("remove.warnings"))
+            if kept == "yes" { plain(mut v, t, "You can retry deletion later — the workspace remains accessible for another attempt.") }
+        } else {
+            let (name, root) = (id.clone(), "")
+            if s.data.get_view("/api/workspaces") is .Some(d) {
+                let list = part(d, "data")
+                for i in 0..list.len() { if list.at_view(i) is .Some(w) && text(w, "id") == id { name = text(w, "name"); root = text(w, "rootPath") } }
+            }
+            plain(mut v, t, "Delete $name? The registry entry and $root/.openez will be permanently deleted. Project source code is not touched.")
+            let why = s.error("DELETE $path")
+            if !why.is_empty() { wrong(mut v, t, why) }
+        }
+        row(mut v, "buttons", ui.Box { gap: 8.0 }) { mut v =>
+            v.space()
+            button(mut v, t, "cancel", if kept.is_empty() { "Cancel" } else { "Close" }, .Outline, !busy, .Set("remove", ""))
+            if kept.is_empty() { button(mut v, t, "delete", if busy { "Deleting..." } else { "Delete" }, .Danger, !busy, .Do(.Remove, id.clone())) }
+        }
+    }
+}
+
+fn new_page(mut v: ui.View<Msg>, t: Theme, s: Model) {
+    row(mut v, "head", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        button(mut v, t, "back", "‹", .Quiet, true, .Go("/workspaces"))
+        heading(mut v, t, "New Workspace", "Register a local codebase for indexing.")
+    }
+    card(mut v, t, "form", "Workspace Configuration") { mut v =>
+        let why = s.error("POST /api/workspaces")
+        if !why.is_empty() { wrong(mut v, t, why) }
+        columns(mut v, "names", 2, 320.0) { mut v =>
+            named(mut v, t, "name", "Workspace Name") { mut v =>
+                input(mut v, t, s, "new.name", "Workspace Name", "my-project")
+                small(mut v, t, "Used as the workspace ID. Letters, numbers, hyphens, and underscores.")
+            }
+            named(mut v, t, "path", "Root Path") { mut v =>
+                row(mut v, "line", ui.Box { gap: 8.0 }) { mut v =>
+                    input(mut v, t, s, "new.path", "Root Path", "/path/to/project")
+                    button(mut v, t, "check", "Validate", .Plain, true, .Do(.Validate, ""))
+                }
+                let valid = s.text("new.valid")
+                let failed = s.error("POST /api/validate-path")
+                if valid == "yes" { say(mut v, "✓ The folder is there.", 12.0, ui.FACE_REGULAR, t.good) } else if !valid.is_empty() { say(mut v, valid, 12.0, ui.FACE_REGULAR, t.danger) } else if !failed.is_empty() { say(mut v, failed, 12.0, ui.FACE_REGULAR, t.danger) }
+                small(mut v, t, "Absolute path to the project root directory.")
+            }
+            named(mut v, t, "include", "Include Patterns") { mut v => slot(mut v, t, "text", INCLUDE, 150.0); small(mut v, t, "Glob patterns for files to index. One per line.") }
+            named(mut v, t, "exclude", "Exclude Patterns (optional)") { mut v => slot(mut v, t, "text", EXCLUDE, 150.0); small(mut v, t, "Glob patterns for files to exclude. One per line.") }
+        }
+        let busy = s.busy("POST", "/api/workspaces")
+        row(mut v, "buttons", ui.Box { gap: 12.0 }) { mut v =>
+            button(mut v, t, "create", if busy { "Creating..." } else { "Create Workspace" }, .Main, !busy, .Do(.Create, ""))
+            button(mut v, t, "cancel", "Cancel", .Plain, true, .Go("/workspaces"))
+        }
+    }
+}
+
+// ── One workspace ──
+
+/// The last index or graph run of a workspace.
+fn run_card(mut v: ui.View<Msg>, t: Theme, s: Model, key: str, title: str, state: str, run: std.json.Value, facts: [(str, str)], none: str) {
+    card(mut v, t, key, "") { mut v =>
+        row(mut v, "head", ui.Box { align: .Center }) { mut v => say(mut v, title, 16.0, ui.FACE_SEMIBOLD, t.ink); v.space(); status(mut v, t, "state", state) }
+        if run is .Null { quiet(mut v, t, none); return }
+        plain(mut v, t, "${text(run, "mode")} — ${text(run, "status")}")
+        columns(mut v, "facts", 2, 130.0) { mut v => for (name, at) in facts { plain(mut v, t, "$name: ${count_of(run, at)}") } }
+        let (start, end) = (text(run, "startedAt"), text(run, "finishedAt"))
+        small(mut v, t, "Started: ${s.when(start)}${if end.is_empty() { "" } else { " · Duration: ${duration(start, end)}" }}")
+        let why = text(run, "errorMessage")
+        if !why.is_empty() { wrong(mut v, t, why) }
+    }
+}
+
+fn runs_card(mut v: ui.View<Msg>, t: Theme, s: Model, key: str, title: str, runs: std.json.Value, graph: bool) {
+    card(mut v, t, key, title) { mut v =>
+        if runs.len() == 0 { quiet(mut v, t, if graph { "No graph runs yet." } else { "No index runs yet." }); return }
+        table(mut v, t, "table", ["Mode", "Status", if graph { "Nodes" } else { "Files" }, "Started"], [.Fr { n: 1.1 }, .Fr { n: 1.1 }, .Fr { n: 1.0 }, .Fr { n: 1.6 }], runs.len()) { mut v, i, c =>
+            let .Some(r) = runs.at_view(i) else { return }
+            match c {
+                0 => plain(mut v, t, text(r, "mode")),
+                1 => status(mut v, t, "status", text(r, "status")),
+                2 => plain(mut v, t, if graph { "${number(r, "nodesCreated")}" } else { "${number(r, "filesUpdated")}/${number(r, "filesScanned")}" }),
+                _ => quiet(mut v, t, s.when(text(r, "startedAt"))),
+            }
+        }
+    }
+}
+
+fn workspace_page(mut v: ui.View<Msg>, t: Theme, s: Model, id: str) {
+    let from = "/api${place(id)}"
+    let .Some(d) = s.data.get_view(from) else { waiting(mut v, t, s, from); return }
+    if !yes(d, "ok") {
+        card(mut v, t, "failed", "Registry unavailable") { mut v => quiet(mut v, t, "Could not open the registry database."); wrong(mut v, t, text(d, "error")) }
+        return
+    }
+    let w = part(d, "data")
+    if w is .Null {
+        card(mut v, t, "none", "Not Found") { mut v => quiet(mut v, t, "Workspace not found."); button(mut v, t, "back", "Back to workspaces", .Plain, true, .Go("/workspaces")) }
+        return
+    }
+    let root = text(w, "rootPath")
+    row(mut v, "head", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        button(mut v, t, "back", "‹", .Quiet, true, .Go("/workspaces"))
+        heading(mut v, t, text(w, "name"), root)
+        status(mut v, t, "status", text(w, "status"))
+    }
+    columns(mut v, "counts", 4, 170.0) { mut v =>
+        for (name, key) in [("Documents", "documentCount"), ("Chunks", "chunkCount"), ("Graph Nodes", "nodeCount"), ("Graph Edges", "edgeCount")] {
+            card(mut v, t, key, "") { mut v => say(mut v, count_of(w, key), 24.0, ui.FACE_SEMIBOLD, t.ink); small(mut v, t, name) }
+        }
+    }
+    let ready = text(w, "indexingStatus") == "completed"
+    row(mut v, "go", ui.Box { gap: 12.0 }) { mut v =>
+        button(mut v, t, "query", "Try Query", .Outline, true, .Go("/query?workspaceId=${encoded(id)}"))
+        if ready { button(mut v, t, "graph", if number(w, "nodeCount") > 0 || number(w, "edgeCount") > 0 { "Open Graph" } else { "Build & Open Graph" }, .Plain, true, .Go("${place(id)}/graph")) }
+    }
+    card(mut v, t, "control", "Indexing Control") { mut v =>
+        quiet(mut v, t, "The default local workflow uses the CLI to index a workspace.")
+        let box = boxed(mut v, t.fill, t.line, 6.0, 12.0)
+        col(mut v, "commands", ui.Box { style: box, gap: 4.0 }) { mut v => code(mut v, t, "openez index $root"); code(mut v, t, "openez status $root") }
+        let run = "$from/index"
+        let busy = s.busy("POST", run)
+        row(mut v, "buttons", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            button(mut v, t, "reindex", if busy { "Reindexing..." } else { "Reindex workspace" }, .Outline, !busy, .Do(.Index, id.clone()))
+            button(mut v, t, "copy", "Copy command", .Quiet, true, .Copy("openez index $root"))
+            let why = s.error("POST $run")
+            if !why.is_empty() { wrong(mut v, t, why) }
+        }
+    }
+    columns(mut v, "runs", 2, 380.0) { mut v =>
+        run_card(mut v, t, s, "index", "Indexing", text(w, "indexingStatus"), part(w, "latestIndexRun"), [("Files scanned", "filesScanned"), ("Files updated", "filesUpdated"), ("Chunks written", "chunksWritten"), ("Embeddings", "embeddingsWritten")], "No indexing runs yet.")
+        run_card(mut v, t, s, "graph", "Graph", text(w, "graphStatus"), part(w, "latestGraphRun"), [("Nodes", "nodesCreated"), ("Edges", "edgesCreated")], if ready { "Graph data is derived during indexing." } else { "Index workspace first to populate graph data." })
+    }
+    if s.data.get_view(metrics_source(id)) is .Some(m) && number(m, "totalQueries") > 0 {
+        card(mut v, t, "savings", "Token Savings") { mut v => savings(mut v, t, m, "Tokens saved"); recent_queries(mut v, t, m, ["Query", "Results", "Tokens", "Saved", "Files"]) }
+    }
+    columns(mut v, "history", 2, 380.0) { mut v =>
+        runs_card(mut v, t, s, "index", "Recent Index Runs", part(w, "recentIndexRuns"), false)
+        runs_card(mut v, t, s, "graph", "Recent Graph Runs", part(w, "recentGraphRuns"), true)
+    }
+    let why = text(w, "lastError")
+    if !why.is_empty() { card(mut v, t, "error", "Last Error") { mut v => wrong(mut v, t, why) } }
+}
+
+// ── Its graph ──
+
+/// Buttons of which one is on.
+fn segments(mut v: ui.View<Msg>, t: Theme, key: str, names: [str], on: u64, pick: |u64| -> Msg) {
+    let st = boxed(mut v, t.bg, t.line, 6.0, 2.0)
+    row(mut v, key, ui.Box { style: st, w: .Hug }) { mut v =>
+        for i in 0..names.len() { chip(mut v, t, names[i], names[i], i == on, pick(i)) }
+    }
+}
+
+/// A small button that is on or off.
+fn chip(mut v: ui.View<Msg>, t: Theme, key: str, label: str, on: bool, move msg: Msg) {
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), bg: .Some(if on { t.primary } else { t.fill }), color: .Some(if on { t.on_primary } else { t.muted }), hover_bg: .Some(if on { t.primary } else { t.line }), radius: 4.0, pad: ui.Insets.xy(8.0, 4.0), focus_for: id })
+    v.button_box(key, label, .Hug, .Hug, st, move msg)
+    if on { v.describe(ui.SELECTED, "") }
+}
+
+/// Chips for the kinds of nodes or links, a new row where they no longer fit.
+fn chips(mut v: ui.View<Msg>, t: Theme, key: str, names: [str], hidden: Set<str>, pick: |str| -> Msg) {
+    let room = v.width()
+    col(mut v, key, ui.Box { gap: 4.0 }) { mut v =>
+        let i: u64 = 0
+        while i < names.len() {
+            row(mut v, "row$i", ui.Box { gap: 4.0 }) { mut v =>
+                let (used, first): (f32, u64) = (0.0, i)
+                while i < names.len() {
+                    used = used + t.letters.width(names[i], 12.0, ui.FACE_MEDIUM) + 20.0
+                    if used > room && i > first { break }
+                    chip(mut v, t, names[i], names[i], !hidden.contains(names[i]), pick(names[i]))
+                    i += 1
+                }
+            }
+        }
+    }
+}
+
+fn panel(mut v: ui.View<Msg>, t: Theme) -> ui.StyleId { v.style(ui.Style { bg: .Some(t.card.with_alpha(0.95)), border: .Some(t.line), border_w: 1.0, radius: 8.0, pad: ui.Insets.all(12.0), blocks_input: true }) }
+
+fn graph_page(mut v: ui.View<Msg>, t: Theme, s: Model) {
+    let id = s.workspace()
+    let from = s.picture_source()
+    let (w, d) = (s.data.get_view("/api${place(id)}"), s.data.get_view(from))
+    let name = if w is .Some(x) { text(part(x, "data"), "name") } else { id.clone() }
+    let focus = s.of("focus")
+    let full = s.of("view") == "full"
+    let far = s.of("depth") == "2"
+    col(mut v, "graph", ui.Box.fill()) { mut v =>
+        let bar = v.style(ui.Style { bg: .Some(t.side), pad: ui.Insets.xy(12.0, 8.0) })
+        row(mut v, "bar", ui.Box { style: bar, gap: 12.0, align: .Center }) { mut v =>
+            button(mut v, t, "back", "‹", .Quiet, true, .Go(place(id)))
+            col(mut v, "title", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+                row(mut v, "name", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v => say(mut v, "Graph view", 14.0, ui.FACE_SEMIBOLD, t.ink); badge(mut v, t, "workspace", name, .Outline) }
+                small(mut v, t, if d is .Some(x) { "${count_of(x, "displayedNodes")} nodes · ${count_of(x, "displayedEdges")} edges${if focus.is_empty() && !full { " · files and imports" } else { "" }}" } else if s.busy("GET", from) { "Loading..." } else { "No graph data" })
+            }
+            v.space()
+            if focus.is_empty() {
+                segments(mut v, t, "view", ["Files", "Full graph"], if full { 1 } else { 0 }, |i| Msg.Go(picture_address(id, i == 1, "", false)))
+            } else {
+                let label = if s.picture.chosen is .Some(c) && c < s.picture.nodes.len() { s.picture.nodes[c].label.clone() } else { focus.clone() }
+                code(mut v, t, "Focus: ${first_chars(label, 60)}")
+                button(mut v, t, "leave", "✕ Leave", .Quiet, true, .Go(picture_address(id, full, "", false)))
+                segments(mut v, t, "depth", ["1 hop", "2 hops"], if far { 1 } else { 0 }, |i| Msg.Go(picture_address(id, full, focus, i == 1)))
+            }
+            if w is .Some(x) { status(mut v, t, "status", text(part(x, "data"), "graphStatus")) }
+        }
+        let why = s.error("GET $from")
+        let empty = d is .Some(x) && part(x, "nodes").len() == 0
+        if !why.is_empty() || empty {
+            let ground = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(40.0) })
+            col(mut v, "empty", ui.Box { style: ground, w: .Fill, h: .Fill }) { mut v =>
+                card(mut v, t, "none", if focus.is_empty() { "No Graph Data" } else { "No Matching Node" }) { mut v =>
+                    quiet(mut v, t, if !why.is_empty() { why.clone() } else if focus.is_empty() { "No graph data was found for this workspace." } else { "No file or symbol matches \"$focus\"." })
+                    if focus.is_empty() { button(mut v, t, "back", "Go to Workspace", .Plain, true, .Go(place(id))) } else { button(mut v, t, "back", "Back to graph", .Plain, true, .Go(picture_address(id, full, "", false))) }
+                }
+            }
+            return
+        }
+        stack(mut v, "room", ui.Box.fill()) { mut v =>
+            v.surface("picture", PICTURE, .Fill, .Fill)
+            tags_layer(mut v, s)
+            v.rect("hand", ui.Box.fill())
+            v.on_input(|move ev| match ev.kind {
+                .Down { .. } => .Send(.Picture(.Press(ev.x, ev.y))),
+                .Move => .Send(.Picture(.Hover(ev.x, ev.y))),
+                .Up { .. } | .Cancel => .Send(.Picture(.Release)),
+                .Leave => .Send(.Picture(.Leave)),
+                .Wheel { dy, .. } => .Send(.Picture(.Wheel(ev.x, ev.y, -dy))),
+                _ => .Pass,
+            })
+            let pad = v.style(ui.Style { pad: ui.Insets.all(12.0) })
+            row(mut v, "panels", ui.Box { style: pad, w: .Fill, h: .Fill }) { mut v =>
+                filters(mut v, t, s)
+                v.space()
+                if s.picture.chosen is .Some(c) && c < s.picture.nodes.len() { inspector(mut v, t, s.picture, c) }
+            }
+        }
+    }
+}
+
+/// The names over the picture.
+fn tags_layer(mut v: ui.View<Msg>, s: Model) {
+    let font = ui.Font.aligned(11.0, ui.FACE_REGULAR, .Center)
+    stack(mut v, "tags", ui.Box.fill()) { mut v =>
+        for tag in s.picture.tags(s.letters) {
+            let w = tag.w
+            if tag.strong { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: tag.x - w / 2.0, y: tag.y - 9.0, w, h: 17.0 }, fill: ui.Color.srgb(16, 16, 24, 0.85), radius: 4.0 }) }
+            let _ = v.paint_text(tag.text, ui.PaintText { at: ui.Rect { x: tag.x - w / 2.0, y: tag.y - 8.0, w, h: 15.0 }, color: ui.Color.srgb(235, 235, 240, if tag.strong { 1.0 } else { 0.8 }), font })
+        }
+    }
+    v.decorative()
+}
+
+fn filters(mut v: ui.View<Msg>, t: Theme, s: Model) {
+    let p = s.picture
+    let st = panel(mut v, t)
+    scroll(mut v, "filters", ui.Box { style: st, w: .Fixed { pt: 256.0 }, h: .Hug, gap: 12.0 }) { mut v =>
+        col(mut v, "list", ui.Box { gap: 10.0 }) { mut v =>
+            small(mut v, t, "Search")
+            let box = v.style(ui.Style { bg: .Some(t.bg), border: .Some(t.line), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(8.0, 6.0), color: .Some(t.ink), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+            v.field("search", "File path or symbol", p.search, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: box }, |move what| Msg.Picture(.Search(move what)))
+            let want = std.text.trim(p.search).clone()
+            if want.is_empty() { small(mut v, t, "Type part of a file path or symbol.") } else {
+                v.key(.Enter, ui.Mods {}, .Picture(.Focus(want.clone())))
+                button(mut v, t, "open", "Open with neighbours", .Plain, true, .Picture(.Focus(want)))
+            }
+            small(mut v, t, "Node Types")
+            chips(mut v, t, "kinds", p.kinds[..], p.hidden, |k| Msg.Picture(.Kind(k.clone())))
+            small(mut v, t, "Edge Types")
+            chips(mut v, t, "links", p.link_kinds[..], p.hidden_links, |k| Msg.Picture(.Link(k.clone())))
+            line(mut v, t, "line")
+            small(mut v, t, "Showing ${commas(p.seen.len().to_i64())} of ${commas(p.total_nodes)} nodes")
+            small(mut v, t, "${commas(p.pairs.len().to_i64())} of ${commas(p.total_links)} edges")
+            if p.total_nodes > p.nodes.len().to_i64() { small(mut v, t, "${commas(p.nodes.len().to_i64())} nodes loaded (limit)") }
+            line(mut v, t, "line2")
+            for k in p.kinds { legend(mut v, t, "node$k", k, node_color(k), 10.0) }
+            for k in p.link_kinds { legend(mut v, t, "link$k", k, link_color(k), 2.0) }
+            row(mut v, "zoom", ui.Box { gap: 4.0 }) { mut v =>
+                chip(mut v, t, "in", "Zoom in", false, .Picture(.Zoom(1.4)))
+                chip(mut v, t, "out", "Zoom out", false, .Picture(.Zoom(0.7)))
+                chip(mut v, t, "fit", "Fit", false, .Picture(.Fit))
+            }
+        }
+    }
+}
+
+fn legend(mut v: ui.View<Msg>, t: Theme, key: str, name: str, c: u32, h: f32) {
+    let st = v.style(ui.Style { bg: .Some(ui.Color.srgb((c & 0xff).to_u8(), (c >> 8u32 & 0xff).to_u8(), (c >> 16u32 & 0xff).to_u8(), 1.0)), radius: h / 2.0 })
+    row(mut v, key, ui.Box { gap: 6.0, align: .Center }) { mut v => v.rect("dot", ui.Box { style: st, w: .Fixed { pt: 10.0 }, h: .Fixed { pt: h } }); small(mut v, t, name) }
+}
+
+fn inspector(mut v: ui.View<Msg>, t: Theme, p: Picture, at: u64) {
+    let n = p.nodes[at]
+    let st = panel(mut v, t)
+    scroll(mut v, "inspector", ui.Box { style: st, w: .Fixed { pt: 320.0 }, h: .Hug }) { mut v =>
+        col(mut v, "list", ui.Box { gap: 10.0 }) { mut v =>
+            row(mut v, "head", ui.Box { align: .Center }) { mut v => say(mut v, "Inspector", 14.0, ui.FACE_SEMIBOLD, t.ink); v.space(); button(mut v, t, "close", "✕", .Quiet, true, .Picture(.Close)) }
+            button(mut v, t, "near", "Show neighbours", .Plain, true, .Picture(.Focus(n.id.clone())))
+            small(mut v, t, "Label")
+            code(mut v, t, n.label)
+            badge(mut v, t, "kind", n.kind, .Outline)
+            plain(mut v, t, "${n.degree.to_u64()} connections")
+            if !n.path.is_empty() { small(mut v, t, "Path"); code(mut v, t, n.path) }
+            if n.start > 0 { small(mut v, t, "Lines"); code(mut v, t, "${n.start}-${n.end}") }
+            for (title, out) in [("Incoming", false), ("Outgoing", true)] {
+                let count: u64 = 0
+                for l in p.links {
+                    if (if out { l.from } else { l.to }) != at { continue }
+                    count += 1
+                    if count == 1 { small(mut v, t, title) }
+                    if count > 5 { continue }
+                    let other = if out { l.to } else { l.from }
+                    let kind = if l.kind < p.link_kinds.len() { p.link_kinds[l.kind].clone() } else { "" }
+                    chip(mut v, t, "$title$count", "$kind: ${first_chars(p.nodes[other].label, 40)}", false, .Picture(.Choose(other)))
+                }
+                if count > 5 { small(mut v, t, "and ${count - 5} more") }
+            }
+            if !n.meta.is_empty() { small(mut v, t, "Metadata"); code(mut v, t, n.meta) }
+        }
+    }
+}

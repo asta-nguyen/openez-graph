@@ -1,0 +1,156 @@
+/// C++, and C, whose rules are a part of it.
+namespace openez.cpp
+
+pub fn rule(kind: str) -> Option<openez.walk.Rule> {
+    match kind {
+        "namespace_definition" => openez.walk.Rule.symbol("namespace", true, .Module),
+        "class_specifier" => openez.walk.Rule.symbol("class", true, .Class),
+        "struct_specifier" => openez.walk.Rule.symbol("struct", true, .Class),
+        "union_specifier" => openez.walk.Rule.symbol("union", true, .Class),
+        "enum_specifier" => openez.walk.Rule.symbol("enum", true),
+        "alias_declaration" | "type_definition" => openez.walk.Rule.symbol("type", false),
+        "function_definition" => openez.walk.Rule.symbol("function", true),
+        "declaration" | "field_declaration" => openez.walk.Rule.symbol("declaration", false),
+        _ => .None,
+    }
+}
+
+pub fn c_rule(kind: str) -> Option<openez.walk.Rule> {
+    match kind {
+        "struct_specifier" => openez.walk.Rule.symbol("struct", false),
+        "union_specifier" => openez.walk.Rule.symbol("union", false),
+        "enum_specifier" => openez.walk.Rule.symbol("enum", false),
+        "type_definition" => openez.walk.Rule.symbol("typealias", false),
+        "function_definition" => openez.walk.Rule.symbol("function", true),
+        _ => .None,
+    }
+}
+
+/// The part of a declaration that holds a function's name and parameters. Variables and function
+/// pointers have none. A function that returns a reference is missed, as in openez 1.11.
+fn declarator(t: openez.tree.Tree, n: u64) -> u64 {
+    let d = t.field(n, "declarator")
+    while t.is(d, "pointer_declarator") { d = t.field(d, "declarator") }
+    if t.is(d, "function_declarator") { d } else { openez.tree.NONE }
+}
+
+fn function_name(t: openez.tree.Tree, n: u64) -> Option<str> {
+    let d = declarator(t, n)
+    if d == openez.tree.NONE { return .None }
+    let f = t.field(d, "declarator")
+    if t.is(f, "template_function") { f = t.field(f, "name") }
+    if f == openez.tree.NONE { .None } else { .Some(bare(openez.text.squeeze(t.code(f)))) }
+}
+
+pub fn name(t: openez.tree.Tree, n: u64) -> Option<str> {
+    let field = match t.kind(n) {
+        "function_definition" | "declaration" | "field_declaration" => return function_name(t, n),
+        "alias_declaration" => return openez.walk.field_name(t, n, "name"),
+        "type_definition" => return openez.walk.field_name(t, n, "declarator"),
+        "namespace_definition" => "name",
+        // `struct A;` and `struct A *p` only mention the type.
+        _ => if t.field(n, "body") == openez.tree.NONE { return .None } else { "name" },
+    }
+    let f = t.field(n, field)
+    if f == openez.tree.NONE { return .None }
+    .Some(if t.kind(n) == "namespace_definition" { openez.text.squeeze(t.code(f)) } else { t.code(f).to_owned() })
+}
+
+pub fn c_name(t: openez.tree.Tree, n: u64) -> Option<str> {
+    if t.kind(n) != "type_definition" { return name(t, n) }
+    let d = t.field(n, "declarator")
+    if t.is(d, "type_identifier") { .Some(t.code(d).to_owned()) } else { .None }
+}
+
+pub fn c_exported(t: openez.tree.Tree, n: u64) -> bool {
+    for c in t.children(n) { if t.kind(c) == "storage_class_specifier" && t.code(c) == "static" { return false } }
+    true
+}
+
+pub fn symbol_kind(t: openez.tree.Tree, n: u64, base: str, in_class: bool) -> str {
+    if base != "function" { return base.clone() }
+    // `void Store::save() {}` is a method wherever it stands.
+    if in_class || t.is(t.field(declarator(t, n), "declarator"), "qualified_identifier") { "method" } else { base.clone() }
+}
+
+/// Only `#include "x"` names a file of the project.
+pub fn imports(t: openez.tree.Tree, n: u64, mut out: Vec<str>) {
+    let f = t.field(n, "path")
+    if !t.is(f, "string_literal") { return }
+    let path = t.code(f).to_owned().trim_bytes({ b => b == '"' })
+    if !path.is_empty() { out.push(path) }
+}
+
+fn ends_in_operator(s: str) -> bool {
+    s.ends_with("operator") && (s.len() == 8 || !openez.text.is_word(s.byte(s.len() - 9)))
+}
+
+fn is_sign(b: u8) -> bool {
+    for sign in openez.text.as_bytes("+-*/%^&|~!=<>,") { if b == sign { return true } }
+    false
+}
+
+/// `max<int>` → `max`, but `operator<` and `operator<<=` keep their sign.
+fn bare(s: str) -> str {
+    let out: str = ""
+    let depth: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if depth > 0 || (b == '<' && !ends_in_operator(out)) {
+            if b == '<' { depth = depth + 1 } else if b == '>' { depth = depth - 1 }
+            i = i + 1
+            continue
+        }
+        let to = if b == '<' { s.skip_bytes(i) { b => is_sign(b) } } else { s.skip_bytes(i) { b => b != '<' } }
+        out.push(s[i..to])
+        i = to
+    }
+    out
+}
+
+fn is_name(s: str) -> bool {
+    if s.starts_with("operator") && s.len() > 8 { return true }
+    for c in s.chars() { if c != '_' && c != '~' && !std.text.is_alphanumeric(c) { return false } }
+    !s.is_empty()
+}
+
+/// `store->items.at<int>` → `store.items.at`; nothing when the call is not on a plain path.
+pub fn normalize(raw: str) -> str {
+    let path = bare(openez.text.squeeze(raw)).replace("->", ".")
+    let from: u64 = if path.starts_with("::") { 2 } else { 0 }
+    for part in path[from..].clone().replace("::", ".").split(".") { if !is_name(part) { return "" } }
+    path
+}
+
+const OWN: str = " if for while switch return sizeof alignof decltype typeid noexcept static_cast dynamic_cast reinterpret_cast const_cast new delete throw static_assert catch int char short long float double bool void unsigned signed const volatile auto size_t nullptr true false this "
+
+pub fn ignored(name: str) -> bool { openez.text.listed(OWN, name) }
+
+pub fn params(t: openez.tree.Tree, n: u64) -> Option<(i64, i64)> {
+    if t.kind(n) == "type_definition" { return .None }
+    let d = declarator(t, n)
+    let list = if d == openez.tree.NONE { d } else { t.field(d, "parameters") }
+    if list == openez.tree.NONE { return .None }
+    let min: i64 = 0
+    let max: i64 = 0
+    let count: u64 = 0
+    let open = false
+    let void = false
+    for p in t.parts(list) {
+        let kind = t.kind(p)
+        if kind == "..." || kind == "variadic_parameter" || kind == "variadic_parameter_declaration" { open = true }
+        if !t.named(p) || openez.walk.is_comment(kind) { continue }
+        count = count + 1
+        if kind == "optional_parameter_declaration" { max = max + 1 }
+        if kind == "parameter_declaration" {
+            min = min + 1
+            max = max + 1
+            let of = t.field(p, "type")
+            void = t.is(of, "primitive_type") && t.code(of) == "void" && t.field(p, "declarator") == openez.tree.NONE
+        }
+    }
+    // `f(void)` takes nothing.
+    if void && count == 1 { min = 0; max = 0 }
+    .Some((min, if open { -1 } else { max }))
+}

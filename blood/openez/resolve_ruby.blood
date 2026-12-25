@@ -1,0 +1,56 @@
+/// Ruby calls and imports. A method counts as found only when one file defines it; files that
+/// reopen a class add to the same names. Ancestors and mixins are not followed.
+namespace openez.resolve_ruby
+
+pub struct Resolver {
+    labels: Set<str>,
+    /// The files that define each method.
+    methods: Map<str, Vec<u64>>,
+}
+
+pub fn new(files: openez.resolve.Files) -> Resolver needs { std.sys.Fs } {
+    let r = Resolver { labels: Set.new(), methods: Map.new() }
+    for i in 0..files.list.len() {
+        if files.list[i].language != "ruby" { continue }
+        for s in files.list[i].code.symbols {
+            let _ = r.labels.insert(s.name.clone())
+            if s.kind != "function" { continue }
+            let at = r.methods.ensure_default(s.name.clone())
+            r.methods.with_value_mut(at) { mut list => if !list.contains(i) { list.push(i) } }
+        }
+    }
+    r
+}
+
+fn Resolver.method(r: Resolver, name: str) -> Vec<openez.resolve.Target> {
+    let .Some(list) = r.methods.get_view_str(name) else { return [] }
+    if list.len() == 1 { [openez.resolve.Target { file: list[0], name: name.clone() }] } else { [] }
+}
+
+/// The symbols `call`, made in file `from`, may reach; none when that is not certain.
+pub fn Resolver.targets(mut r: Resolver, files: openez.resolve.Files, from: u64, call: openez.code.Call) -> Vec<openez.resolve.Target> needs { std.sys.Fs } {
+    // Code in a class body belongs to the class itself, a method to the class around it.
+    let name = openez.resolve.after(call.caller, "::")
+    let scope = if !name.is_empty() && name.byte(0) >= 'A' && name.byte(0) <= 'Z' { call.caller.clone() } else { openez.resolve.before(call.caller, "::") }
+    let absolute = call.callee.starts_with("::")
+    let callee = if absolute { call.callee[2..].clone() } else { call.callee.clone() }
+    let .Ok(cut) = try callee.find("::") else {
+        if !scope.is_empty() && r.methods.contains_str("$scope::$callee") { return r.method("$scope::$callee") }
+        return r.method(callee)
+    }
+    // The innermost scope that knows the first part of `C::run` decides what `C` is.
+    if absolute { scope = "" }
+    while true {
+        let inside = if scope.is_empty() { "" } else { "$scope::" }
+        if r.labels.contains_str("$inside${callee[..cut]}") { return r.method("$inside$callee") }
+        if scope.is_empty() { return [] }
+        scope = openez.resolve.before(scope, "::")
+    }
+    []
+}
+
+/// `require_relative` reaches `.rb` files only.
+pub fn Resolver.import(mut r: Resolver, files: openez.resolve.Files, from: u64, path: str) -> Option<u64> needs { std.sys.Fs } {
+    let .Some(place) = files.place(openez.resolve.before(files.list[from].path, "/"), path) else { return .None }
+    files.find(if path.ends_with(".rb") { place } else { "$place.rb" })
+}

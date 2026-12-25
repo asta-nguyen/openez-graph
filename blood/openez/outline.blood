@@ -1,0 +1,83 @@
+/// `code_outline`: the symbols of one file with their lines, or its sections when it has none.
+namespace openez.outline
+
+struct Entry { name: str, kind: str, first: i64, last: i64, exported: bool }
+
+pub struct Outline { path: str, absolute: str, language: str, kind: str, bytes: i64, entries: Vec<Entry> }
+
+const COLUMNS: str = "SELECT id, path, absolute_path, coalesce(language, ''), kind, size_bytes FROM documents"
+
+fn normal(path: str) -> str {
+    let p = path.replace("\\", "/")
+    if p.starts_with("./") { p[2..].clone() } else if p.starts_with("/") { p[1..].clone() } else { p }
+}
+
+/// The file `path` names: a path in the project, an absolute one, or an ending only one file has.
+fn document(db: openez.db.Db, path: str) -> Option<openez.db.Row> needs { openez.db.Sqlite, std.sys.Fs } fails { openez.Fail } {
+    let absolute = path.starts_with("/")
+    let tries: Vec<str> = [path.clone(), path.replace("\\", "/")]
+    if absolute { if (try { Option.Some(std.sys.Fs.resolve(path)?) } catch { std.sys.IoError { .. } => .None }) is .Some(p) { tries.push(p.clone()) } }
+    for p in tries {
+        let found = openez.db.rows(db, "$COLUMNS WHERE path = ? OR absolute_path = ? LIMIT 1", [.Text(normal(p)), .Text(p.clone())])?
+        if !found.is_empty() { return .Some(found[0].clone()) }
+    }
+    if absolute { return .None }
+    let ending = "/${normal(path)}"
+    let found = openez.db.rows(db, "$COLUMNS WHERE substr(path, -length(?1)) = ?1 LIMIT 2", [.Text(ending)])?
+    if found.len() == 1 { .Some(found[0].clone()) } else { .None }
+}
+
+pub fn of(db: openez.db.Db, path: str) -> Option<Outline> needs { openez.db.Sqlite, std.sys.Fs } fails { openez.Fail } {
+    let .Some(d) = document(db, path)? else { return .None }
+    let o = Outline { path: d.text(1), absolute: d.text(2), language: d.text(3), kind: d.text(4), bytes: d.int(5) ?? 0, entries: [] }
+    for r in openez.db.rows(db, "SELECT symbols FROM parsed_documents WHERE document_id = ?", [.Text(d.text(0))])? {
+        for s in openez.code.read(r.text(0), "[]", "[]", "[]").symbols {
+            let kind = match s.kind { "static_method" => "method", "static_function" => "function", _ => s.kind.clone() }
+            let first = std.num.max(s.first, 1)
+            o.entries.push(Entry { name: s.name.clone(), kind, first: first.to_i64(), last: std.num.max(first, s.last).to_i64(), exported: s.exported ?? false })
+        }
+    }
+    if o.entries.is_empty() {
+        let get = "json_extract(metadata, '$$."
+        for r in openez.db.rows(db, "SELECT coalesce(nullif(heading, ''), ${get}symbolName'), 'Chunk ' || (chunk_index + 1)), coalesce(${get}symbolType'), iif(coalesce(heading, '') != '', 'section', 'chunk')), coalesce(${get}startLine'), 1), ${get}endLine'), ${get}exported') FROM chunks WHERE document_id = ? ORDER BY chunk_index",
+            [.Text(d.text(0))])? {
+            let first = r.int(2) ?? 1
+            o.entries.push(Entry { name: r.text(0), kind: r.text(1), first, last: r.int(3) ?? first, exported: (r.int(4) ?? 0) == 1 })
+        }
+    }
+    o.entries.sort_by { (a: Entry, b: Entry) -> Ordering => a.first.cmp(b.first) }
+    .Some(o)
+}
+
+pub fn Outline.text(o: Outline) -> str {
+    let out = "📄 ${o.path} (${if o.language.is_empty() { o.kind } else { o.language }}, ${o.bytes} bytes)"
+    for i in 0..o.entries.len() {
+        let e: view Entry = o.entries[i]
+        let icon = match e.kind { "function" | "method" => "🔹", "class" | "struct" | "interface" => "📦", "section" => "📑", _ => "🔸" }
+        out.push("\n  ${if i + 1 == o.entries.len() { "└──" } else { "├──" }} $icon ${e.kind} ${e.name} [L${e.first}-L${e.last}]${if e.exported { " (exported)" } else { "" }}")
+    }
+    out
+}
+
+pub fn Outline.write(o: Outline, mut w: std.json.Writer) {
+    w.begin_object()
+    w.field_str("path", o.path)
+    w.field_str("absolutePath", o.absolute)
+    if o.language.is_empty() { w.key("language"); w.null() } else { w.field_str("language", o.language) }
+    w.field_str("kind", o.kind)
+    w.field_i64("sizeBytes", o.bytes)
+    w.key("symbols")
+    w.begin_array()
+    for e in o.entries {
+        w.begin_object()
+        w.field_str("name", e.name)
+        w.field_str("kind", e.kind)
+        w.field_i64("startLine", e.first)
+        w.field_i64("endLine", e.last)
+        w.field_bool("exported", e.exported)
+        w.end_object()
+    }
+    w.end_array()
+    w.field_str("outlineText", o.text())
+    w.end_object()
+}

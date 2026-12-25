@@ -1,0 +1,81 @@
+/// Kotlin.
+namespace openez.kotlin
+
+pub fn rule(kind: str) -> Option<openez.walk.Rule> {
+    match kind {
+        "class_declaration" => openez.walk.Rule.symbol("class", true, .Class),
+        "object_declaration" => openez.walk.Rule.symbol("object", true, .Class),
+        "function_declaration" => openez.walk.Rule.symbol("function", true),
+        _ => .None,
+    }
+}
+
+/// An extension is named after the type it extends, `Logger::check`, so that a plain `check()` never reaches it.
+pub fn name(t: openez.tree.Tree, n: u64) -> Option<str> {
+    if t.kind(n) != "function_declaration" { return openez.walk.field_name(t, n, "name") }
+    let f = t.field(n, "name")
+    if f == openez.tree.NONE { return .None }
+    let own = t.code(f).to_owned()
+    let of = t.pick(n) { k => k == "user_type" || k == "nullable_type" }
+    if of == openez.tree.NONE || t.from(of) >= t.from(f) { return .Some(own) }
+    let written = t.code(of).to_owned()
+    let end = written.find("<") ?? written.len()
+    if written[..end].ends_with("?") { end = end - 1 }
+    let class = openez.text.trim(openez.fields.after_dot(written[..end].clone()))
+    .Some(if class.is_empty() { own } else { "$class::$own" })
+}
+
+const ENUM: openez.re.Regex = openez.re.compile(r#"\benum\b"#)
+
+pub fn symbol_kind(t: openez.tree.Tree, n: u64, base: str, in_class: bool) -> str {
+    if base == "function" { return if in_class || (name(t, n) ?? "").contains("::") { "method" } else { "function" } }
+    if base == "object" { return "object" }
+    for p in t.parts(n) { if t.kind(p) == "interface" { return "interface" } }
+    if ENUM.matches(openez.fields.text_of(t, t.child(n, "modifiers"))) { "enum" } else { "class" }
+}
+
+pub fn imports(t: openez.tree.Tree, n: u64, mut out: Vec<str>) {
+    let path = t.child(n, "qualified_identifier")
+    if path != openez.tree.NONE && !t.code(n).contains("*") { out.push(openez.text.squeeze(t.code(path))) }
+}
+
+/// The name and class of `val cart = Cart()` or `val cart: Cart`.
+pub fn local(t: openez.tree.Tree, n: u64) -> (str, str) {
+    let v = t.child(n, "variable_declaration")
+    if v == openez.tree.NONE { return ("", "") }
+    let made = openez.fields.made_class(t, t.child(n, "call_expression"))
+    (openez.fields.text_of(t, t.child(v, "identifier")), if made.is_empty() { openez.fields.text_of(t, t.child(v, "user_type")) } else { made })
+}
+
+fn declared(t: openez.tree.Tree, n: u64) -> str {
+    openez.fields.plain_type(openez.fields.text_of(t, t.pick(n) { k => k == "user_type" || k == "nullable_type" }))
+}
+
+/// `val store: Store`, `val store = Store()` and `class S(private val store: Store)`.
+pub fn fields(t: openez.tree.Tree, body: u64, mut out: Map<str, str>) {
+    let made = t.child(t.parent(body), "primary_constructor")
+    if made != openez.tree.NONE {
+        for p in t.inside(made, "class_parameter") {
+            let kept = false
+            for w in t.parts(p) { if t.kind(w) == "val" || t.kind(w) == "var" { kept = true } }
+            if kept { openez.fields.note(mut out, openez.fields.text_of(t, t.child(p, "identifier")), declared(t, p)) }
+        }
+    }
+    for p in t.children(body) {
+        let v = if t.kind(p) == "property_declaration" { t.child(p, "variable_declaration") } else { openez.tree.NONE }
+        if v == openez.tree.NONE { continue }
+        let class = declared(t, v)
+        if class.is_empty() { class = openez.fields.made_class(t, t.child(p, "call_expression")) }
+        openez.fields.note(mut out, openez.fields.text_of(t, t.child(v, "identifier")), class)
+    }
+}
+
+/// Library functions whose lambda has no receiver of its own; in others, such as `apply`, `this` is another object.
+const PLAIN: str = " all also any associateBy count filter filterNot find first firstOrNull flatMap forEach forEachIndexed groupBy let map mapIndexed mapNotNull none onEach repeat sortedBy sumOf takeIf takeUnless use "
+
+/// True when `this` in the lambda `n` is what it is outside.
+pub fn keeps_this(t: openez.tree.Tree, n: u64) -> bool {
+    let call = t.around(n) { k => k == "call_expression" }
+    if call == openez.tree.NONE { return false }
+    openez.text.listed(PLAIN, openez.fields.after_dot(openez.fields.leading_callee(t, call) ?? ""))
+}

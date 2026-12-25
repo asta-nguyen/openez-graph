@@ -1,0 +1,65 @@
+/// Which files openez indexes, and the kind and language it gives them.
+namespace openez.languages
+
+@derive(Copy, Eq)
+pub enum Kind { Markdown, Code, Config, Text }
+
+pub fn Kind.name(k: Kind) -> str { match k { .Markdown => "markdown", .Code => "code", .Config => "config", .Text => "text" } }
+
+pub struct Info {
+    pub kind: Kind,
+    pub language: str,
+    /// Code or prose, so a name such as `id_rsa.ts` is not a key file.
+    pub source: bool,
+}
+
+const CODE: str = ".ts typescript .tsx tsx .js javascript .jsx jsx .mjs javascript .cjs javascript .mts typescript .cts typescript .py python .go go .rs rust .rb ruby .rake ruby .gemspec ruby .cpp cpp .cc cpp .cxx cpp .c++ cpp .hpp cpp .hh cpp .hxx cpp .h++ cpp .h cpp .C cpp .cs csharp .csx csharp .java java .zig zig .php php .kt kotlin .kts kotlin .swift swift .c c .dart dart .css css .scss scss .sass scss .less less .slim slim .haml haml .coffee coffeescript .litcoffee coffeescript .vue vue .svelte svelte .astro astro"
+/// SQL counts as code, but a key backup may be called `id_rsa.sql`.
+const PLAIN: str = ".sql sql .html html .htm html .razor razor .cshtml razor .xaml xaml .csproj msbuild .xml xml .gradle gradle .proto protobuf .sh shell .bash shell .dockerfile dockerfile Dockerfile dockerfile"
+const MARKDOWN: str = ".md markdown .mdx markdown"
+const CONFIG: str = ".yaml yaml .yml yaml .json json .toml toml"
+
+pub struct Table { priv entries: Map<str, Info> }
+
+pub fn Table.new() -> Table {
+    let t = Table { entries: Map.new() }
+    add(mut t, CODE, .Code, true)
+    add(mut t, PLAIN, .Code, false)
+    add(mut t, MARKDOWN, .Markdown, true)
+    add(mut t, CONFIG, .Config, false)
+    t
+}
+
+fn add(mut t: Table, pairs: str, kind: Kind, source: bool) {
+    let words = pairs.split(" ")
+    for i in 0..words.len() / 2 {
+        t.entries.insert(words[i * 2].clone(), Info { kind, language: words[i * 2 + 1].clone(), source })
+    }
+}
+
+pub fn base_name(path: str) -> str {
+    let from: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' { from = i + 1 } }
+    path[from..]
+}
+
+/// `path.extname(name)`: from the last dot, unless the name starts with it.
+pub fn extension(name: str) -> str {
+    let dot = name.rfind(".") ?? 0
+    if dot == 0 { "" } else { name[dot..].clone() }
+}
+
+/// The scanner takes a file by its exact extension or name, so `README.MD` is left out.
+pub fn Table.takes(t: Table, name: str) -> bool {
+    t.entries.contains_str(extension(name)) || t.entries.contains_str(name)
+}
+
+/// What a path is. Only `.C` (C++) keeps its case.
+pub fn Table.infer(t: Table, path: str) -> Info {
+    let name = base_name(path)
+    let raw = extension(name)
+    let ext = if raw == ".C" { raw } else { std.text.lower(raw) }
+    if t.entries.lookup_str(ext) is .Some(i) { return i.clone() }
+    if t.entries.lookup_str(name) is .Some(i) { return i.clone() }
+    Info { kind: .Text, language: if ext.is_empty() { "" } else { ext[1..].clone() }, source: false }
+}

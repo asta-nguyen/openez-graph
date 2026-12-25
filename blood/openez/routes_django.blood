@@ -1,0 +1,483 @@
+/// Web routes of Django URLconfs and of Django REST framework routers.
+namespace openez.routes_django
+
+const URLCONF: openez.re.Regex = openez.re.compile(r#"(?:^|\/)urls\.py$"#)
+const USES: openez.re.Regex = openez.re.compile(r#"^django\.(?:urls|conf\.urls)(?:\.|$)|^rest_framework(?:\.routers)?$"#)
+/// Also marks a file that imports FastAPI or Flask.
+const USES_ANY: openez.re.Regex = openez.re.compile(r#"^django\.|^rest_framework(?:\.routers)?$"#)
+const NAMED_GROUP: openez.re.Regex = openez.re.compile(r#"\(\?P<([A-Za-z_]\w*)>[^()]*(?:\([^()]*\)[^()]*)*\)"#)
+const GROUP: openez.re.Regex = openez.re.compile(r#"\((?!\?)[^()]*\)"#)
+const ROUTER: openez.re.Regex = openez.re.compile(r#"^([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*((?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*))\s*\("#)
+const REGISTER: openez.re.Regex = openez.re.compile(r#"^([A-Za-z_]\w*)\s*\.\s*register\s*\("#)
+const LIST: openez.re.Regex = openez.re.compile(r#"^([A-Za-z_]\w*)\s*(?::[^=]+)?\+?=\s*"#)
+const HAS_URLS: openez.re.Regex = openez.re.compile(r#"\.urls\b"#)
+const ADDED: openez.re.Regex = openez.re.compile(r#"(?:=|\+)\s*([A-Za-z_][\w.]*)\.urls\b"#)
+const SPLAT: openez.re.Regex = openez.re.compile(r#"^\*\s*([A-Za-z_][\w.]*)\.urls\s*$"#)
+const PATTERN: openez.re.Regex = openez.re.compile(r#"^(path|re_path|url)\s*\("#)
+const INCLUDE: openez.re.Regex = openez.re.compile(r#"^include\s*\(\s*([\s\S]*)\)$"#)
+const OPENING: openez.re.Regex = openez.re.compile(r#"^\(\s*"#)
+const DOTTED: openez.re.Regex = openez.re.compile(r#"^[A-Za-z_][\w.]*$"#)
+const URLS: openez.re.Regex = openez.re.compile(r#"^([A-Za-z_][\w.]*)\.urls$"#)
+const CLASS: openez.re.Regex = openez.re.compile(r#"^class\s+([A-Za-z_]\w*)\s*(\()?"#)
+const MAPPING: openez.re.Regex = openez.re.compile(r#"^@\s*([A-Za-z_]\w*)\s*\.\s*mapping\s*\.\s*([a-z]+)\b"#)
+const ACTION: openez.re.Regex = openez.re.compile(r#"^@\s*(?:[A-Za-z_]\w*\s*\.\s*)?(action|detail_route|list_route)\b\s*(\()?"#)
+const ATTRIBUTE: openez.re.Regex = openez.re.compile(r#"^([A-Za-z_]\w*)\s*(?::[^=]+)?=(?!=)\s*([\s\S]*)$"#)
+
+// ── URLconfs ──
+
+/// Where `include(...)` points: a module path in quotes, or a dotted name.
+enum Include { None, Module { path: str }, Name { dotted: str } }
+
+struct Pattern { route: str, line: u64, handler: openez.routes.Handler, code: str, by_method: bool, include: Include }
+
+/// `router.register(prefix, ViewSet)`
+struct Registration { prefix: str, line: u64, viewset: openez.routes.Handler, code: str }
+
+/// `router.urls` in a pattern list, under a route.
+struct Mount { route: str, router: str }
+
+enum Entry { Pattern { p: Pattern }, Mount { m: Mount } }
+
+struct Conf { patterns: Vec<Pattern>, routers: Map<str, Vec<Registration>>, mounts: Vec<Mount>, imports: Map<str, openez.routes_python.Import> }
+
+/// A regular expression as a path: anchors dropped, groups as `<name>` or `<param>`.
+fn plain(regex: str) -> str {
+    let s = if regex.starts_with("^") { regex[1..].clone() } else { regex.clone() }
+    if s.ends_with("$$") { s = s[..s.len() - 1].clone() }
+    if s.ends_with("/?") { s = s[..s.len() - 1].clone() }
+    let text = NAMED_GROUP.replace(s) { m => "<${m.get(s, 1)}>" }
+    GROUP.replace(text) { m => "<param>" }.replace("\\/", "/")
+}
+
+/// Views and names on one line, as routes show them.
+fn shown(code: str) -> str { openez.routes.cut(openez.text.collapse(code), 80) }
+
+/// A module-level `router = DefaultRouter()` or `router.register(prefix, ViewSet)`; false for other statements.
+fn Conf.router(mut c: Conf, s: openez.routes_python.Source, st: openez.routes_python.Statement) -> bool {
+    let head = s.blank[st.from..st.to]
+    if ROUTER.exec(head, 0) is .Some(m) {
+        // Nested routers add a parent to every path, so they are left out.
+        let kind = m.get(head, 3)
+        if !kind.ends_with("Router") || kind.starts_with("Nested") { return false }
+        c.routers.insert(m.get(head, 1).to_owned(), [])
+        return true
+    }
+    let .Some(m) = REGISTER.exec(head, 0) else { return false }
+    let at = c.routers.index_of_str_opt(m.get(head, 1)) ?? return false
+    let .Some(a) = openez.routes_python.arguments(s, st, st.from + m.end - 1) else { return true }
+    let code = openez.text.trim(a.get(1, "viewset") ?? "")
+    let .Some(prefix) = openez.routes_python.string(a.get(0, "prefix") ?? "") else { return true }
+    if code.is_empty() { return true }
+    let viewset: openez.routes.Handler = if openez.routes_python.view(code, c.imports) is .Some(v) { v.0.clone() } else { .None }
+    c.routers.push_at(at, Registration { prefix: plain(prefix), line: st.line, viewset, code: shown(code) })
+    true
+}
+
+fn conf(text: str, move imports: Map<str, openez.routes_python.Import>) -> Conf {
+    let s = openez.routes_python.read(text)
+    let c = Conf { patterns: [], routers: Map.new(), mounts: [], imports }
+    // Pattern lists by name: `urlpatterns`, and those it includes by name.
+    let lists: Map<str, Vec<Entry>> = Map.new()
+    for st in openez.routes_python.statements(s) {
+        if st.indent != 0 || c.router(s, st) { continue }
+        let head = s.blank[st.from..st.to]
+        let .Some(m) = LIST.exec(head, 0) else { continue }
+        let name = m.get(head, 1).to_owned()
+        let rest = head[m.end..]
+        if name != "urlpatterns" && !rest.starts_with("[") && !rest.starts_with("(") && !HAS_URLS.matches(rest) { continue }
+        let list = lists.ensure(name.clone(), [])
+        // `urlpatterns += router.urls`
+        for a in ADDED.all(head) { lists.push_at(list, .Mount(Mount { route: "", router: a.get(head, 1).to_owned() })) }
+        let open = opening(s, st.from + m.end, st.to) ?? continue
+        for e in openez.routes_python.elements(s, st, open) { for found in c.entry(s, e) { lists.push_at(list, found.clone()) } }
+    }
+    c.flatten(lists, "urlpatterns", "", ["urlpatterns"])
+    c
+}
+
+/// The first `[`, or `(` that calls nothing, from `at` on.
+fn opening(s: openez.routes_python.Source, at: u64, to: u64) -> Option<u64> {
+    let b = openez.text.as_bytes(s.blank)
+    // The last byte that is not a space; before `at` stands the `=`.
+    let last: u8 = '='
+    for i in at..to {
+        if b[i] == '[' || (b[i] == '(' && !openez.text.is_word(last) && last != '.') { return .Some(i) }
+        if b[i] != ' ' && (b[i] < 9 || b[i] > 13) { last = b[i] }
+    }
+    .None
+}
+
+/// What one element of a pattern list stands for.
+fn Conf.entry(c: Conf, s: openez.routes_python.Source, e: openez.routes_python.Statement) -> Vec<Entry> {
+    let head = s.blank[e.from..e.to]
+    if SPLAT.exec(head, 0) is .Some(m) { return [.Mount(Mount { route: "", router: m.get(head, 1).to_owned() })] }
+    let .Some(m) = PATTERN.exec(head, 0) else { return [] }
+    let .Some(a) = openez.routes_python.arguments(s, e, e.from + m.end - 1) else { return [] }
+    if a.plain.len() + a.named.len() < 2 { return [] }
+    let route = openez.routes_python.prefix(a.get(0, "route") ?? "") ?? return []
+    if m.get(head, 1) != "path" { route = plain(route) }
+    let code = openez.text.trim(a.get(1, "view") ?? "")
+    if INCLUDE.exec(code, 0) is .Some(i) {
+        let given = i.get(code, 1)
+        let target = OPENING.replace(openez.text.trim(given[..given.find(",") ?? given.len()])) { m => "" }
+        let into = Pattern { route, line: e.line, handler: .None, code: "", by_method: false, include: .None }
+        if openez.routes_python.string(target) is .Some(path) { into.include = .Module(path.clone()); return [.Pattern(into)] }
+        if !DOTTED.matches(target) { return [] }
+        let out: Vec<Entry> = []
+        // `include(router.urls)`, when that name is a router.
+        if URLS.exec(target, 0) is .Some(u) { if u.get(target, 1) != "admin.site" { out.push(.Mount(Mount { route: into.route.clone(), router: u.get(target, 1).to_owned() })) } }
+        into.include = .Name(target)
+        out.push(.Pattern(into))
+        return out
+    }
+    // `admin.site.urls` is a URLconf of its own, not a view.
+    if code.ends_with(".urls") { return [] }
+    let p = Pattern { route, line: e.line, handler: .None, code: shown(code), by_method: false, include: .None }
+    if openez.routes_python.view(code, c.imports) is .Some(v) { p.handler = v.0.clone(); p.by_method = v.1 }
+    [.Pattern(p)]
+}
+
+/// Adds the entries of the list `name` under `prefix`, and those of the file's own lists it includes.
+fn Conf.flatten(mut c: Conf, lists: Map<str, Vec<Entry>>, name: str, prefix: str, seen: Vec<str>) {
+    let .Some(list) = lists.get_view_str(name) else { return }
+    for i in 0..list.len() {
+        match list[i] {
+            .Mount(m) => c.mounts.push(Mount { route: "$prefix/${m.route}", router: m.router.clone() }),
+            .Pattern(p) => {
+                let route = if prefix.is_empty() { p.route.clone() } else { "$prefix/${p.route}" }
+                if p.include is .Name(dotted) {
+                    if lists.contains_str(dotted) {
+                        if !seen.contains(dotted) { let deeper = seen.clone(); deeper.push(dotted.clone()); c.flatten(lists, dotted, "$prefix/${p.route}", deeper) }
+                        continue
+                    }
+                }
+                let copy = p.clone()
+                copy.route = route
+                c.patterns.push(copy)
+            }
+        }
+    }
+}
+
+// ── Viewsets ──
+
+/// A method marked with `@action`, with the methods it answers and the function for each.
+struct Action { name: str, detail: bool, path: str, methods: Vec<(str, str)> }
+
+struct Class { bases: Vec<str>, methods: Set<str>, actions: Vec<Action>, texts: Map<str, str> }
+
+enum Mark { Action { detail: bool, methods: Vec<str>, path: Option<str> }, Mapping { action: str, method: str } }
+
+/// The classes of a file with what a REST router reads from them; of two with one name, the first.
+fn classes(text: str) -> Map<str, Class> {
+    let s = openez.routes_python.read(text)
+    let names: Map<str, u64> = Map.new()
+    let all: Vec<Class> = []
+    // The classes around a statement: number, indent, and indent of the body once known.
+    let around: Vec<(u64, u64, u64)> = []
+    let waiting: Vec<Mark> = []
+    for st in openez.routes_python.statements(s) {
+        while !around.is_empty() && around[around.len() - 1].1 >= st.indent { let _ = around.pop() ?? break }
+        let head = s.blank[st.from..st.to]
+        let top = around.len()
+        if top > 0 && around[top - 1].2 == 0 { around[top - 1].2 = st.indent }
+        if CLASS.exec(head, 0) is .Some(m) {
+            let bases: Vec<str> = []
+            if m.has(2) { if openez.routes_python.arguments(s, st, st.from + m.end - 1) is .Some(a) { for b in a.plain { bases.push(openez.text.squeeze(b)) } } }
+            let name = m.get(head, 1).to_owned()
+            if !names.contains_str(name) { names.insert(name.clone(), all.len()) }
+            around.push((all.len(), st.indent, 0))
+            all.push(Class { bases, methods: Set.new(), actions: [], texts: Map.new() })
+            waiting = []
+            continue
+        }
+        if top == 0 || around[top - 1].2 != st.indent { continue }
+        let own = around[top - 1].0
+        if head.starts_with("@") { if mark(s, st) is .Some(k) { waiting.push(k.clone()) }; continue }
+        if openez.routes_python.FUNCTION.exec(head, 0) is .Some(m) {
+            let name = m.get(head, 1).to_owned()
+            all[own].methods.insert(name.clone())
+            for k in waiting {
+                match k {
+                    .Action { detail, methods, path } => {
+                        let answers: Vec<(str, str)> = []
+                        for v in methods { answers.push((std.text.upper(v), name.clone())) }
+                        all[own].actions.push(Action { name: name.clone(), detail, path: plain(path ?? name.clone()), methods: answers })
+                    }
+                    .Mapping { action, method } => for i in 0..all[own].actions.len() {
+                        if all[own].actions[i].name == action { all[own].actions[i].methods.push((method.clone(), name.clone())); break }
+                    },
+                }
+            }
+            waiting = []
+            continue
+        }
+        waiting = []
+        let code = openez.text.trim(s.text[st.from..st.to])
+        if ATTRIBUTE.exec(code, 0) is .Some(m) {
+            if openez.routes_python.string(m.get(code, 2)) is .Some(v) { all[own].texts.insert(m.get(code, 1).to_owned(), v.clone()) }
+        }
+    }
+    let out: Map<str, Class> = Map.new()
+    for n in names.keys_view() { if names.lookup_str(n) is .Some(i) { out.insert(n.clone(), all[i].clone()) } }
+    out
+}
+
+/// `@action(detail=True, methods=["post"], url_path="x")` or `@publish.mapping.delete`.
+fn mark(s: openez.routes_python.Source, st: openez.routes_python.Statement) -> Option<Mark> {
+    let head = s.blank[st.from..st.to]
+    if MAPPING.exec(head, 0) is .Some(m) { return .Some(.Mapping { action: m.get(head, 1).to_owned(), method: std.text.upper(m.get(head, 2)) }) }
+    let .Some(m) = ACTION.exec(head, 0) else { return .None }
+    let named: Map<str, str> = Map.new()
+    if m.has(2) { if openez.routes_python.arguments(s, st, st.from + m.end - 1) is .Some(a) { named = a.named.clone() } }
+    let kind = m.get(head, 1)
+    let path: Option<str> = if named.lookup_str("url_path") is .Some(p) { openez.routes_python.string(p) } else { .None }
+    .Some(.Action {
+        detail: kind == "detail_route" || (kind == "action" && openez.text.trim(named.lookup_str("detail") ?? "") == "True"),
+        methods: openez.routes_python.strings(named.lookup_str("methods") ?? "'get'") ?? ["get"], path,
+    })
+}
+
+/// The methods a REST router looks for on a viewset, in its order; the first two are on the list path.
+const ACTIONS: [(str, str); 6] = [("GET", "list"), ("POST", "create"), ("GET", "retrieve"), ("PUT", "update"), ("PATCH", "partial_update"), ("DELETE", "destroy")]
+
+/// Whether a class of the framework itself has an action.
+fn provides(base: str, action: str) -> bool {
+    match base {
+        "ModelViewSet" => true,
+        "ReadOnlyModelViewSet" => action == "list" || action == "retrieve",
+        "ListModelMixin" => action == "list",
+        "CreateModelMixin" => action == "create",
+        "RetrieveModelMixin" => action == "retrieve",
+        "UpdateModelMixin" => action == "update" || action == "partial_update",
+        "DestroyModelMixin" => action == "destroy",
+        _ => false,
+    }
+}
+
+/// The class an action comes from; `base` names it when it is one of the framework's.
+struct Owner { file: u64, name: str, base: str }
+
+struct ViewSet { file: u64, name: str, actions: Map<str, Owner>, extra: Map<str, (Action, Owner)>, lookup: str }
+
+/// Files read for their classes, and the viewsets worked out so far.
+struct Reader { limit: u64, modules: Map<u64, Map<str, Class>>, imports: Map<u64, Map<str, openez.routes_python.Import>>, known: Map<str, Option<ViewSet>> }
+
+/// A class with the actions its bases give it, the first base winning. `inside` are the classes that asked, so a cycle ends.
+fn Reader.viewset(mut r: Reader, files: openez.resolve.Files, file: u64, name: str, inside: Vec<str>, mut py: openez.resolve_python.Resolver) -> Option<ViewSet>
+    needs { std.sys.Fs } {
+    let key = "$file $name"
+    if inside.contains(key) || inside.len() >= 8 { return .None }
+    if r.known.lookup_str(key) is .Some(v) { return v }
+    let deeper = inside.clone()
+    deeper.push(key.clone())
+    let found = r.work_out(files, file, name, deeper, mut py)
+    r.known.insert(key, found.clone())
+    found
+}
+
+fn Reader.work_out(mut r: Reader, files: openez.resolve.Files, file: u64, name: str, inside: Vec<str>, mut py: openez.resolve_python.Resolver) -> Option<ViewSet>
+    needs { std.sys.Fs } {
+    if !r.modules.contains(file) {
+        r.modules.insert(file, if openez.routes.read(files, file, r.limit) is .Some(text) { classes(text) } else { Map.new() })
+        r.imports.insert(file, openez.routes_python.imports(files.list[file].code))
+    }
+    let .Some(all) = r.modules.get_view(file) else { return .None }
+    let own = all.lookup_str(name) ?? return .None
+    let v = ViewSet { file, name: name.clone(), actions: Map.new(), extra: Map.new(), lookup: "" }
+    let i = own.bases.len()
+    while i > 0 {
+        i = i - 1
+        let base = own.bases[i]
+        let from: Option<ViewSet> = .None
+        let at: Option<(u64, str)> = if r.imports.get_view(file) is .Some(names) { locate(files, file, names, base, mut py) } else { .None }
+        if at is .Some(t) { from = r.viewset(files, t.0, t.1, inside, mut py) }
+        if from is .Some(b) {
+            for e in b.actions.entries() { v.actions.insert(e.0.clone(), e.1.clone()) }
+            for e in b.extra.entries() { v.extra.insert(e.0.clone(), e.1.clone()) }
+            if !b.lookup.is_empty() { v.lookup = b.lookup.clone() }
+        } else {
+            let parts = base.split(".")
+            let last = parts[parts.len() - 1]
+            for a in ACTIONS { if provides(last, a.1) { v.actions.insert(a.1.clone(), Owner { file, name: name.clone(), base: last.clone() }) } }
+        }
+    }
+    let here = Owner { file, name: name.clone(), base: "" }
+    for a in ACTIONS { if own.methods.contains(a.1) { v.actions.insert(a.1.clone(), here.clone()) } }
+    for a in own.actions { v.extra.insert(a.name.clone(), (a.clone(), here.clone())) }
+    let lookup = own.texts.lookup_str("lookup_url_kwarg") ?? own.texts.lookup_str("lookup_field") ?? ""
+    if !lookup.is_empty() { v.lookup = lookup }
+    .Some(v)
+}
+
+/// The file and name a dotted name in `from` stands for.
+fn locate(files: openez.resolve.Files, from: u64, imports: Map<str, openez.routes_python.Import>, dotted: str, mut py: openez.resolve_python.Resolver) -> Option<(u64, str)> needs { std.sys.Fs } {
+    let parts = dotted.split(".")
+    let last = parts[parts.len() - 1].clone()
+    let first = imports.get_view_str(parts[0])
+    if parts.len() == 1 {
+        let .Some(i) = first else { return .Some((from, last)) }
+        if i.name == "*" { return .None }
+        return .Some((py.import(files, from, i.module) ?? return .None, i.name.clone()))
+    }
+    let .Some(i) = first else { return .None }
+    let rest = if parts.len() > 2 { dotted[parts[0].len() + 1..dotted.len() - last.len() - 1].clone() } else { "" }
+    .Some((py.import(files, from, openez.routes_python.module(i, rest)) ?? return .None, last))
+}
+
+// ── The workspace ──
+
+fn load(files: openez.resolve.Files, i: u64, limit: u64, mut all: Map<u64, Conf>) needs { std.sys.Fs } {
+    if openez.routes.read(files, i, limit) is .Some(text) { all.insert(i, conf(text, openez.routes_python.imports(files.list[i].code))) }
+}
+
+/// The URLconf file a pattern includes.
+fn included(files: openez.resolve.Files, from: u64, c: Conf, p: Pattern, mut py: openez.resolve_python.Resolver) -> Option<u64> needs { std.sys.Fs } {
+    match p.include {
+        .None => .None,
+        .Module { path } => py.import(files, from, path),
+        .Name { dotted } => {
+            let dot = dotted.find(".") ?? dotted.len()
+            let .Some(i) = c.imports.get_view_str(dotted[..dot]) else { return py.import(files, from, dotted) }
+            py.import(files, from, openez.routes_python.module(i, if dot < dotted.len() { dotted[dot + 1..] } else { "" }))
+        }
+    }
+}
+
+/// Routes of every URLconf, under the prefixes it is included with, then those of the REST routers.
+pub fn find(files: openez.resolve.Files, limit: u64, mut py: openez.resolve_python.Resolver, mut out: Vec<openez.routes.Route>) needs { std.sys.Fs } {
+    let all: Map<u64, Conf> = Map.new()
+    for i in 0..files.list.len() {
+        let file = files.list[i]
+        if file.language != "python" { continue }
+        let paths = file.code.imports.view_of()
+        let other = paths.any { m => USES_ANY.matches(m) } && paths.any { m => openez.routes_python.USES.matches(m) }
+        if URLCONF.matches(file.path) || other || paths.any({ m => USES.matches(m) }) { load(files, i, limit, mut all) }
+    }
+    // Follow includes and router imports into modules not read yet, such as a `routers.py`.
+    let todo = all.keys()
+    while !todo.is_empty() {
+        let from = todo.pop() ?? break
+        let next: Vec<u64> = []
+        if all.get_view(from) is .Some(c) {
+            for p in c.patterns { if included(files, from, c, p, mut py) is .Some(to) { next.push(to) } }
+            for m in c.mounts { if locate(files, from, c.imports, m.router, mut py) is .Some(to) { next.push(to.0) } }
+        }
+        for to in next {
+            if all.contains(to) || files.list[to].language != "python" { continue }
+            load(files, to, limit, mut all)
+            if all.contains(to) { todo.push(to) }
+        }
+    }
+    let confs = openez.routes.Mounts.new()
+    for file in all.keys_view() { let _ = confs.id(file, "", "") }
+    for file in all.keys_view() {
+        let .Some(c) = all.get_view(file) else { continue }
+        for p in c.patterns {
+            let .Some(child) = included(files, file, c, p, mut py) else { continue }
+            if all.contains(child) { confs.add(confs.id(file, "", ""), confs.id(child, "", ""), p.route.clone()) }
+        }
+    }
+    confs.solve()
+    for file in all.keys_view() {
+        let .Some(c) = all.get_view(file) else { continue }
+        for p in c.patterns {
+            if !(p.include is .None) { continue }
+            for above in confs.prefixes(confs.id(file, "", "")) {
+                out.push(openez.routes.Route {
+                    framework: "django", method: "ANY", path: openez.routes.join(above, p.route), file, line: p.line,
+                    handler: p.handler.clone(), code: p.code.clone(), by_method: p.by_method,
+                })
+            }
+        }
+    }
+    rest(files, limit, all, mut confs, mut py, mut out)
+}
+
+/// The routes of each viewset registered on a REST router, for every place that mounts the router's `urls`.
+fn rest(files: openez.resolve.Files, limit: u64, all: Map<u64, Conf>, mut confs: openez.routes.Mounts, mut py: openez.resolve_python.Resolver, mut out: Vec<openez.routes.Route>)
+    needs { std.sys.Fs } {
+    // Router, as file and name → its prefixes.
+    let mounted: Map<str, Vec<str>> = Map.new()
+    for file in all.keys_view() {
+        let .Some(c) = all.get_view(file) else { continue }
+        for m in c.mounts {
+            let own = c.routers.contains_str(m.router)
+            let at: Option<(u64, str)> = if own { .Some((file, m.router.clone())) } else { locate(files, file, c.imports, m.router, mut py) }
+            let .Some(to) = at else { continue }
+            let .Some(there) = all.get_view(to.0) else { continue }
+            if !there.routers.contains_str(to.1) { continue }
+            let list = mounted.ensure("${to.0} ${to.1}", [])
+            for above in confs.prefixes(confs.id(file, "", "")) {
+                let full = openez.routes.join(above, m.route)
+                if mounted.values_view()[list].len() < 16 && !mounted.values_view()[list].contains(full) { mounted.push_at(list, full) }
+            }
+        }
+    }
+    let r = Reader { limit, modules: Map.new(), imports: Map.new(), known: Map.new() }
+    for file in all.keys_view() {
+        let .Some(c) = all.get_view(file) else { continue }
+        for name in c.routers.keys_view() {
+            let places = mounted.lookup_str("$file $name")
+            for g in c.routers.lookup_str(name) ?? [] {
+                let v = r.registered(files, file, g.viewset, mut py)
+                for above in places ?? [""] {
+                    registration(file, g, v, openez.routes.join(above, g.prefix), places is .None, mut out)
+                }
+            }
+        }
+    }
+}
+
+/// The viewset a registration names, when it is a class of the workspace.
+fn Reader.registered(mut r: Reader, files: openez.resolve.Files, file: u64, h: openez.routes.Handler, mut py: openez.resolve_python.Resolver) -> Option<ViewSet>
+    needs { std.sys.Fs } {
+    match h {
+        .Local { name, .. } => if name.contains(".") { .None } else { r.viewset(files, file, name, [], mut py) },
+        .Python { names } => {
+            for n in names {
+                if !n.member.is_empty() { continue }
+                let .Some(at) = py.import(files, file, n.module) else { continue }
+                let v = r.viewset(files, at, n.name, [], mut py)
+                if v is .Some(_) { return v }
+            }
+            .None
+        }
+        _ => .None,
+    }
+}
+
+fn registration(file: u64, g: Registration, v: Option<ViewSet>, list: str, unmounted: bool, mut out: Vec<openez.routes.Route>) {
+    let base = openez.routes.Route { framework: "drf", method: "ANY", path: list.clone(), file, line: g.line, unmounted }
+    let .Some(v) = v else {
+        // Not a class of the workspace: one route per path, any method.
+        base.handler = g.viewset.clone()
+        base.code = g.code.clone()
+        out.push(base.clone())
+        base.path = openez.routes.join(list, "<pk>")
+        out.push(base)
+        return
+    }
+    let detail = openez.routes.join(list, if v.lookup.is_empty() { "<pk>" } else { "<${v.lookup}>" })
+    for i in 0..ACTIONS.len() {
+        let action = ACTIONS[i].1
+        let .Some(owner) = v.actions.get_view_str(action) else { continue }
+        let one = base.clone()
+        one.method = ACTIONS[i].0.clone()
+        one.path = if i < 2 { list.clone() } else { detail.clone() }
+        one.code = "${v.name}.$action"
+        if owner.base.is_empty() { one.handler = .Class { file: owner.file, name: owner.name.clone(), method: action.clone() } }
+        else { one.handler = .Class { file: v.file, name: v.name.clone(), method: "" }; one.note = "$action() inherited from ${owner.base}" }
+        out.push(one)
+    }
+    for e in v.extra.values_view() {
+        for m in e.0.methods {
+            let one = base.clone()
+            one.method = m.0.clone()
+            one.path = openez.routes.join(if e.0.detail { detail } else { list }, e.0.path)
+            one.code = "${v.name}.${m.1}"
+            one.handler = .Class { file: e.1.file, name: e.1.name.clone(), method: m.1.clone() }
+            out.push(one)
+        }
+    }
+}

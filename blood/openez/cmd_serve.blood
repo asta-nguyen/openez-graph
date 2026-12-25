@@ -1,0 +1,24 @@
+/// `openez serve`: the MCP server for agents.
+namespace openez.cmd_serve
+
+pub fn run(args: [str]) -> u8
+    needs { openez.db.Sqlite, openez.tree.Ts, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    if args.len() == 4 && args[0] == "--answer" { return openez.web.child(args[1], args[2], args[3]) }
+    let a = match openez.command.read("serve", args) { .Ok(a) => a, .Err(status) => return status }
+    if a.has("--mcp") { return openez.mcp.serve(openez.workspace.absolute(if a.text("--path").is_empty() { "." } else { a.text("--path") })) }
+    if a.has("--web") {
+        let asked = if a.text("--port").is_empty() { openez.workspace.env("API_PORT") ?? "11368" } else { a.text("--port") }
+        let port = std.num.parse_u64(asked) ?? 0
+        if port == 0 || port > 65535 { std.sys.Stdio.eprintln("Error: '$asked' is not a port (1 to 65535)"); return 1 }
+        return openez.web.serve(port.to_u16())
+    }
+    openez.command.print("Default local workflow:
+  1. openez init <path>
+  2. openez index <path>
+  3. openez serve --mcp     # start MCP server
+  4. openez serve --web     # start web dashboard API
+
+To run the management UI with frontend:
+  pnpm dev:web")
+    0
+}

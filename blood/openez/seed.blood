@@ -1,0 +1,78 @@
+/// The `.openezignore` that `openez init` and `openez setup` put into a project.
+namespace openez.seed
+
+const START: str = "# Paths OpenEZ should not index. Same syntax as .gitignore; edit freely.
+# Already skipped without listing: .gitignore matches, hidden directories,
+# node_modules, dist, build, coverage, target, lock files, and common secret
+# files (.env, keys, credentials). Re-include one with a ! line, e.g.
+# !docker-compose.yml
+# Keep files indexed but rank them lower in results with a ~ line, e.g.
+# ~tests/fixtures/
+
+# Vendored dependencies
+vendor/
+venv/
+Pods/
+bower_components/
+
+# Build output and generated code
+out/
+obj/
+*.min.js
+*.min.css
+*.pb.go
+*_pb2.py
+*.generated.*
+
+# Test snapshots
+__snapshots__/
+
+# Archived agent plans describe superseded designs
+docs/agent-devkit/changes/archive/
+"
+
+const LANGUAGES: str = " ar az bg bn ca cs da de el en eo es et fa fi fr he hi hr hu hy id it ja ka kk ko lt lv ms nb nl no pl pt ro ru sk sl sq sr sv ta th tr uk ur uz vi zh "
+const LANGUAGE: openez.re.Regex = openez.re.compile(r#"^[A-Za-z]{2}(?:[-_][A-Za-z0-9]{2,8})*$"#)
+
+/// A docs folder with translations next to its `en` folder: at least two, so that a lone `docs/de`
+/// is not taken for one.
+fn translations(root: str) -> Option<(str, Vec<str>)> needs { std.sys.Fs } {
+    for docs in ["docs", "doc", "documentation"] {
+        let entries = try { std.sys.Fs.list(std.path.join(root, docs))? } catch { std.sys.IoError { .. } => continue }
+        let names: Vec<str> = [e.name.clone() for e in entries if e.kind == .Dir]
+        if !names.contains("en") { continue }
+        let out: Vec<str> = []
+        for n in names { if n != "en" && LANGUAGE.matches(n) && openez.text.listed(LANGUAGES, openez.text.lower(n[..2])) { out.push("$docs/$n/") } }
+        if out.len() >= 2 { return .Some((docs.clone(), out)) }
+    }
+    .None
+}
+
+/// Writes the file when there is none, and points out translated docs, which are never skipped
+/// without the user's choice.
+pub fn ignore_file(root: str) needs { std.sys.Fs, std.sys.Stdio } fails { openez.Fail } {
+    let path = std.path.join(root, ".openezignore")
+    let found = translations(root)
+    try {
+        let made = !std.sys.Fs.exists(path)?
+        if made {
+            let text = START.clone()
+            if found is .Some(f) {
+                text.push("\n# Translated docs: ${f.0}/ has ${f.1.len()} translations next to ${f.0}/en/.\n# They repeat the English pages and crowd search results. Uncomment to index English only.\n")
+                for t in f.1 { text.push("# $t\n") }
+            }
+            let fd = std.sys.Fs.open(path, .CreateNew)?
+            defer std.sys.Fs.close_quiet(fd)
+            std.sys.Fs.write_all(fd, text)?
+            openez.command.print("Created $path (edit it to skip more paths)")
+        }
+        let .Some(f) = found else { return }
+        if !made {
+            let text = std.text.from_utf8_lossy(std.sys.Fs.read(path)?)
+            for t in f.1 { if text.contains(t) { return } }
+        }
+        let few: Vec<str> = [t.clone() for t in f.1[..std.num.min(f.1.len(), 4)]]
+        let more = if f.1.len() > 4 { ", and ${f.1.len() - 4} more" } else { "" }
+        openez.command.print("Found ${f.1.len()} translated doc folders next to ${f.0}/en/ (${std.text.join(few, ", ")}$more). To index English only, ${if made { "uncomment them at the end of" } else { "add them to" }} $path.")
+    } catch { std.sys.IoError { path: at, kind } => fail openez.Fail { message: "Cannot write $at: ${kind.message()}" } }
+}

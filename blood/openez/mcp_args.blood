@@ -1,0 +1,146 @@
+/// Checks the arguments of a tool call, with the messages the TypeScript server gives.
+namespace openez.mcp_args
+
+const SCOPE: str = "workspaceIds=texts workspaceId=text paths=texts path=text"
+const ONE: str = "workspaceId=text path=text"
+const TOKENS: str = "maxTokens=32..100000"
+const EDGES: str = "calls|extends|implements|imports|mentions"
+
+/// The arguments a tool takes. `!` is required, `word` is trimmed and not empty, `trimmed` may be empty,
+/// `1..5` is a whole number, `a|b` one of these, `[..]` a list.
+fn spec(tool: str) -> str {
+    match tool {
+        "code_query" | "memory_query" => "$SCOPE query=word! limit=1..100 $TOKENS",
+        "code_context" => "$SCOPE symbolOrPath=text! hops=1..5 limit=1..200 $TOKENS",
+        "code_routes" => "$SCOPE query=trimmed method=word limit=1..500 $TOKENS",
+        "code_outline" => "workspaceId=text path=word!",
+        "graph_neighbors" => "$SCOPE nodeId=text label=text edgeTypes=texts depth=1..5 limit=1..200 $TOKENS",
+        "diff_context" => "$SCOPE ref=text staged=flag limit=1..50 $TOKENS",
+        "code_impact" => "$ONE targets=words diff=flag ref=text staged=flag $TOKENS depth=1..10 limit=1..1000 edgeTypes=[$EDGES]",
+        "affected_tests" => "$ONE targets=words diff=flag ref=text staged=flag $TOKENS depth=1..20 limit=1..1000 imports=flag",
+        "call_path" => "$ONE from=word! to=word! maxDepth=1..20 limit=1..20 edgeTypes=[$EDGES] $TOKENS",
+        "architecture_report" => "$SCOPE limit=1..30 $TOKENS",
+        "memory_recall" => "$SCOPE query=word! limit=1..100 $TOKENS",
+        "memory_write" => "$ONE title=title! content=content! tags=tags supersedesId=text",
+        "index_workspace" => "$ONE mode=incremental|full",
+        "remove_workspace" => "$ONE confirm=flag",
+        _ => "",
+    }
+}
+
+pub struct Args { given: Map<str, Vec<str>> }
+
+pub fn Args.text(a: Args, name: str) -> Option<str> {
+    if a.given.lookup_str(name) is .Some(v) { .Some(v[0].clone()) } else { .None }
+}
+
+pub fn Args.texts(a: Args, name: str) -> Vec<str> { a.given.lookup_str(name) ?? [] }
+
+/// A flag that was given, or a number, or `default`.
+pub fn Args.is(a: Args, name: str) -> bool { a.text(name) is .Some("true") }
+
+pub fn Args.number(a: Args, name: str, default: u64) -> u64 { std.num.parse_u64(a.text(name) ?? "") ?? default }
+
+fn kind_name(c: Option<std.json.Cursor>) -> str fails { std.json.Bad } {
+    let .Some(v) = c else { return "undefined" }
+    match v.kind()? { .Null => "null", .Bool => "boolean", .Number => "number", .Str => "string", .Array => "array", .Object => "object" }
+}
+
+fn wrong(want: str, c: Option<std.json.Cursor>) -> str fails { std.json.Bad } { "Invalid input: expected $want, received ${kind_name(c)?}" }
+
+/// One text by its rule: the text to use, or what is wrong with it.
+fn text_of(rule: str, c: std.json.Cursor) -> Result<str, str> fails { std.json.Bad } {
+    if rule.contains("|") {
+        let options = rule.split("|")
+        let s = if c.kind()? == .Str { c.as_str()? } else { "" }
+        if options.contains(s) { return .Ok(s) }
+        return .Err("Invalid option: expected one of ${std.text.join([("\"$o\"") for o in options], "|")}")
+    }
+    if c.kind()? != .Str { return .Err(wrong("string", .Some(c))?) }
+    let s = c.as_str()?
+    if rule == "text" { return .Ok(s) }
+    s = openez.text.trim(s)
+    let n = openez.text.js_len(s)
+    let bad = match rule {
+        "word" if n == 0 => "Too small: expected string to have >=1 characters",
+        "title" if n == 0 => "title must not be empty",
+        "title" if n > openez.memory.TITLE_MAX => "title must be at most ${openez.memory.TITLE_MAX} characters",
+        "content" if n == 0 => "content must not be empty",
+        "content" if n > openez.memory.TEXT_MAX => "content must be at most ${openez.memory.TEXT_MAX} characters; save a shorter summary",
+        "tag" if n == 0 => "tags must not be empty",
+        "tag" if n > openez.memory.TAG_MAX => "each tag must be at most ${openez.memory.TAG_MAX} characters",
+        "tag" if s.contains(",") => "tags must not contain commas",
+        _ => "",
+    }
+    if bad.is_empty() { .Ok(s) } else { .Err(bad.clone()) }
+}
+
+fn whole_number(rule: str, c: std.json.Cursor) -> Result<str, str> fails { std.json.Bad } {
+    if c.kind()? != .Number { return .Err(wrong("number", .Some(c))?) }
+    let n = c.as_f64()?
+    if n != n.floor() { return .Err("Invalid input: expected int, received number") }
+    let ends = rule.split("..")
+    if n < (std.num.parse_f64(ends[0]) ?? 0.0) { return .Err(if ends[0] == "1" { "Too small: expected number to be >0" } else { "Too small: expected number to be >=${ends[0]}" }) }
+    if n > (std.num.parse_f64(ends[1]) ?? 0.0) { return .Err("Too big: expected number to be <=${ends[1]}") }
+    .Ok("${n.to_u64()}")
+}
+
+/// `json` is the call's `arguments`. Fails with one message for everything that is wrong.
+pub fn read(tool: str, json: str) -> Args fails { openez.Fail } {
+    try { check(tool, std.json.Cursor.new(json))? } catch {
+        std.json.Bad { .. } => fail openez.Fail { message: "Invalid arguments: Invalid input: expected object" },
+        openez.Fail { message } => fail openez.Fail { message },
+    }
+}
+
+fn check(tool: str, c: std.json.Cursor) -> Args fails { openez.Fail, std.json.Bad } {
+    let out: Map<str, Vec<str>> = Map.new()
+    let bad: Vec<str> = []
+    for part in spec(tool).split(" ") {
+        if part.is_empty() { continue }
+        let eq = part.find("=") ?? 0
+        let name = part[..eq].clone()
+        let rule = part[eq + 1..].clone()
+        let required = rule.ends_with("!")
+        if required { rule = rule[..rule.len() - 1].clone() }
+        let .Some(v) = c.get_field(name)? else {
+            if required { bad.push("$name: ${wrong("string", .None)?}") }
+            continue
+        }
+        let each = if rule == "texts" { "text" } else if rule == "words" { "word" } else if rule == "tags" { "tag" } else if rule.starts_with("[") { rule[1..rule.len() - 1].clone() } else { "" }
+        if !each.is_empty() {
+            if v.kind()? != .Array { bad.push("$name: ${wrong("array", .Some(v))?}"); continue }
+            let list: Vec<str> = []
+            let wrong_ones: Vec<str> = []
+            let n: u64 = 0
+            let items = v.clone()
+            while items.next_elem()? is .Some(e) {
+                match text_of(each, e)? { .Ok(s) => list.push(s), .Err(why) => wrong_ones.push("$name.$n: $why") }
+                n = n + 1
+            }
+            if rule == "words" && n > 100 { wrong_ones = ["$name: Too big: expected array to have <=100 items"] }
+            if rule == "tags" && n > openez.memory.TAGS_MAX { wrong_ones = ["$name: at most ${openez.memory.TAGS_MAX} tags are allowed"] }
+            bad.append_move(wrong_ones)
+            // An empty list is as good as none.
+            if !list.is_empty() { out.insert(name.clone(), list) }
+            continue
+        }
+        let read: Result<str, str> = if rule.contains("..") { whole_number(rule, v)? }
+            else if rule == "flag" { if v.kind()? == .Bool { .Ok("${v.as_bool()?}") } else { .Err(wrong("boolean", .Some(v))?) } }
+            else { text_of(rule, v)? }
+        match read { .Ok(s) => { out.insert(name.clone(), [s]) }, .Err(why) => bad.push("$name: $why") }
+    }
+    if !bad.is_empty() { fail openez.Fail { message: "Invalid arguments: ${std.text.join(bad, "; ")}" } }
+    Args { given: out }
+}
+
+test "a tool without arguments takes any" {
+    assert try { let _ = read("list_workspaces", "{\"x\":1}")?; true } catch { openez.Fail { .. } => false }
+}
+
+test "wrong arguments are all named at once" {
+    let said = try { let _ = read("code_query", "{\"query\":\"  \",\"limit\":0,\"paths\":\"a\"}")?; "" } catch { openez.Fail { message } => message }
+    assert said == "Invalid arguments: paths: Invalid input: expected array, received string; query: Too small: expected string to have >=1 characters; limit: Too small: expected number to be >0"
+    let ok = try { read("code_query", "{\"query\":\" a b \",\"limit\":5}")?.text("query") ?? "" } catch { openez.Fail { message } => message }
+    assert ok == "a b"
+}

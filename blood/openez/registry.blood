@@ -1,0 +1,246 @@
+/// The list of registered workspaces and the settings, in `~/.openez/registry.sqlite`.
+namespace openez.registry
+
+pub struct Entry {
+    pub workspace: openez.workspace.Workspace,
+    pub status: str,
+    pub indexing: str,
+    pub graph_running: bool,
+    pub documents: i64,
+    pub chunks: i64,
+    pub last_indexed: str,
+    pub last_error: str,
+    pub pinned: bool,
+}
+
+/// Every workspace: pinned ones first, then the newest.
+pub fn all(reg: openez.workspace.Registry) -> Vec<Entry> needs { openez.db.Sqlite, std.sys.Clock } fails { openez.Fail } {
+    let out: Vec<Entry> = []
+    // A run whose claim ran out has died, whatever its row says.
+    let dead = "(indexing_status = 'running' AND (index_lease_expires_at IS NULL OR index_lease_expires_at < ?1))"
+    for r in openez.db.rows(reg.db, "SELECT id, name, root_path, include_globs, exclude_globs, graph_status = 'completed' AND graph_generation = index_generation, CASE WHEN $dead THEN 'error' ELSE status END, CASE WHEN $dead THEN 'failed' ELSE indexing_status END, graph_status = 'running', document_count, chunk_count, last_indexed_at, last_error, pinned_at IS NOT NULL FROM workspaces ORDER BY pinned_at IS NULL, CASE WHEN pinned_at IS NOT NULL THEN coalesce(pin_order, -1) END DESC, pinned_at DESC, created_at DESC, rowid",
+        [.Text(openez.clock.now())])? {
+        out.push(Entry {
+            workspace: openez.workspace.Workspace { id: r.text(0), name: r.text(1), root: r.text(2), include: r.text(3), exclude: r.text(4), graph_ready: (r.int(5) ?? 0) == 1 },
+            status: r.text(6), indexing: r.text(7), graph_running: (r.int(8) ?? 0) == 1, documents: r.int(9) ?? 0, chunks: r.int(10) ?? 0,
+            last_indexed: r.text(11), last_error: r.text(12), pinned: (r.int(13) ?? 0) == 1,
+        })
+    }
+    out
+}
+
+pub fn by_id(reg: openez.workspace.Registry, id: str) -> Option<Entry> needs { openez.db.Sqlite, std.sys.Clock } fails { openez.Fail } {
+    for e in all(reg)? { if e.workspace.id == id { return .Some(e.clone()) } }
+    .None
+}
+
+/// The folder itself with symlinks resolved, or as written when it does not exist.
+fn place(path: str) -> str needs { std.sys.Fs } { openez.workspace.real(path) ?? openez.workspace.absolute(path) }
+
+/// The entry at exactly this folder; one above it does not count.
+pub fn at(reg: openez.workspace.Registry, path: str) -> Option<Entry> needs { openez.db.Sqlite, std.sys.Clock, std.sys.Fs } fails { openez.Fail } {
+    let here = place(path)
+    let list = all(reg)?
+    for e in list { if e.workspace.root == here { return .Some(e.clone()) } }
+    for e in list { if place(e.workspace.root) == here { return .Some(e.clone()) } }
+    .None
+}
+
+/// Registers a folder, with an id made from its name (or the one given); a taken name gets a number.
+pub fn add(reg: openez.workspace.Registry, path: str, name: str = "", include: str = "", exclude: str = "") -> openez.workspace.Workspace needs { openez.db.Sqlite, std.sys.Clock, std.sys.Fs } fails { openez.Fail } {
+    let root = place(path)
+    if root == "/" { fail openez.Fail { message: "Refusing to use filesystem root \"$root\" as a workspace root" } }
+    if at(reg, root)? is .Some(e) { return e.workspace.clone() }
+    let base: str = if name.is_empty() { std.path.file_name(root) ?? "workspace" } else { name.clone() }
+    let slug: str = ""
+    for b in openez.text.as_bytes(openez.text.lower(base)) {
+        if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') { slug.push(std.text.from_utf8_lossy([b])) } else if !slug.is_empty() && !slug.ends_with("-") { slug.push("-") }
+    }
+    if slug.ends_with("-") { slug = slug[..slug.len() - 1].clone() }
+    if slug.is_empty() { slug = "workspace" }
+    let id = slug.clone()
+    let title = base.clone()
+    let list = all(reg)?
+    let n: u64 = 1
+    while list.view_of().any({ e => e.workspace.id == id || e.workspace.name == title }) {
+        n = n + 1
+        id = "$slug-$n"
+        title = "$base ($n)"
+    }
+    openez.db.run(reg.db, "INSERT INTO workspaces (id, name, root_path, include_globs, exclude_globs, status, indexing_status, graph_status, document_count, chunk_count, node_count, edge_count, created_at, updated_at) VALUES (?1, ?2, ?3, ?5, ?6, 'pending', 'pending', 'pending', 0, 0, 0, 0, ?4, ?4)",
+        [.Text(id.clone()), .Text(title.clone()), .Text(root.clone()), .Text(openez.clock.now()), .Text(include.clone()), .Text(exclude.clone())])?
+    openez.workspace.Workspace { id, name: title, root, include: include.clone(), exclude: exclude.clone(), graph_ready: false }
+}
+
+/// What `remove` did. `shared` means the data folder also holds the registry and was kept.
+pub struct Removed { pub unregistered: bool, pub deleted: bool, pub dir: str, pub shared: bool, pub warnings: Vec<str> }
+
+fn there(path: str) -> Result<bool, str> needs { std.sys.Fs } {
+    try { let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?; Result.Ok(true) } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .Ok(false),
+        std.sys.IoError { kind, .. } => .Err(kind.message()),
+    }
+}
+
+/// A workspace at the home folder shares its data folder with the registry.
+pub fn is_shared(dir: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let here = place(dir)
+    here == place(openez.workspace.parent(openez.workspace.registry_path())) || here == place(std.path.join(openez.workspace.home(), ".openez"))
+}
+
+/// Deletes the index and then the registry entry. When the index cannot be deleted the entry stays,
+/// so that the command can be run again.
+pub fn remove(reg: openez.workspace.Registry, e: Entry) -> Removed needs { openez.db.Sqlite, std.sys.Env, std.sys.Fs } fails { openez.Fail } {
+    let root = e.workspace.root.clone()
+    let dir = std.path.join(root, ".openez")
+    let r = Removed { unregistered: false, deleted: false, shared: is_shared(dir), dir, warnings: [] }
+    if e.indexing == "running" || e.graph_running { r.warnings.push("Workspace appears to be indexing or building its graph; stop the process first to avoid stale writes.") }
+    let gone = false
+    match there(root) {
+        .Err(why) => r.warnings.push("Could not check workspace root path $root: $why"),
+        .Ok(false) => { gone = true; r.warnings.push("Workspace root path does not exist on disk: $root") }
+        .Ok(true) => {
+            try {
+                if r.shared {
+                    for f in std.sys.Fs.list(r.dir)? {
+                        if f.name == "workspace.json" || f.name == "index.sqlite" || DATA_FILE.matches(f.name) { std.sys.Fs.remove_tree(std.path.join(r.dir, f.name))? }
+                    }
+                } else { std.sys.Fs.remove_tree(r.dir)? }
+                r.deleted = true
+            } catch { std.sys.IoError { path, kind } => r.warnings.push("Failed to delete $path: ${kind.message()}") }
+        }
+    }
+    if r.deleted || gone {
+        openez.db.run(reg.db, "DELETE FROM workspaces WHERE id = ?", [.Text(e.workspace.id.clone())])?
+        r.unregistered = true
+    } else { r.warnings.push("Workspace was not unregistered because the data directory could not be removed. Retry to attempt cleanup again.") }
+    r
+}
+
+const DATA_FILE: openez.re.Regex = openez.re.compile(r#"^index\.sqlite(-wal|-shm|-journal|\.\d+\.tmp)$"#)
+
+// ── Settings ──
+
+pub fn is_secret(key: str) -> bool {
+    let k = openez.text.lower(key)
+    k.contains("api_key") || k.contains("secret") || k.contains("password") || k.contains("token")
+}
+
+/// Every stored setting. A secret that this machine's key cannot open is left out.
+pub fn settings(reg: openez.workspace.Registry) -> Vec<(str, str)> needs { openez.db.Sqlite, std.sys.Env, std.sys.Fs } fails { openez.Fail } {
+    let out: Vec<(str, str)> = []
+    for r in openez.db.rows(reg.db, "SELECT key, value FROM settings", [])? {
+        let key = r.text(0)
+        let value = r.text(1)
+        if is_secret(key) && value.starts_with("enc:") {
+            let .Some(plain) = opened(value) else { continue }
+            value = plain.clone()
+        }
+        out.push((key, value))
+    }
+    out
+}
+
+pub fn set(reg: openez.workspace.Registry, key: str, value: str) needs { openez.db.Sqlite, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } fails { openez.Fail } {
+    openez.db.run(reg.db, "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        [.Text(key.clone()), .Text(if is_secret(key) { sealed(value)? } else { value.clone() }), .Text(openez.clock.now())])?
+}
+
+fn key_path() -> str needs { std.sys.Env, std.sys.Fs } { std.path.join(openez.workspace.home(), ".openez/master.key") }
+
+/// The key that secrets are stored with, or nothing when there is none yet.
+fn read_key() -> Option<Vec<u8>> needs { std.sys.Env, std.sys.Fs } fails { openez.Fail } {
+    let path = key_path()
+    let text = try { std.text.from_utf8_lossy(std.sys.Fs.read(path)?) } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None,
+        std.sys.IoError { kind, .. } => fail openez.Fail { message: "Cannot read $path: ${kind.message()}" },
+    }
+    let text = openez.text.trim(text)
+    let key = try { std.enc.hex_decode_vec(text)? } catch { std.Malformed { .. } => [] }
+    if key.len() != 32 {
+        fail openez.Fail { message: "Master key file exists but contains invalid data (expected 32-byte hex, got ${text.len()} chars). Back up the file, then delete it only if no encrypted settings need preserving." }
+    }
+    .Some(key)
+}
+
+fn random(n: u64) -> Vec<u8> needs { std.sys.Random } fails { openez.Fail } {
+    try { std.sys.Random.bytes(n)? } catch { std.os.Errno { .. } => fail openez.Fail { message: "The system gave no random bytes" } }
+}
+
+/// `enc:` and then, in hex, the nonce, the tag and the ciphertext: the format openez 1.x stores.
+fn sealed(value: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { openez.Fail } {
+    let key: Vec<u8> = []
+    if read_key()? is .Some(k) { key = k.clone() } else {
+        // Only one process gets to create the file; any other reads the winner's key.
+        try {
+            std.sys.Fs.make_dir_all(openez.workspace.parent(key_path()))?
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(key_path()), .CreateNew, 0o600)?
+            defer std.sys.Fs.close_quiet(fd)
+            std.sys.Fs.write_all(fd, std.enc.hex_str(random(32)?))?
+        } catch {
+            std.sys.IoError { kind: .Exists, .. } => {}
+            std.sys.IoError { path, kind } => fail openez.Fail { message: "Cannot write $path: ${kind.message()}" }
+            openez.Fail { message } => fail openez.Fail { message }
+        }
+        if read_key()? is .Some(k) { key = k.clone() }
+    }
+    let nonce = random(12)?
+    let out = std.bytes.Bytes.new()
+    try { std.crypto.aes_gcm_seal(key, nonce, "", value, mut out)? } catch { _ => fail openez.Fail { message: "The value could not be encrypted" } }
+    // Two hex digits a byte; the tag is the last 16 bytes.
+    let hex = std.enc.hex_str(out)
+    let cut = hex.len() - 32
+    "enc:${std.enc.hex_str(nonce)}${hex[cut..]}${hex[..cut]}"
+}
+
+fn opened(stored: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let found: Option<Vec<u8>> = try { read_key()? } catch { openez.Fail { .. } => .None }
+    let .Some(key) = found else { return .None }
+    let raw = try { std.enc.hex_decode_vec(stored[4..])? } catch { std.Malformed { .. } => return .None }
+    if raw.len() < 28 { return .None }
+    let body: Vec<u8> = raw[28..].to_vec()
+    for b in raw[12..28] { body.push(b) }
+    let out = std.bytes.Bytes.new()
+    try { std.crypto.aes_gcm_open(key, raw[..12], "", body, mut out)? } catch { _ => return .None }
+    .Some(std.text.from_utf8_lossy(out))
+}
+
+/// Every workspace, or the one with this id, as the JSON list the TypeScript server gives.
+pub fn json(reg: openez.workspace.Registry, only: Option<str>) -> str needs { openez.db.Sqlite, std.sys.Clock } fails { openez.Fail } {
+    let out: Vec<str> = []
+    for e in all(reg)? {
+        if only is .Some(id) { if e.workspace.id != id { continue } }
+        for r in openez.db.rows(reg.db, "SELECT index_build_owner, index_lease_expires_at, graph_status, index_generation, graph_generation, graph_lease_expires_at, last_indexed_at, last_graph_built_at, node_count, edge_count, pinned_at, pin_order, created_at, updated_at, last_error IS NULL FROM workspaces WHERE id = ?", [.Text(e.workspace.id.clone())])? {
+            let w = std.json.Writer.new()
+            w.begin_object()
+            w.field_str("id", e.workspace.id)
+            w.field_str("name", e.workspace.name)
+            w.field_str("rootPath", e.workspace.root)
+            w.field_str("includeGlobs", e.workspace.include)
+            w.field_str("excludeGlobs", e.workspace.exclude)
+            w.field_str("status", e.status)
+            w.field_str("indexingStatus", e.indexing)
+            if !r.text(0).is_empty() { w.field_str("indexBuildOwner", r.text(0)) }
+            if !r.text(1).is_empty() { w.field_str("indexLeaseExpiresAt", r.text(1)) }
+            w.field_str("graphStatus", r.text(2))
+            w.field_i64("indexGeneration", r.int(3) ?? 0)
+            w.field_i64("graphGeneration", r.int(4) ?? 0)
+            if !r.text(5).is_empty() { w.field_str("graphLeaseExpiresAt", r.text(5)) }
+            if !r.text(6).is_empty() { w.field_str("lastIndexedAt", r.text(6)) }
+            if !r.text(7).is_empty() { w.field_str("lastGraphBuiltAt", r.text(7)) }
+            w.field_i64("documentCount", e.documents)
+            w.field_i64("chunkCount", e.chunks)
+            w.field_i64("nodeCount", r.int(8) ?? 0)
+            w.field_i64("edgeCount", r.int(9) ?? 0)
+            if e.status == "error" && e.last_error.is_empty() { w.field_str("lastError", "Index lease expired; the previous index run was interrupted.") }
+            else if (r.int(14) ?? 0) == 0 { w.field_str("lastError", e.last_error) }
+            if !r.text(10).is_empty() { w.field_str("pinnedAt", r.text(10)) }
+            if r.int(11) is .Some(n) { w.field_i64("pinOrder", n) }
+            w.field_str("createdAt", r.text(12))
+            w.field_str("updatedAt", r.text(13))
+            w.end_object()
+            out.push(w.finish())
+        }
+    }
+    "[${std.text.join(out, ",")}]"
+}

@@ -1,0 +1,464 @@
+/// Which function a C++ call reaches. A file sees its own symbols and those of the files it includes,
+/// directly or not. A name is looked up from the innermost scope of the caller outwards, and the
+/// first scope that has it decides. `x.f()` needs a plain class type for `x`, which is read from the source.
+namespace openez.resolve_cpp
+
+/// Code without comments, strings and preprocessor lines, and the template parameters named in it.
+struct Source { code: openez.source.Lines, params: Set<str> }
+
+/// What is known about the type a name is declared with.
+enum Declared { No, Unclear, As { type: str } }
+
+pub struct Resolver {
+    /// Symbols of all C++ files by full name: functions with their declarations, classes, and the rest.
+    functions: Map<str, Vec<openez.arity.Place>>,
+    classes: Map<str, Vec<openez.arity.Place>>,
+    others: Map<str, Vec<openez.arity.Place>>,
+    /// C++ files by the last part of their path.
+    by_base: Map<str, Vec<u64>>,
+    /// The files each file includes.
+    includes: Vec<Vec<u64>>,
+    /// The file calls are now made from, and the files it sees.
+    from: Option<u64>,
+    seen: std.BitSet,
+    callers: openez.arity.Callers,
+    /// Where each file already read is in `sources`; nothing when it cannot be read.
+    slots: Map<u64, Option<u64>>,
+    sources: Vec<Source>,
+    /// Data members by class.
+    members: Map<openez.arity.Place, Option<Map<str, Declared>>>,
+    /// What a name is in a function body, by the function and the name.
+    locals: Map<str, Declared>,
+}
+
+const SCOPES: str = " namespace class struct union enum type "
+
+pub fn new(files: openez.resolve.Files) -> Resolver needs { std.sys.Fs } {
+    let r = Resolver {
+        functions: Map.new(), classes: Map.new(), others: Map.new(), by_base: Map.new(), includes: [], from: .None,
+        seen: std.BitSet.new(), callers: openez.arity.Callers {}, slots: Map.new(), sources: [], members: Map.new(), locals: Map.new(),
+    }
+    for file in 0..files.list.len() {
+        let f = files.list[file]
+        if f.language != "cpp" { continue }
+        r.by_base.push_entry(openez.languages.base_name(f.path).clone(), file)
+        for index in 0..f.code.symbols.len() {
+            let name = f.code.symbols[index].name.clone()
+            let place = openez.arity.Place { file, index }
+            match f.code.symbols[index].kind {
+                "function" | "method" | "declaration" => r.functions.push_entry(name, place),
+                "class" | "struct" | "union" => r.classes.push_entry(name, place),
+                _ => r.others.push_entry(name, place),
+            }
+        }
+    }
+    for file in 0..files.list.len() {
+        let found: Vec<u64> = []
+        if files.list[file].language == "cpp" {
+            for path in files.list[file].code.imports { if r.include(files, file, path) is .Some(to) { found.push(to) } }
+        }
+        r.includes.push(found)
+    }
+    r
+}
+
+/// The C++ file `path` means in file `from`: next to it, from the workspace root, or the only one whose path ends that way.
+fn Resolver.include(r: Resolver, files: openez.resolve.Files, from: u64, path: str) -> Option<u64> {
+    if path.is_empty() || path.starts_with("<") { return .None }
+    let path = if path.starts_with("./") { path[2..].clone() } else { path.clone() }
+    let own = files.list[from].path
+    let beside = "${own[..own.rfind("/") ?? 0]}/$path"
+    for p in [if own.contains("/") { beside } else { path.clone() }, path.clone()] {
+        let full = std.path.normalize(std.path.join(files.root, p))
+        if !full.starts_with("${files.root}/") { continue }
+        if files.find(full[files.root.len() + 1..]) is .Some(to) { if files.list[to].language == "cpp" { return .Some(to) } }
+    }
+    let found: Vec<u64> = []
+    for to in r.by_base.lookup_str(openez.languages.base_name(path)) ?? [] {
+        if "/${files.list[to].path}".ends_with("/$path") { found.push(to) }
+    }
+    if found.len() == 1 { .Some(found[0]) } else { .None }
+}
+
+/// The one workspace file `path`, included in file `from`, stands for.
+pub fn Resolver.import(mut r: Resolver, files: openez.resolve.Files, from: u64, path: str) -> Option<u64> needs { std.sys.Fs } { r.include(files, from, path) }
+
+/// Makes `from` the file that `visible` looks from.
+fn Resolver.enter(mut r: Resolver, from: u64) {
+    if r.from == .Some(from) { return }
+    r.from = .Some(from)
+    r.seen.clear_all()
+    let next: Vec<u64> = [from]
+    while !next.is_empty() {
+        let file = next.pop() ?? from
+        if r.seen.get(file) { continue }
+        r.seen.set(file)
+        for to in r.includes[file] { if !r.seen.get(to) { next.push(to) } }
+    }
+}
+
+// ── Symbols by name ──
+
+/// The symbols called `name` in `all` that the calling file sees.
+fn Resolver.visible(r: Resolver, all: Map<str, Vec<openez.arity.Place>>, name: str) -> Vec<openez.arity.Place> {
+    let out: Vec<openez.arity.Place> = []
+    let .Some(places) = all.get_view_str(name) else { return out }
+    for p in places.view_of() { if r.seen.get(p.file) { out.push(p) } }
+    out
+}
+
+/// The definition, which may have one declaration, or else the only declaration.
+fn unique(files: openez.resolve.Files, all: Vec<openez.arity.Place>) -> Option<openez.arity.Place> {
+    let defined = definitions(files, all)
+    if defined.len() == 1 && all.len() <= 2 { return .Some(defined[0]) }
+    if defined.is_empty() && all.len() == 1 { .Some(all[0]) } else { .None }
+}
+
+fn definitions(files: openez.resolve.Files, all: Vec<openez.arity.Place>) -> Vec<openez.arity.Place> {
+    all.filter { p => openez.arity.symbol(files, p).kind != "declaration" }
+}
+
+/// A definition and a declaration that take a different number of arguments are two overloads. Only
+/// the most is compared, because default values are written in the declaration alone.
+fn are_overloads(files: openez.resolve.Files, all: Vec<openez.arity.Place>) -> bool {
+    if all.len() != 2 { return false }
+    let .Some(a) = openez.arity.symbol(files, all[0]).params else { return false }
+    let .Some(b) = openez.arity.symbol(files, all[1]).params else { return false }
+    a.1 != b.1
+}
+
+/// The function a call means among those of one name, or all that fit when only types tell them apart.
+fn choose(files: openez.resolve.Files, all: Vec<openez.arity.Place>, args: Option<u64>) -> Vec<openez.resolve.Target> {
+    if unique(files, all) is .Some(p) { if args is .None || !are_overloads(files, all) { return [openez.arity.target(files, p)] } }
+    let .Some(n) = args else { return [] }
+    let fitting = all.filter { p => openez.arity.fits(openez.arity.symbol(files, p), n) }
+    if unique(files, fitting) is .Some(p) { return [openez.arity.target(files, p)] }
+    let defined = definitions(files, fitting)
+    let out: Vec<openez.resolve.Target> = []
+    for p in if defined.is_empty() { fitting } else { defined } { out.push(openez.arity.target(files, p)) }
+    out
+}
+
+/// `a::b` gives `a::b` when it is a scope `itself`, `a`, and "" for the global scope.
+fn scopes_of(name: str, itself: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if itself { out.push(name.clone()) }
+    let end = name.rfind("::") ?? 0
+    while end > 0 {
+        out.push(name[..end].clone())
+        end = name[..end].rfind("::") ?? 0
+    }
+    out.push("")
+    out
+}
+
+fn within(scope: str, name: str) -> str { if scope.is_empty() { name.clone() } else { "$scope::$name" } }
+
+// ── Calls ──
+
+/// The symbols `call`, made in file `from`, may reach; none when that is not certain.
+pub fn Resolver.targets(mut r: Resolver, files: openez.resolve.Files, from: u64, call: openez.code.Call) -> Vec<openez.resolve.Target> needs { std.sys.Fs } {
+    r.enter(from)
+    let symbols = files.list[from].code.symbols
+    let named = r.callers.named(files, from, call.caller)
+    let scopes = scopes_of(call.caller, !named.is_empty() && openez.text.listed(SCOPES, symbols[named[named.len() - 1]].kind))
+    let parts = call.callee.split(".")
+    if parts.len() == 1 {
+        if call.callee.starts_with("::") { return choose(files, r.visible(r.functions, call.callee[2..]), call.args) }
+        for s in scopes {
+            let found = r.visible(r.functions, within(s, call.callee))
+            if !found.is_empty() { return choose(files, found, call.args) }
+        }
+        return []
+    }
+    // The class around the caller, which is what `this` points to.
+    let own: str = ""
+    for s in scopes { if own.is_empty() && !r.visible(r.classes, s).is_empty() { own = s.clone() } }
+    let this = parts[0] == "this"
+    if this && parts.len() == 2 { return if own.is_empty() { [] } else { choose(files, r.visible(r.functions, "$own::${parts[1]}"), call.args) } }
+    // `x.f()` or `this->x->f()`.
+    let at: u64 = if this { 1 } else { 0 }
+    if parts.len() != at + 2 || !openez.text.is_identifier(parts[at]) || !openez.text.is_identifier(parts[at + 1]) { return [] }
+    let bodies = named.filter { i => openez.text.listed(" method function ", symbols[i].kind) }
+    if bodies.len() > 1 { if openez.arity.around(symbols, bodies, call.line) is .Some(i) { bodies = [i] } }
+    let local = if this { Declared.No } else { r.local(files, from, bodies, parts[at]) }
+    if local is .Unclear { return [] }
+    let member = if own.is_empty() { Declared.No } else { r.member(files, own, parts[at]) }
+    match (local, member) {
+        (.No, .As(t)) => r.method(files, t, parts[at + 1], scopes_of(own, true), call.args),
+        (.As(t), .No) => r.method(files, t, parts[at + 1], scopes, call.args),
+        // The local may be in an inner block only, so both must have the same type.
+        (.As(t), .As(m)) if t == m => r.method(files, t, parts[at + 1], scopes, call.args),
+        _ => [],
+    }
+}
+
+/// Method `name` of the class written `type` inside `scopes`: the first scope that knows the type decides.
+fn Resolver.method(r: Resolver, files: openez.resolve.Files, type: str, name: str, scopes: Vec<str>, args: Option<u64>) -> Vec<openez.resolve.Target> {
+    let rooted = type.starts_with("::")
+    for s in scopes {
+        if rooted && !s.is_empty() { continue }
+        let full = within(s, if rooted { type[2..].clone() } else { type.clone() })
+        if !r.visible(r.classes, full).is_empty() { return choose(files, r.visible(r.functions, "$full::$name"), args) }
+        if !r.visible(r.others, full).is_empty() { break }
+    }
+    []
+}
+
+// ── Types of locals and members ──
+
+/// Reads a file on first use and says where it is in `sources`.
+fn Resolver.load(mut r: Resolver, files: openez.resolve.Files, file: u64) -> Option<u64> needs { std.sys.Fs } {
+    if r.slots.lookup(file) is .Some(known) { return known }
+    let slot: Option<u64> = try {
+        let code = code_only(std.text.from_utf8_lossy(std.sys.Fs.read("${files.root}/${files.list[file].path}")?))
+        r.sources.push(Source { params: template_params(code), code: openez.source.Lines.from_text(code) })
+        .Some(r.sources.len() - 1)
+    } catch { std.sys.IoError { .. } => .None }
+    r.slots.insert(file, slot)
+    slot
+}
+
+/// The lines of a symbol. The file may have become shorter since it was indexed.
+fn Source.body(s: Source, of: openez.code.Symbol) -> view str {
+    let n = s.code.len()
+    s.code.span_or_empty(std.num.min(std.num.max(of.first, 1) - 1, n), std.num.min(of.last, n))
+}
+
+/// What `name` is inside the functions `bodies` of file `from`.
+fn Resolver.local(mut r: Resolver, files: openez.resolve.Files, from: u64, bodies: Vec<u64>, name: str) -> Declared needs { std.sys.Fs } {
+    if bodies.is_empty() { return .Unclear }
+    let key = "$from ${bodies[0]} ${bodies.len()} $name"
+    if r.locals.lookup_str(key) is .Some(known) { return known }
+    let found = Declared.Unclear
+    if r.load(files, from) is .Some(slot) {
+        found = .No
+        let s = r.sources[slot]
+        for i in bodies { found = usage(s.body(files.list[from].code.symbols[i]), name, s.params, move found) }
+    }
+    r.locals.insert(key, found.clone())
+    found
+}
+
+/// The type of data member `name` of class `class`, which every visible declaration must agree on.
+fn Resolver.member(mut r: Resolver, files: openez.resolve.Files, class: str, name: str) -> Declared needs { std.sys.Fs } {
+    let found = Declared.No
+    let before: Option<u64> = .None
+    for p in r.visible(r.classes, class) {
+        // Two classes of one name in one file.
+        if before == .Some(p.file) { return .Unclear }
+        before = .Some(p.file)
+        if !r.members.contains(p) {
+            let list: Option<Map<str, Declared>> = .None
+            if r.load(files, p.file) is .Some(slot) { list = .Some(members(r.sources[slot].body(openez.arity.symbol(files, p)), r.sources[slot].params)) }
+            r.members.insert(p, list)
+        }
+        let .Some(.Some(list)) = r.members.get_view(p) else { return .Unclear }
+        match list.lookup_str(name) {
+            .None => {}
+            .Some(.As(type)) => found = agree(move found, .Some(type)),
+            .Some(_) => return .Unclear,
+        }
+    }
+    found
+}
+
+fn agree(move found: Declared, move type: Option<str>) -> Declared {
+    let .Some(t) = type else { return .Unclear }
+    match found { .No => .As(t), .As(had) if had == t => .As(t), _ => .Unclear }
+}
+
+// ── Reading declarations ──
+
+const HIDDEN: openez.re.Regex = openez.re.compile(r#"\/\*[\s\S]*?\*\/|\/\/[^\n]*|R"([^(\s]*)\([\s\S]*?\)\1"|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'"#)
+const DIRECTIVE: openez.re.Regex = openez.re.compile(r#"^[ \t]*#[^\n]*(?:\\\n[^\n]*)*"#, "m")
+
+/// The text with comments, strings and preprocessor lines blanked. Every UTF-16 unit becomes one
+/// byte, so lengths are JavaScript's and no slice cuts a character in two.
+fn code_only(text: str) -> str {
+    let plain: str = ""
+    for c in text.chars() {
+        if c < 128 { plain.push_scalar(c) } else { plain.push(if openez.text.is_js_space(c) { " " } else if c > 0xFFFF { "??" } else { "?" }) }
+    }
+    plain = HIDDEN.replace(plain) { m => blank(plain[m.start..m.end]) }
+    DIRECTIVE.replace(plain) { m => blank(plain[m.start..m.end]) }
+}
+
+fn blank(s: str) -> str {
+    let out: str = ""
+    for b in openez.text.as_bytes(s) { out.push(if b == '\n' { "\n" } else { " " }) }
+    out
+}
+
+const TEMPLATE: openez.re.Regex = openez.re.compile(r#"\btemplate\s*<"#)
+const PARAM: openez.re.Regex = openez.re.compile(r#"\b(?:typename|class)\s*(?:\.\.\.)?\s*([A-Za-z_]\w*)"#)
+
+fn template_params(code: str) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for m in TEMPLATE.all(code) {
+        let end = closing(code, m.end - 1, '<', '>')
+        if end == code.len() { continue }
+        let list = code[m.end..end]
+        for p in PARAM.all(list) { out.insert(p.get(list, 1).to_owned()) }
+    }
+    out
+}
+
+/// Where the bracket that opens at `at` closes, or the end of `code`.
+fn closing(code: str, at: u64, open: u8, close: u8) -> u64 {
+    let b = openez.text.as_bytes(code)
+    let depth: u64 = 0
+    for i in at..b.len() {
+        if b[i] == open { depth = depth + 1 } else if b[i] == close { depth = depth - 1; if depth == 0 { return i } }
+    }
+    b.len()
+}
+
+const QUALIFIER: openez.re.Regex = openez.re.compile(r#"\b(?:const|volatile|static|mutable|constexpr|constinit|inline|register|thread_local|extern|struct|class|union|typename)\b"#)
+const PATH: openez.re.Regex = openez.re.compile(r#"^(?:::)?[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*$"#)
+const NOT_TYPES: str = " return case delete throw else do new sizeof alignof co_return co_yield co_await goto not and or operator using typedef friend public private protected template enum namespace auto void "
+const BUILTIN: str = " int char bool float double long short signed unsigned size_t wchar_t char8_t char16_t char32_t "
+
+/// The class in the part of a declaration before its name (`const ns::Store&`), or nothing when it is not a plain one.
+fn plain_type(before: str, params: Set<str>) -> Option<str> {
+    let text = QUALIFIER.replace(before) { m => " " }
+    let type = openez.text.trim(text[..without_marks(text)])
+    if !PATH.matches(type) { return .None }
+    let parts = type.split("::")
+    let first = if parts[0].is_empty() { parts[1] } else { parts[0] }
+    if openez.text.listed(NOT_TYPES, first) || openez.text.listed(BUILTIN, parts[parts.len() - 1]) || params.contains(first) { .None } else { .Some(type) }
+}
+
+/// The length of ASCII `s` without the spaces, `*` and `&` at its end.
+fn without_marks(s: str) -> u64 {
+    let end = s.len()
+    while end > 0 && (s.byte(end - 1) == '*' || s.byte(end - 1) == '&' || is_space(s.byte(end - 1))) { end = end - 1 }
+    end
+}
+
+fn is_space(b: u8) -> bool { openez.text.is_js_space(b.to_u32()) }
+
+/// Where the name at the end of `s` starts: `/[A-Za-z_]\w*$/`.
+fn last_name(s: str) -> u64 {
+    let at = s.len()
+    while at > 0 && openez.text.is_word(s.byte(at - 1)) { at = at - 1 }
+    while at < s.len() && s.byte(at) >= '0' && s.byte(at) <= '9' { at = at + 1 }
+    at
+}
+
+const AUTO: openez.re.Regex = openez.re.compile(r#"^(?:const\s+)?auto\b[\s*&]*$"#)
+const MADE: openez.re.Regex = openez.re.compile(r#"^=\s*(new\s+)?((?:::)?[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)\s*([({;])"#)
+
+/// How `name` is declared in a function body. Every place that may declare it counts, so a form that
+/// is not understood makes it unclear and never hides a declaration.
+fn usage(body: str, name: str, params: Set<str>, move found: Declared) -> Declared {
+    let b = openez.text.as_bytes(body)
+    let next: u64 = 0
+    while !(found is .Unclear) {
+        let at = std.bytes.find(b, next, b.len(), name)
+        if at == b.len() { break }
+        next = at + name.len()
+        if (at > 0 && openez.text.is_name(b[at - 1])) || (next < b.len() && openez.text.is_name(b[next])) { continue }
+        let end = at
+        while end > 0 && is_space(b[end - 1]) { end = end - 1 }
+        let before = body[std.num.max(end, 64) - 64..end]
+        if before.ends_with(".") || before.ends_with("->") || before.ends_with("::") { continue }
+        let after = body[openez.text.skip_space(body, next)..std.num.max(openez.text.skip_space(body, next), std.num.min(next + 200, b.len()))]
+        if (after.starts_with(".") && !after.starts_with("..")) || after.starts_with("->") || after.starts_with("::") { continue }
+        let base = before[..without_marks(before)]
+        let word = base[last_name(base)..]
+        if word == "auto" || (!word.is_empty() && !openez.text.listed(NOT_TYPES, word)) || base.ends_with(">") {
+            let written = openez.text.trim(body[declaration(body, at)..at])
+            found = agree(move found, if AUTO.matches(written) { made(after, params) } else { plain_type(written, params) })
+        } else if (base.ends_with(",") || base.ends_with("[")) && may_list(body, at) { return .Unclear }
+    }
+    found
+}
+
+/// The class in `= T(..)`, `= T{..}` or `= new T`.
+fn made(after: str, params: Set<str>) -> Option<str> {
+    let .Some(m) = MADE.exec(after, 0) else { return .None }
+    if m.get(after, 3) == ";" && !m.has(1) { .None } else { plain_type(m.get(after, 2), params) }
+}
+
+/// Where the declaration of the name at `at` starts.
+fn declaration(body: str, at: u64) -> u64 {
+    let angle: u64 = 0
+    let i = at
+    while i > 0 {
+        let c = body.byte(i - 1)
+        if c == ';' || c == '{' || c == '}' || (c == '<' && angle == 0) { break }
+        if c == '>' { angle = angle + 1 } else if c == '<' { angle = angle - 1 }
+        else if angle == 0 && !(openez.text.is_word(c) || c == ':' || c == '*' || c == '&' || is_space(c)) { break }
+        i = i - 1
+    }
+    i
+}
+
+/// A name after `,` or `[` may be declared there (`T a, x;`, `auto [a, x]`), but not as an argument of a call.
+fn may_list(body: str, at: u64) -> bool {
+    let depth: u64 = 0
+    let i = at
+    while i > 0 {
+        i = i - 1
+        let c = body.byte(i)
+        if c == ')' || c == ']' || c == '}' { depth = depth + 1 }
+        else if depth == 0 && (c == '[' || c == '{' || c == ';') { return true }
+        else if depth == 0 && c == '(' {
+            // The TypeScript engine looks for `for (` before this bracket, so it finds only `if ((`.
+            let head = body[..i]
+            if !head.ends_with("(") { return false }
+            let words = std.text.trim_end_view(head[..i - 1])
+            return openez.text.listed(" for if switch while ", words[last_name(words)..])
+        } else if c == '(' || c == '[' || c == '{' { depth = depth - 1 }
+    }
+    true
+}
+
+const NESTED: openez.re.Regex = openez.re.compile(r#"\b(?:class|struct|union|enum|namespace)\b"#)
+
+/// Data members in the text of a class: `T x;`, `T* x = ..;`, `T x{..};`, `T a, b;`.
+fn members(class: str, params: Set<str>) -> Map<str, Declared> {
+    let out: Map<str, Declared> = Map.new()
+    let b = openez.text.as_bytes(class)
+    let depth: i64 = 0
+    let part: str = ""
+    let i = std.bytes.find_byte(b, 0, b.len(), '{') + 1
+    while i < b.len() {
+        let c = b[i]
+        if depth == 0 && c == '}' { break }
+        if c == '(' || c == '[' { depth = depth + 1 } else if c == ')' || c == ']' { depth = depth - 1 }
+        if depth == 0 && c == '{' {
+            // A function, a nested type, or the first value of a member.
+            i = closing(class, i, '{', '}')
+            if openez.text.trim(part).is_empty() || part.contains("(") || NESTED.matches(part) { part = "" } else { part.push("{}") }
+        } else if depth == 0 && c == ';' {
+            add_members(part, params, mut out)
+            part = ""
+        } else { part.push_byte(c) }
+        i = i + 1
+    }
+    out
+}
+
+const ACCESS: openez.re.Regex = openez.re.compile(r#"^(?:\s*(?:public|private|protected)\s*:)+"#)
+const ATTRIBUTE: openez.re.Regex = openez.re.compile(r#"\[\[[^\]]*\]\]"#)
+const NO_MEMBER: openez.re.Regex = openez.re.compile(r#"^(?:using|typedef|friend|template|static_assert|enum|operator)\b"#)
+const BITS: openez.re.Regex = openez.re.compile(r#"[^:]:[^:]"#)
+
+fn add_members(part: str, params: Set<str>, mut out: Map<str, Declared>) {
+    let text = openez.text.trim(ATTRIBUTE.replace(ACCESS.replace(part) { m => "" }) { m => " " })
+    if NO_MEMBER.matches(text) { return }
+    let head = text[..std.num.min(text.find("=") ?? text.len(), text.find("{}") ?? text.len())].clone()
+    if head.contains("(") || head.contains("[") || BITS.matches(head) { return }
+    let names = head.split(",")
+    let first = std.text.trim_end(names[0])
+    let cut = last_name(first)
+    if cut == first.len() || openez.text.trim(first[..cut]).is_empty() { return }
+    let type = plain_type(first[..cut], params)
+    names[0] = first[cut..].clone()
+    for n in names {
+        let name = openez.text.trim(n).trim_bytes({ c => c == '*' || c == '&' || is_space(c) })
+        if openez.text.is_identifier(name) { out.insert(name.clone(), agree(out.lookup_str(name) ?? .No, type.clone())) }
+    }
+}

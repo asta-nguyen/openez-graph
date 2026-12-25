@@ -1,0 +1,157 @@
+/// The `--json` form of an answer, field for field what the TypeScript command prints.
+namespace openez.json
+
+fn opt(mut w: std.json.Writer, name: str, v: Option<i64>) { if v is .Some(n) { w.field_i64(name, n) } }
+
+/// `JSON.stringify` writes a whole number without a fraction.
+fn number(mut w: std.json.Writer, name: str, v: f64) {
+    if v == v.to_i64().to_f64() { w.field_i64(name, v.to_i64()) } else { w.field_f64(name, v) }
+}
+
+/// The fields of a source, inside an object that is already open.
+pub fn source(mut w: std.json.Writer, s: openez.query.Source) {
+    w.field_str("path", s.path)
+    opt(mut w, "startLine", s.start)
+    opt(mut w, "endLine", s.end)
+    number(mut w, "score", s.score)
+    w.field_str("reason", s.reason)
+    if s.lowered { w.field_bool("lowered", true) }
+}
+
+fn sources(mut w: std.json.Writer, list: Vec<openez.query.Source>) {
+    w.key("sources")
+    w.begin_array()
+    for s in list { w.begin_object(); source(mut w, s); w.end_object() }
+    w.end_array()
+}
+
+fn place(mut w: std.json.Writer, s: openez.graph.Symbol, line: Option<i64>) {
+    w.field_str("label", s.label)
+    w.field_str("path", s.path)
+    opt(mut w, "line", line)
+}
+
+fn related(mut w: std.json.Writer, name: str, list: Vec<openez.graph.Related>) {
+    if list.is_empty() { return }
+    w.key(name)
+    w.begin_array()
+    for r in list {
+        w.begin_object()
+        place(mut w, r.symbol, r.symbol.start)
+        w.field_str("relation", r.relation)
+        w.end_object()
+    }
+    w.end_array()
+}
+
+fn symbol(mut w: std.json.Writer, k: openez.graph.Card) {
+    w.key("symbol")
+    w.begin_object()
+    w.field_str("label", k.symbol.label)
+    w.field_str("path", k.symbol.path)
+    opt(mut w, "startLine", k.symbol.start)
+    opt(mut w, "endLine", k.symbol.end)
+    w.field_u64("totalCallers", k.total_callers)
+    w.field_u64("totalCallees", k.total_callees)
+    w.key("callers")
+    w.begin_array()
+    for c in k.callers {
+        w.begin_object()
+        place(mut w, c.symbol, if c.line is .Some(_) { c.line } else { c.symbol.start })
+        if c.lines.len() > 1 {
+            w.key("lines")
+            w.begin_array()
+            for n in c.lines { w.i64(n) }
+            w.end_array()
+        }
+        if c.overloads != 0 { w.field_i64("overloads", c.overloads) }
+        w.end_object()
+    }
+    w.end_array()
+    w.key("callees")
+    w.begin_array()
+    for c in k.callees {
+        w.begin_object()
+        place(mut w, c, c.start)
+        w.end_object()
+    }
+    w.end_array()
+    related(mut w, "supertypes", k.supertypes)
+    related(mut w, "subtypes", k.subtypes)
+    w.end_object()
+}
+
+/// A field that holds a list of strings.
+pub fn texts(mut w: std.json.Writer, name: str, list: [str]) {
+    w.key(name)
+    w.begin_array()
+    for s in list { w.str(s) }
+    w.end_array()
+}
+
+/// Two-space indent, as `JSON.stringify(value, null, 2)`.
+pub fn laid_out(raw: str) -> str { try { std.json.format_pretty(raw)? } catch { std.json.Bad { .. } => raw.clone() } }
+
+pub fn pretty(move w: std.json.Writer) -> str { laid_out(w.finish()) }
+
+/// What `write` writes, as `--json` prints it.
+pub fn of(write: (mut std.json.Writer) -> ()) -> str {
+    let w = std.json.Writer.new()
+    write(mut w)
+    pretty(w)
+}
+
+/// An object on one line, with the fields `write` writes.
+pub fn object(write: (mut std.json.Writer) -> ()) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    write(mut w)
+    w.end_object()
+    w.finish()
+}
+
+/// Tokens of the answer's text and sources as JSON.
+pub fn cost(a: openez.query.Answer) -> u64 {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("answerContext", a.text)
+    sources(mut w, a.sources)
+    w.end_object()
+    openez.tokens.count(w.finish())
+}
+
+/// `whole` is what the selected files cost read whole, which the answer is measured against; `.None` when nobody asked.
+pub fn answer(a: openez.query.Answer, whole: Option<u64>) -> str {
+    let cost = cost(a)
+    let full = whole ?? 0
+
+    let paths = Set.new<str>()
+    for s in a.sources { let _ = paths.insert(s.path.clone()) }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("answerContext", a.text)
+    sources(mut w, a.sources)
+    w.key("metrics")
+    w.begin_object()
+    w.field_u64("retrievalTokens", cost)
+    w.field_u64("selectedFullFileTokens", full)
+    w.field_u64("estimatedTokensSaved", if full > cost { full - cost } else { 0 })
+    w.field_u64("candidateFiles", a.candidates)
+    w.field_u64("selectedFiles", paths.len())
+    w.field_str("method", if whole is .Some(_) { "selected-full-files-minus-retrieval-payload" } else { "not-measured" })
+    w.end_object()
+    if !a.stale.is_empty() {
+        w.key("staleFiles")
+        w.begin_array()
+        for s in a.stale {
+            w.begin_object()
+            w.field_str("path", s.path)
+            w.field_str("state", if s.deleted { "deleted" } else { "changed" })
+            w.end_object()
+        }
+        w.end_array()
+    }
+    if a.card is .Some(k) { symbol(mut w, k) }
+    w.end_object()
+    pretty(w)
+}

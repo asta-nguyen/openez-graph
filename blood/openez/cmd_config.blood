@@ -1,0 +1,93 @@
+/// `openez config get`, `set` and `list`: settings kept in the registry.
+namespace openez.cmd_config
+
+/// Every setting, the environment variable that also gives it, and its value when neither is set.
+const KEYS: [(str, str, str); 11] = [
+    ("embedding.provider", "EMBEDDING_PROVIDER", "none"),
+    ("embedding.openai_api_key", "OPENAI_API_KEY", ""),
+    ("embedding.openai_base_url", "OPENAI_BASE_URL", ""),
+    ("embedding.openai_model", "OPENAI_EMBEDDING_MODEL", "text-embedding-3-small"),
+    ("embedding.ollama_base_url", "OLLAMA_BASE_URL", "http://localhost:11434"),
+    ("embedding.ollama_model", "OLLAMA_EMBEDDING_MODEL", "bge-m3"),
+    ("embedding.local_model", "OPENEZ_LOCAL_EMBEDDING_MODEL", "jina-code-static-256"),
+    ("mcp.cross_workspace", "", "false"),
+    ("index.max_file_bytes", "", "4194304"),
+    ("index.max_code_file_bytes", "", "2097152"),
+    ("index.serial_parse_bytes", "", "524288"),
+]
+
+fn known(key: str) -> bool { for (k, _, _) in KEYS { if k == key { return true } }; false }
+
+/// The value in use, or nothing when the setting has none.
+pub fn value(saved: Vec<(str, str)>, key: str) -> str needs { std.sys.Env } {
+    for (name, variable, usual) in KEYS {
+        if name != key { continue }
+        for (k, v) in saved { if k == key && !openez.text.trim(v).is_empty() { return v.clone() } }
+        if !variable.is_empty() { if std.sys.Env.var(variable) is .Some(v) { return v.clone() } }
+        return usual.clone()
+    }
+    ""
+}
+
+fn shown(key: str, v: str) -> str { if openez.registry.is_secret(key) && !v.is_empty() { "****" } else { v.clone() } }
+
+/// The value as it is stored, or why it is refused.
+pub fn checked(key: str, v: str) -> str fails { openez.Fail } {
+    if key == "embedding.provider" && !openez.text.listed(" none openai ollama local ", v) { fail openez.Fail { message: "embedding.provider must be one of: none, openai, ollama, local" } }
+    if key == "embedding.local_model" && v != "jina-code-static-256" { fail openez.Fail { message: "embedding.local_model '$v' is not supported.\nSupported models: jina-code-static-256" } }
+    if key.starts_with("embedding.") { return v.clone() }
+    let t = openez.text.trim(v)
+    if key == "mcp.cross_workspace" {
+        return match openez.text.lower(t) {
+            "true" | "1" | "yes" | "on" => "true",
+            "false" | "0" | "no" | "off" => "false",
+            _ => fail openez.Fail { message: "mcp.cross_workspace must be true or false" },
+        }
+    }
+    if !openez.text.is_digits(t) || t.starts_with("0") || (std.num.parse_u64(t) ?? 0) == 0 || (std.num.parse_u64(t) ?? 0) > 9007199254740991 {
+        fail openez.Fail { message: "$key must be a positive whole number of bytes" }
+    }
+    t
+}
+
+fn everything(saved: Vec<(str, str)>) -> str needs { std.sys.Env } {
+    let out: Vec<str> = []
+    if saved.is_empty() { out.push("No config values set. Showing env defaults:") }
+    for (key, label, none) in [("embedding.provider", "Embedding provider:    ", ""), ("embedding.openai_api_key", "OpenAI API key:        ", "not set"), ("embedding.openai_base_url", "OpenAI base URL:       ", "default"),
+        ("embedding.openai_model", "OpenAI model:          ", ""), ("embedding.ollama_base_url", "Ollama base URL:       ", ""), ("embedding.ollama_model", "Ollama model:          ", ""), ("embedding.local_model", "Local model:           ", "")] {
+        let v = value(saved, key)
+        out.push("  $label${if v.is_empty() { none.clone() } else { shown(key, v) }}")
+    }
+    for (key, _, _) in KEYS { if !key.starts_with("embedding.") { out.push("  $key: ${value(saved, key)}") } }
+    if !saved.is_empty() {
+        out.push("\nDB-stored overrides:")
+        for (k, v) in saved { out.push("  $k = ${shown(k, v)}") }
+    }
+    std.text.join(out, "\n")
+}
+
+/// `command` is "config get", "config set" or "config list".
+pub fn run(command: str, args: [str]) -> u8 needs { openez.db.Sqlite, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    let a = match openez.command.read(command, args) { .Ok(a) => a, .Err(status) => return status }
+    try {
+        if command == "config set" && !known(a.words[0]) {
+            fail openez.Fail { message: "unknown key '${a.words[0]}'. Valid keys:\n${std.text.join([("  $k") for (k, _, _) in KEYS], "\n")}" }
+        }
+        let reg = openez.workspace.open_registry_write()?
+        defer openez.db.close(reg.db)
+        if command == "config set" {
+            let v = checked(a.words[0], a.words[1])?
+            openez.registry.set(reg, a.words[0], v)?
+            openez.command.print("Set ${a.words[0]} = ${shown(a.words[0], v)}")
+            return 0
+        }
+        let saved = openez.registry.settings(reg)?
+        openez.command.print(if command == "config list" {
+            if saved.is_empty() { "No DB-stored config values. Using env defaults." } else { std.text.join([("$k = ${shown(k, v)}") for (k, v) in saved], "\n") }
+        } else if a.words.is_empty() { everything(saved) } else {
+            let v = value(saved, a.words[0])
+            if v.is_empty() { "not set" } else { shown(a.words[0], v) }
+        })
+        0
+    } catch { openez.Fail { message } => openez.command.refuse(false, "error", message) }
+}

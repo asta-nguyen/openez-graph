@@ -1,0 +1,61 @@
+/// The rules that decide an answer. Expected values come from openez 1.11.0.
+namespace openez.query
+
+fn asks(query: str) -> str {
+    let .Some(q) = question(query) else { return "none" }
+    let kind = match q.asks { .Symbol => "symbol", .Callers => "callers", .Callees => "callees", .Other => "other" }
+    "$kind ${q.reference}"
+}
+
+test "questions about one symbol" {
+    assert asks("codeQuery") == "symbol codeQuery"
+    assert asks("`codeQuery()`?") == "symbol codeQuery"
+    assert asks("src/a.ts#Scene.render") == "symbol src/a.ts#Scene.render"
+    assert asks("src/a.ts:42") == "symbol src/a.ts:42"
+    assert asks("What  calls Billing::Invoice.build?") == "callers Billing::Invoice.build"
+    assert asks("which function calls run") == "callers run"
+    assert asks("what does run call") == "callees run"
+    assert asks("where is run defined") == "symbol run"
+    assert asks("where is run used") == "other run"
+    assert asks("who inherits from Base") == "other Base"
+    assert asks("how does run work") == "none"
+    assert asks("error handling") == "none"
+}
+
+fn hits(paths: [str]) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    for p in paths { out.push(Hit { id: "id-$p", path: p.clone(), score: 1.0 }) }
+    out
+}
+
+fn paths(list: Vec<Hit>) -> str { std.text.join(list.map { h => h.path.clone() }, " ") }
+
+test "fusion adds the ranks of every list that has the path" {
+    let lists: [Weighted; 2] = [Weighted { hits: hits(["a", "b", "c"]), weight: 1.0 }, Weighted { hits: hits(["c", "d"]), weight: 1.0 }]
+    assert paths(fuse(lists)) == "c a b d"
+}
+
+test "code that uses a match stays below it" {
+    let anchors = Map.new<str, str>()
+    anchors.insert("a", "c")
+    assert paths(below_anchors(hits(["a", "b", "c", "d"]), anchors)) == "b c a d"
+    // `b` waits for `a`, which itself waits for `c`.
+    anchors.insert("b", "a")
+    assert paths(below_anchors(hits(["a", "b", "c", "d"]), anchors)) == "c a b d"
+}
+
+test "lowered paths go last and score below the rest" {
+    let rules = openez.rank.parse("~docs/\n~!docs/keep.md\nsrc/\n")
+    assert rules.is_lowered("docs/a/b.md") && !rules.is_lowered("docs/keep.md") && !rules.is_lowered("src/a.ts")
+    let list = sink_lowered(hits(["docs/a.md", "src/a.ts"]), rules)
+    lower_scores(mut list, rules)
+    assert paths(list) == "src/a.ts docs/a.md"
+    assert list[1].score == 0.5
+}
+
+test "a path matches the words of a question" {
+    assert named(openez.text.path_words("rankRules-htmlParser"), ["rank", "parser"]) == 2
+    // Only a capital after a small letter starts a word.
+    assert named(openez.text.path_words("HTMLParser"), ["parser"]) == 0
+    assert !names_word("cat", "category") && names_word("index", "indexer")
+}

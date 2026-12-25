@@ -1,0 +1,179 @@
+/// `openez impact`, `openez tests` and `openez path`: the graph questions of `openez.impact` as text.
+namespace openez.cmd_impact
+
+fn lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in text.split("\n") { let t = openez.text.trim(l); if !t.is_empty() { out.push(t) } }
+    out
+}
+
+/// The symbols, files or diff that the arguments name.
+fn change(a: openez.command.Args) -> openez.impact.Change needs { std.sys.Stdio } fails { openez.command.Stop } {
+    let names = a.words.clone()
+    if a.has("--stdin") { names.append_move(lines(std.text.from_utf8_lossy((try { std.sys.Stdio.read_all_bytes(1073741824)? } catch { std.sys.IoError { .. } => std.bytes.Bytes.new() }).view_of()))) }
+    let rev = a.text("--ref")
+    let c = openez.impact.Change { names, diff: a.has("--diff") || a.has("--staged") || !rev.is_empty(), scope: openez.diff.Scope { rev: rev.clone(), staged: a.has("--staged") } }
+    let wrong = if !rev.is_empty() && c.scope.staged { "--ref cannot be combined with --staged." }
+        else if !rev.is_empty() && !openez.diff.is_rev(rev) { openez.diff.bad_rev("invalid git ref '$rev'. Ref") }
+        else if !c.names.is_empty() && c.diff { "pass symbols/files or --diff/--ref/--staged, not both." }
+        else if c.names.is_empty() && !c.diff && a.has("--stdin") { "--stdin read no symbols or files." }
+        else if c.names.is_empty() && !c.diff { "pass at least one symbol or file, or use --diff, --ref <ref> or --staged." }
+        else { return c }
+    fail openez.command.Stop { message: wrong }
+}
+
+fn edge_kinds(a: openez.command.Args) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in a.text("--edge-types").split(",") { let t = openez.text.trim(k); if !t.is_empty() { out.push(t) } }
+    out
+}
+
+fn number(a: openez.command.Args, option: str, most: u64) -> u64 fails { openez.command.Stop } { openez.command.positive(a.text(option), option, most)? }
+
+// ── Text ──
+
+fn place(n: openez.impact.Node) -> str { "${if n.path.is_empty() { "?" } else { n.path }}${if n.first is .Some(a) { ":$a" } else { "" }}" }
+
+fn describe(n: openez.impact.Node) -> str {
+    match n.what { .Symbol => "${n.label} (${place(n)})", .File => n.path.clone(), .Module => "${n.label} ${n.path}" }
+}
+
+fn summary(changed: Vec<openez.impact.Node>) -> str {
+    if changed.is_empty() { return "nothing in the graph" }
+    let shown = std.text.join(changed.view_of()[..std.num.min(3u64, changed.len())].to_vec().map { n => describe(n) }, ", ")
+    if changed.len() > 3 { "$shown and ${changed.len() - 3} more" } else { shown }
+}
+
+fn notes(ambiguous: Vec<openez.impact.Ambiguous>, unresolved: Vec<str>, warnings: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in ambiguous {
+        // A warning names the ones that were cut short.
+        if a.used == a.matches { out.push("'${a.reference}' matches ${a.matches} symbols; all were used. Pass path#symbol to pick one.") }
+    }
+    if !unresolved.is_empty() { out.push("Not in the index: ${std.text.join(unresolved, ", ")}") }
+    for w in warnings { out.push("Note: $w") }
+    out
+}
+
+fn start_notes(s: openez.impact.Start) -> Vec<str> { notes(s.ambiguous, s.unresolved, s.warnings) }
+
+const NOTHING: str = "No indexed symbol or file matches. Try 'openez query <name>' to find the name."
+
+fn impact_text(r: openez.impact.Impact) -> str {
+    let changed: view Vec<openez.impact.Node> = r.start.changed
+    let out: Vec<str> = [if !changed.is_empty() {
+        let files = if r.total == 0 { "" } else { " in ${r.files.len()}${if r.truncated { "+" } else { "" }} file(s)" }
+        "Impact of ${summary(changed)}: ${r.total} affected$files, up to ${r.depth} hop(s)."
+    } else if r.start.changed_files is .Some(f) {
+        if f.is_empty() { "No changes in the git diff." } else { "The diff touches ${f.len()} file(s) but no indexed symbol." }
+    } else { NOTHING.clone() }]
+    let at: u64 = 0
+    let left: u64 = 0
+    for h in r.hits {
+        if left == 0 { out.push("Depth ${r.by_depth[at].0} (${r.by_depth[at].1}):"); left = r.by_depth[at].1; at = at + 1 }
+        left = left - 1
+        out.push("  ${place(h.node)} ${h.node.label}${if h.in_test { " [test]" } else { "" }}  ${h.relation} ${h.via}")
+    }
+    if r.hits.len() < r.total { out.push("… ${r.total - r.hits.len()} more (raise --limit, or use --json)") }
+    for d in r.start.deleted { out.push("Deleted: ${describe(d)}") }
+    out.append_move(start_notes(r.start))
+    std.text.join(out, "\n")
+}
+
+fn tests_text(r: openez.impact.Tests) -> str {
+    let out: Vec<str> = [if r.start.changed.is_empty() && r.start.changed_files is .None { NOTHING.clone() }
+        else if r.total == 0 { "No test files found for ${summary(r.start.changed)}." }
+        else { "${r.total} test file(s) for ${summary(r.start.changed)}:" }]
+    for t in r.tests {
+        let cases = std.text.join(t.cases.map { c => c.0.clone() }, ", ")
+        out.push("${t.path}  (${match t.reason {
+            .Changed => "changed",
+            .Imports => "imports a changed file",
+            .Calls => "calls, ${t.depth} hop(s)${if cases.is_empty() { "" } else { ": $cases" }}",
+        }})")
+    }
+    if r.tests.len() < r.total { out.push("… ${r.total - r.tests.len()} more (raise --limit)") }
+    out.append_move(start_notes(r.start))
+    std.text.join(out, "\n")
+}
+
+fn path_text(r: openez.impact.Path, from: str, to: str) -> str {
+    let out: Vec<str> = []
+    if r.found {
+        let count = if r.total > r.paths.len() { "${r.paths.len()} of ${r.total}" } else { "${r.paths.len()}" }
+        out.push("$from → $to: ${r.length} hop(s), $count shortest path(s)")
+    } else { out.push(r.hint.clone()) }
+    for i in 0..r.paths.len() {
+        for at in 0..r.paths[i].len() {
+            let s: view openez.impact.Step = r.paths[i][at]
+            let call = if s.line is .Some(n) { ", ${s.relation} at line $n" } else if s.relation.is_empty() || s.relation == "calls" { "" } else { ", ${s.relation}" }
+            out.push("${if at == 0 { "${i + 1}. " } else { "   → " }}${describe(s.node)}$call")
+        }
+    }
+    out.append_move(notes(r.ambiguous, [], []))
+    std.text.join(out, "\n")
+}
+
+// ── Commands ──
+
+/// 2 when nothing named was found, 3 when a name matched several symbols.
+fn status(s: openez.impact.Start) -> u8 {
+    if s.changed.is_empty() && !s.unresolved.is_empty() { 2 } else if s.ambiguous.is_empty() { 0 } else { 3 }
+}
+
+fn impact(a: openez.command.Args) -> u8 needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { openez.Fail, openez.command.Stop } {
+    let depth = number(a, "--depth", 10)?
+    let limit = number(a, "--limit", 1000)?
+    let c = change(a)?
+    let p = openez.command.open_for(a)?
+    defer p.close()
+    let r = openez.impact.impact(p.db, p.workspace.root, c, depth, limit, edge_kinds(a))?
+    openez.command.print(if a.has("--json") { openez.json.of { w => r.write(mut w) } } else { impact_text(r) })
+    status(r.start)
+}
+
+fn tests(a: openez.command.Args) -> u8 needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { openez.Fail, openez.command.Stop } {
+    let depth = number(a, "--depth", 20)?
+    let limit = openez.command.positive(if a.has("--limit") { a.text("--limit") } else if a.has("--list") { "1000" } else { "200" }, "--limit", 1000)?
+    let c = change(a)?
+    let p = openez.command.open_for(a)?
+    defer p.close()
+    let r = openez.impact.tests(p.db, p.workspace.root, c, depth, limit, !a.has("--no-imports"))?
+    if a.has("--list") && !a.has("--json") {
+        // Only paths on stdout, for a test runner to read.
+        for t in r.tests { openez.command.print(t.path) }
+        for n in start_notes(r.start) { std.sys.Stdio.eprintln(n) }
+        if r.tests.len() < r.total { std.sys.Stdio.eprintln("Listed ${r.tests.len()} of ${r.total} test files; raise --limit to list them all.") }
+    } else { openez.command.print(if a.has("--json") { openez.json.of { w => r.write(mut w) } } else { tests_text(r) }) }
+    status(r.start)
+}
+
+fn path(a: openez.command.Args) -> u8 needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { openez.Fail, openez.command.Stop } {
+    let depth = number(a, "--max-depth", 20)?
+    let limit = number(a, "--limit", 20)?
+    let p = openez.command.open_for(a)?
+    defer p.close()
+    let files = openez.source.Reader.new(p.workspace.root, openez.workspace.max_file_bytes(p.registry)?)
+    let r = openez.impact.path(p.db, mut files, a.words[0], a.words[1], depth, limit, edge_kinds(a))?
+    if !r.unresolved.is_empty() {
+        let w = std.json.Writer.new()
+        w.begin_array()
+        for u in r.unresolved { w.str(u) }
+        w.end_array()
+        fail openez.command.Stop {
+            code: "not_found", key: "unresolved", value: w.finish(),
+            message: "No symbol ${std.text.join(r.unresolved.map { u => "'$u'" }, " or ")} in the index. Try 'openez query ${r.unresolved[0]}'.",
+        }
+    }
+    openez.command.print(if a.has("--json") { openez.json.of { w => r.write(mut w) } } else { path_text(r, a.words[0], a.words[1]) })
+    if !r.found { 2 } else if r.ambiguous.is_empty() { 0 } else { 3 }
+}
+
+/// `args` starts with the command's name: `impact`, `tests` or `path`.
+pub fn run(args: [str]) -> u8 needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let a = match openez.command.read(args[0], args[1..]) { .Ok(a) => a, .Err(status) => return status }
+    try { match args[0] { "impact" => impact(a)?, "tests" => tests(a)?, _ => path(a)? } } catch {
+        openez.Fail { message } => openez.command.refuse(a.has("--json"), "error", message),
+        openez.command.Stop { code, message, key, value } => openez.command.refuse(a.has("--json"), code, message, key, value),
+    }
+}

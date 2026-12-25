@@ -1,0 +1,340 @@
+/// Builds the call graph from what the index knows about each file: a node per file and symbol,
+/// and edges for definitions, imports, calls and base classes.
+namespace openez.build
+
+/// Another process may take a build over this long after its last sign of life.
+const LEASE_SECONDS: i64 = 30
+const RENEW_MS: i64 = 10000
+const POLL_MS: i64 = 200
+const GIVE_UP_MS: i64 = 300000
+
+pub struct Node { pub kind: str, pub label: str, pub source: Option<str>, pub meta: str }
+
+@derive(Copy, Eq, Hash)
+pub enum Kind { Defines, Imports, Calls, Extends, Implements, DeclaresRoute, HandledBy }
+
+fn Kind.name(k: Kind) -> str {
+    match k {
+        .Defines => "defines", .Imports => "imports", .Calls => "calls", .Extends => "extends", .Implements => "implements",
+        .DeclaresRoute => "declares_route", .HandledBy => "handled_by",
+    }
+}
+
+/// `overloads` is how many methods a call fits; `meta` is JSON, for routes.
+struct Edge { from: u64, to: u64, kind: Kind, overloads: u64, meta: str }
+
+pub struct Graph {
+    pub nodes: Vec<Node>,
+    edges: Vec<Edge>,
+    known: Map<(u64, u64, Kind), u64>,
+    /// The node of each file; its symbols follow. `.None` for files left out of the graph.
+    starts: Vec<Option<u64>>,
+}
+
+pub fn Graph.file(g: Graph, file: u64) -> Option<u64> { g.starts[file] }
+
+/// The node of a symbol: the last one of that name when `t` does not say which.
+pub fn Graph.symbol(g: Graph, files: openez.resolve.Files, t: openez.resolve.Target) -> Option<u64> {
+    let .Some(start) = g.starts[t.file] else { return .None }
+    let .Some(i) = (if t.index is .Some(_) { t.index } else { files.symbol(t.file, t.name) }) else { return .None }
+    .Some(start + 1 + i)
+}
+
+/// There is one edge of a kind between two nodes, the last one added. A call that also fits other
+/// overloads never replaces one that fits fewer.
+pub fn Graph.link(mut g: Graph, from: u64, to: u64, kind: Kind, overloads: u64 = 1, meta: str = "{}") {
+    let at = g.known.ensure((from, to, kind), g.edges.len())
+    let i = g.known.values_view()[at]
+    let e = Edge { from, to, kind, overloads, meta: meta.clone() }
+    if i == g.edges.len() { g.edges.push(e) } else if g.edges[i].overloads >= overloads { g.edges[i] = e }
+}
+
+/// The resolvers of all languages.
+pub struct Links {
+    pub script: openez.resolve_script.Resolver,
+    unique: openez.resolve_unique.Resolver,
+    ruby: openez.resolve_ruby.Resolver,
+    java: openez.resolve_java.Resolver,
+    go: openez.resolve_go.Resolver,
+    rust: openez.resolve_rust.Resolver,
+    python: openez.resolve_python.Resolver,
+    csharp: openez.resolve_csharp.Resolver,
+    cpp: openez.resolve_cpp.Resolver,
+}
+
+fn Links.new(files: openez.resolve.Files) -> Links needs { std.sys.Fs, std.tasks.Tasks } {
+    Links {
+        script: openez.resolve_script.new(files), unique: openez.resolve_unique.new(files), ruby: openez.resolve_ruby.new(files),
+        java: openez.resolve_java.new(files), go: openez.resolve_go.new(files), rust: openez.resolve_rust.new(files),
+        python: openez.resolve_python.new(files), csharp: openez.resolve_csharp.new(files), cpp: openez.resolve_cpp.new(files),
+    }
+}
+
+/// The workspace file `path`, imported in file `from`, stands for.
+pub fn Links.import(mut l: Links, files: openez.resolve.Files, from: u64, path: str) -> Option<u64> needs { std.sys.Fs } {
+    match files.list[from].language {
+        "javascript" | "jsx" | "typescript" | "tsx" | "vue" | "svelte" | "astro" => l.script.import(files, from, path),
+        "zig" | "php" | "kotlin" | "swift" | "c" | "dart" => l.unique.import(files, from, path),
+        "ruby" => l.ruby.import(files, from, path),
+        "java" => l.java.import(files, from, path),
+        "python" => l.python.import(files, from, path),
+        "csharp" => l.csharp.import(files, from, path),
+        "cpp" => l.cpp.import(files, from, path),
+        // Go and Rust imports are packages, not files.
+        _ => if path.starts_with(".") { files.near(from, path) } else { .None },
+    }
+}
+
+/// The symbols `call`, made in file `from`, may reach; none when that is not certain.
+fn Links.targets(mut l: Links, files: openez.resolve.Files, from: u64, call: openez.code.Call) -> Vec<openez.resolve.Target> needs { std.sys.Fs } {
+    match files.list[from].language {
+        "javascript" | "jsx" | "typescript" | "tsx" | "vue" | "svelte" | "astro" => l.script.targets(files, from, call),
+        "zig" | "php" | "kotlin" | "swift" | "c" | "dart" => l.unique.targets(files, from, call),
+        "ruby" => l.ruby.targets(files, from, call),
+        "java" => l.java.targets(files, from, call),
+        "go" => l.go.targets(files, from, call),
+        "rust" => l.rust.targets(files, from, call),
+        "python" => l.python.targets(files, from, call),
+        "csharp" => l.csharp.targets(files, from, call),
+        "cpp" => l.cpp.targets(files, from, call),
+        _ => [],
+    }
+}
+
+/// The class or interface `name` in an `extends` or `implements` of file `from`.
+fn Links.base(mut l: Links, files: openez.resolve.Files, from: u64, name: str) -> Option<openez.resolve.Target> needs { std.sys.Fs } {
+    if files.list[from].language != "python" { return l.script.base(files, from, name) }
+    let found = l.python.targets(files, from, openez.code.Call { caller: "", callee: name.clone() })
+    if found.is_empty() { .None } else { .Some(found[0].clone()) }
+}
+
+/// `walk()` inside `walk`, `self.size()` inside `Cart.size`: recursion, not a name that happens to
+/// lead back to the caller.
+fn calls_itself(caller: str, callee: str, language: str) -> bool {
+    let from = caller.replace("::", ".").replace(".static.", ".")
+    let to = callee.replace("::", ".").replace(".static.", ".")
+    if from == to { return true }
+    let member = openez.resolve.after(from, ".")
+    let receiver = openez.resolve.before(to, ".")
+    if receiver.is_empty() { return to == member && openez.text.listed(" java csharp cpp ruby kotlin swift dart ", language) }
+    openez.text.listed(" self this Self cls static ", receiver) && openez.resolve.after(to, ".") == member && from.contains(".")
+}
+
+/// `limit` is the largest source file openez reads.
+fn connect(files: openez.resolve.Files, limit: u64, mut links: Links, mut g: Graph, mut c: Claim) needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Fs } fails { openez.Fail } {
+    for i in 0..files.list.len() {
+        let .Some(start) = g.starts[i] else { continue }
+        for k in 0..files.list[i].code.symbols.len() { g.link(start, start + 1 + k, .Defines) }
+    }
+    for i in 0..files.list.len() {
+        let .Some(start) = g.starts[i] else { continue }
+        c.renew()?
+        for path in files.list[i].code.imports {
+            let .Some(target) = links.import(files, i, path) else { continue }
+            if g.starts[target] is .Some(to) { if to != start { g.link(start, to, .Imports) } }
+        }
+    }
+    for i in 0..files.list.len() {
+        if g.starts[i] is .None { continue }
+        c.renew()?
+        for call in files.list[i].code.calls { add_call(files, mut links, mut g, i, call) }
+    }
+    for i in 0..files.list.len() {
+        for s in files.list[i].code.symbols {
+            for b in s.bases {
+                let .Some(from) = g.symbol(files, openez.resolve.Target { file: i, name: s.name.clone() }) else { continue }
+                let .Some(target) = links.base(files, i, b.target) else { continue }
+                if g.symbol(files, target) is .Some(to) { if to != from { g.link(from, to, if b.implements { .Implements } else { .Extends }) } }
+            }
+        }
+    }
+    for n in openez.routes.find(files, limit, mut links.script, mut links.python) {
+        let id = g.nodes.len()
+        g.nodes.push(Node { kind: "route", label: n.label.clone(), source: .None, meta: n.metadata.clone() })
+        for h in n.handlers { if g.symbol(files, h.to) is .Some(to) { g.link(id, to, .HandledBy, 1, h.metadata) } }
+        for f in n.files { if g.starts[f] is .Some(from) { g.link(from, id, .DeclaresRoute) } }
+    }
+}
+
+fn add_call(files: openez.resolve.Files, mut links: Links, mut g: Graph, file: u64, call: openez.code.Call) needs { std.sys.Fs } {
+    let from = file
+    let made = call.clone()
+    if files.list[file].language == "html" {
+        // An Angular template belongs to the one component that names it.
+        let .Some(owner) = links.script.owner(file) else { return }
+        from = owner.file
+        made.caller = owner.name.clone()
+        if !made.callee.starts_with("<") && !made.callee.starts_with("ng:") { made.callee = "ng:${made.callee}" }
+    }
+    // Code outside every symbol belongs to the file.
+    let caller = if made.caller.is_empty() { g.file(from) } else { g.symbol(files, openez.resolve.Target { file: from, name: made.caller.clone(), index: files.caller(from, made) }) }
+    let .Some(caller) = caller else { return }
+    let targets = links.targets(files, from, made)
+    let count = targets.len()
+    for t in targets {
+        let .Some(to) = g.symbol(files, t) else { continue }
+        if to != caller || calls_itself(made.caller, made.callee, files.list[from].language) { g.link(caller, to, .Calls, count) }
+    }
+}
+
+// ── Reading and writing ──
+
+/// The files of the graph. Those whose stored parse is missing, or from an older parser or an
+/// older text, are read again.
+fn load(reg: openez.workspace.Registry, db: openez.db.Db, root: str, mut c: Claim) -> openez.resolve.Files
+    needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Fs } fails { openez.Fail } {
+    let files = openez.resolve.Files.new(root)
+    let table = openez.languages.Table.new()
+    let natives = "'python', 'go', 'rust', 'ruby', 'csharp', 'cpp', 'java'"
+    // The order nodes are written in: files of these languages last, those without symbols at the very end.
+    let sql = "SELECT d.id, d.path, coalesce(d.language, 'text'), p.content_hash = d.content_hash AND p.parser_version IN ('${openez.parse.SCRIPT}', '${openez.parse.NATIVE}', '${openez.parse.PLAIN}'), p.symbols, p.imports, p.calls, d.content_hash
+        FROM documents d LEFT JOIN parsed_documents p ON p.document_id = d.id WHERE d.kind IN ('code', 'markdown', 'config')
+        ORDER BY CASE WHEN d.kind != 'code' OR d.language NOT IN ($natives) THEN 0 WHEN p.parser_version = '${openez.parse.NATIVE}' THEN 1 ELSE 2 END, d.path"
+    for r in openez.db.rows(db, sql, [])? {
+        c.renew()?
+        let path = r.text(1)
+        let current = (r.int(3) ?? 0) == 1
+        let code = if current { openez.code.read(r.text(4), r.text(5), r.text(6), "") } else {
+            let info = table.infer(path)
+            let limit = if info.kind is .Code { openez.workspace.max_code_bytes(reg)? } else { openez.workspace.max_file_bytes(reg)? }
+            let text = try { std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded("$root/$path", limit)?) } catch { std.sys.IoError { .. } => continue }
+            let p = openez.parse.file(info, path, text)
+            openez.db.run(db, "INSERT OR REPLACE INTO parsed_documents (document_id, content_hash, symbols, imports, calls, called_identifiers, parser_version, parsed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                [.Text(r.text(0)), .Text(r.text(7)), .Text(p.code.symbols_json()), .Text(p.code.imports_json()), .Text(p.code.calls_json()), .Text(p.code.called_json()), .Text(p.version.clone()), .Int(openez.clock.now_ms())])?
+            p.code
+        }
+        files.add(openez.resolve.File { path, language: r.text(2), document: r.text(0), code })
+    }
+    files
+}
+
+/// `static_method` only matters while calls are resolved.
+fn public_kind(kind: str) -> str { match kind { "static_method" => "method", "static_function" => "function", _ => kind.clone() } }
+
+fn nodes(db: openez.db.Db, files: openez.resolve.Files) -> Graph needs { openez.db.Sqlite } fails { openez.Fail } {
+    // The chunk of each symbol, by name alone and by name and line; the last part of a split one.
+    let chunks = Map.new<str, str>()
+    for r in openez.db.rows(db, "SELECT document_id, id, json_extract(metadata, '$$.symbolName'), coalesce(json_extract(metadata, '$$.symbolStartLine'), json_extract(metadata, '$$.startLine')) FROM chunks WHERE json_valid(metadata) AND json_extract(metadata, '$$.symbolName') != '' ORDER BY chunk_index", [])? {
+        chunks.insert("${r.text(0)} ${r.text(2)}", r.text(1))
+        if r.int(3) is .Some(line) { chunks.insert("${r.text(0)} ${r.text(2)}\n$line", r.text(1)) }
+    }
+    let g = Graph { nodes: [], edges: [], known: Map.new(), starts: [] }
+    for f in files.list {
+        if f.language == "go" && "/${f.path}/".contains("/vendor/") { g.starts.push(.None); continue }
+        g.starts.push(.Some(g.nodes.len()))
+        let path = openez.chunks.quoted(f.path)
+        let language = openez.chunks.quoted(f.language)
+        g.nodes.push(Node { kind: "file", label: f.path.clone(), source: .Some(f.document.clone()), meta: "{\"path\":$path,\"language\":$language}" })
+        for s in f.code.symbols {
+            let at_line = chunks.lookup_str("${f.document} ${s.name}\n${s.first}")
+            let meta = "{\"symbolType\":${openez.chunks.quoted(public_kind(s.kind))},\"filePath\":$path,\"language\":$language,\"parser\":\"cached\""
+            for i in 0..s.decorators.len() { meta.push("${if i == 0 { ",\"decorators\":[" } else { "," }}${openez.chunks.quoted(s.decorators[i])}") }
+            meta.push(if s.decorators.is_empty() { "}" } else { "]}" })
+            g.nodes.push(Node { kind: "symbol", label: s.name.clone(), source: if at_line is .Some(_) { at_line } else { chunks.lookup_str("${f.document} ${s.name}") }, meta })
+        }
+    }
+    g
+}
+
+/// Puts the graph in place of the old one, unless a later build already did.
+fn write(db: openez.db.Db, g: Graph, epoch: i64) -> bool needs { openez.db.Sqlite, std.sys.Clock, std.sys.Random } fails { openez.Fail } {
+    openez.store.bulk_mode(db, true)?
+    defer { let _ = try openez.store.bulk_mode(db, false) }
+    // Every edge joins two nodes of `g`, so checking each key would only cost time.
+    openez.db.run(db, "PRAGMA foreign_keys = OFF", [])?
+    defer { let _ = try openez.db.run(db, "PRAGMA foreign_keys = ON", []) }
+    let newest = true
+    openez.store.transaction(db) {
+        let last = openez.store.meta(db, "graph_build_epoch")?
+        if (std.num.parse_u64(last) ?? 0).to_i64() > epoch { newest = false; return }
+        openez.store.replace_graph(db) {
+            let now = openez.clock.now()
+            let next = openez.clock.ids()?
+            let ids: Vec<str> = []
+            let node = openez.db.prepare(db, "INSERT INTO graph_nodes (id, type, label, ref_id, metadata, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)")?
+            defer node.close()
+            for n in g.nodes {
+                let id = next.next()
+                let source: openez.db.Arg = if n.source is .Some(s) { .Text(s.clone()) } else { .Null }
+                let _ = node.run([.Text(id.clone()), .Text(n.kind.clone()), .Text(n.label.clone()), source, .Text(n.meta.clone()), .Text(now.clone())])?
+                ids.push(id)
+            }
+            let edge = openez.db.prepare(db, "INSERT INTO graph_edges (id, from_node_id, to_node_id, type, weight, metadata, created_at) VALUES (?, ?, ?, ?, 1, ?, ?)")?
+            defer edge.close()
+            for e in g.edges {
+                let meta = if e.kind != .Calls { e.meta.clone() } else if e.overloads < 2 { "{\"heuristic\":true,\"confidence\":\"low\"}" }
+                    else { "{\"heuristic\":true,\"confidence\":\"low\",\"overloads\":${e.overloads}}" }
+                let _ = edge.run([.Text(next.next()), .Text(ids[e.from].clone()), .Text(ids[e.to].clone()), .Text(e.kind.name()), .Text(meta), .Text(now.clone())])?
+            }
+        }?
+        openez.store.set_meta(db, "graph_build_epoch", "$epoch")?
+    }?
+    newest
+}
+
+// ── State ──
+
+/// The right to build the graph of a workspace.
+struct Claim { reg: openez.db.Db, id: str, owner: str, epoch: i64, renewed_ms: i64 }
+
+/// Keeps the claim alive, at most every 10 seconds. A lost one shows when the build is reported.
+fn Claim.renew(mut c: Claim) needs { openez.db.Sqlite, std.sys.Clock } fails { openez.Fail } {
+    let ms = openez.clock.now_ms()
+    if ms - c.renewed_ms < RENEW_MS { return }
+    c.renewed_ms = ms
+    let _ = c.set("graph_lease_expires_at = ?", [.Text(openez.clock.in_seconds(LEASE_SECONDS))])?
+}
+
+/// Changes the workspace's entry while the claim holds, and `when` too; false when they do not.
+fn Claim.set(c: Claim, columns: str, values: [openez.db.Arg], when: str = "true") -> bool needs { openez.db.Sqlite, std.sys.Clock } fails { openez.Fail } {
+    let args: Vec<openez.db.Arg> = []
+    for v in values { args.push(v.clone()) }
+    args.push(.Text(openez.clock.now()))
+    args.push(.Text(c.id.clone()))
+    args.push(.Text(c.owner.clone()))
+    openez.db.change(c.reg, "UPDATE workspaces SET $columns, updated_at = ? WHERE id = ? AND graph_status = 'running' AND graph_build_owner = ? AND $when", args)? > 0
+}
+
+/// Builds the graph unless it already matches the index, and waits when another process is at it.
+pub fn ensure(reg: openez.workspace.Registry, id: str)
+    needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { openez.Fail } {
+    let deadline = openez.clock.now_ms() + GIVE_UP_MS
+    while openez.clock.now_ms() < deadline {
+        let entry = openez.db.rows(reg.db, "SELECT root_path, index_generation, graph_status = 'completed' AND graph_generation = index_generation FROM workspaces WHERE id = ?", [.Text(id.clone())])?
+        if entry.is_empty() { fail openez.Fail { message: "Workspace '$id' not found" } }
+        if (entry[0].int(2) ?? 0) == 1 { return }
+        let owner = openez.clock.new_id()?
+        let now = openez.clock.now()
+        let claimed = openez.db.rows(reg.db, "UPDATE workspaces SET graph_status = 'running', graph_build_owner = ?, graph_build_epoch = graph_build_epoch + 1, graph_lease_expires_at = ?, updated_at = ? WHERE id = ? AND (graph_status != 'running' OR graph_lease_expires_at IS NULL OR graph_lease_expires_at < ?) RETURNING graph_build_epoch",
+            [.Text(owner.clone()), .Text(openez.clock.in_seconds(LEASE_SECONDS)), .Text(now.clone()), .Text(id.clone()), .Text(now)])?
+        if !claimed.is_empty() {
+            let c = Claim { reg: reg.db, id: id.clone(), owner, epoch: claimed[0].int(0) ?? 0, renewed_ms: openez.clock.now_ms() }
+            let done = try { build(reg, entry[0].text(0), entry[0].int(1) ?? 0, mut c)? } catch {
+                openez.Fail { message } => {
+                    let failed = try { c.set("graph_status = 'failed', last_error = ?, graph_build_owner = NULL, graph_lease_expires_at = NULL", [.Text(message.clone())])? } catch { openez.Fail { .. } => true }
+                    if failed { fail openez.Fail { message } }
+                    false
+                }
+            }
+            if done { return }
+            // The index moved on meanwhile, or another process took over: start again.
+            let _ = c.set("graph_status = 'pending', graph_build_owner = NULL, graph_lease_expires_at = NULL", [])?
+        }
+        std.sys.Clock.sleep(std.time.millis(POLL_MS))
+    }
+    fail openez.Fail { message: "Timed out waiting for graph build for workspace '$id'" }
+}
+
+/// One build. True when the graph is in place and still matches the index.
+fn build(reg: openez.workspace.Registry, root: str, generation: i64, mut c: Claim) -> bool
+    needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { openez.Fail } {
+    let db = openez.store.open(root, false)?
+    defer openez.db.close(db)
+    let files = load(reg, db, root, mut c)?
+    let g = nodes(db, files)?
+    let links = Links.new(files)
+    connect(files, openez.workspace.max_code_bytes(reg)?, mut links, mut g, mut c)?
+    if !write(db, g, c.epoch)? { return false }
+    c.set("graph_status = 'completed', graph_generation = ?, node_count = ?, edge_count = ?, last_graph_built_at = ?, last_error = '', graph_build_owner = NULL, graph_lease_expires_at = NULL",
+        [.Int(generation), .Int(g.nodes.len().to_i64()), .Int(g.edges.len().to_i64()), .Text(openez.clock.now())], "index_generation = $generation")?
+}

@@ -1,0 +1,422 @@
+/// What the dashboard knows, and what happens on a click or an answer. It cannot reach the network itself: requests
+/// go into `Model.out`, the page's script carries them to the API and hands the answers to `Model.receive`.
+namespace dashboard
+
+pub enum Msg {
+    /// To an address of the dashboard, such as `/documents?page=2`.
+    Go(str),
+    /// Keeps a value of the page: a field's text, an open dialog, a choice.
+    Set(str, str),
+    /// Asks the server to do something, about an id where it needs one.
+    Do(Task, str),
+    Copy(str),
+    Theme,
+    Picture(Move),
+}
+
+@derive(Copy, Eq) pub enum Task { Index, Pin, Unpin, Remove, Create, Validate, Query, AddNote, RemoveNote, Save }
+
+struct Ask { method: str, path: str }
+
+/// Text areas and the password field are real page elements in a `slot`; these are their ids.
+const PICTURE: u32 = 1
+const QUESTION: u32 = 2
+const NOTE: u32 = 3
+const INCLUDE: u32 = 4
+const EXCLUDE: u32 = 5
+const API_KEY: u32 = 6
+const SLOTS: [str; 7] = ["", "", "query.text", "note.content", "new.include", "new.exclude", "set.openai_api_key"]
+
+const PAGE_SIZE: u64 = 10
+
+pub struct Model {
+    pub path: str,
+    query: Map<str, str>,
+    /// Answers to GET requests by address, kept while a newer one is on its way.
+    data: Map<str, std.json.Value>,
+    /// Why a request failed, by `METHOD /address`.
+    failed: Map<str, str>,
+    asked: Map<u64, Ask>,
+    last: u64,
+    form: Map<str, str>,
+    pub out: Vec<str>,
+    pub light: bool,
+    /// Minutes to subtract from UTC from each moment on, in milliseconds.
+    zone: Vec<(i64, i64)>,
+    pub picture: Picture,
+    letters: Letters,
+}
+
+pub fn Model.new() -> Model {
+    Model { path: "", query: Map.new(), data: Map.new(), failed: Map.new(), asked: Map.new(), last: 0, form: Map.new(), out: [], light: false, zone: [], picture: Picture.new(), letters: Letters { widths: [] } }
+}
+
+fn object(write: (mut std.json.Writer) -> ()) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    write(mut w)
+    w.end_object()
+    w.finish()
+}
+
+fn encoded(s: str) -> str { let out = ""; std.url.encode_component(mut out, s); out }
+
+/// `raw` with its `%20`s read, or as it is when they make no sense.
+fn decoded(raw: str) -> str { let out = ""; try { std.url.decode_component(raw, mut out)?; out } catch { std.Malformed { .. } => raw.clone() } }
+
+// ── Reading ──
+
+fn Model.text(s: Model, key: str) -> str { s.form.lookup_str(key) ?? "" }
+fn Model.of(s: Model, name: str) -> str { s.query.lookup_str(name) ?? "" }
+fn Model.page(s: Model) -> u64 { std.num.max(std.num.parse_u64(s.of("page")) ?? 1, 1) }
+fn Model.error(s: Model, request: str) -> str { s.failed.lookup_str(request) ?? "" }
+fn Model.busy(s: Model, method: str, path: str) -> bool { s.asked.values().any { a => a.method == method && a.path == path } }
+/// The answer from an address, once there is one.
+fn Model.got(s: Model, path: str) -> Option<std.json.Value> { s.data.lookup_str(path) }
+
+fn text(v: std.json.Value, key: str) -> str { match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" } }
+fn number(v: std.json.Value, key: str) -> i64 { match v.get_view(key) { .Some(x) => x.as_i64() ?? 0, .None => 0 } }
+fn part(v: std.json.Value, key: str) -> std.json.Value { try { v.get(key)? } catch { std.NotFound { .. } => .Null } }
+fn yes(v: std.json.Value, key: str) -> bool { match v.get_view(key) { .Some(x) => x.as_bool() ?? false, .None => false } }
+fn item(v: std.json.Value, i: u64) -> std.json.Value { try { v.at(i)? } catch { std.NotFound { .. } => .Null } }
+fn words(v: std.json.Value, key: str) -> Vec<str> { let list = part(v, key); [item(list, i).as_str() ?? "" for i in 0..list.len()] }
+
+// ── Addresses ──
+
+/// The workspace an address is about: `/workspaces/ID` or `/workspaces/ID/graph`.
+fn Model.workspace(s: Model) -> str {
+    let rest = s.path.strip_prefix("/workspaces/") ?? return ""
+    let id = rest.strip_suffix("/graph") ?? rest
+    if id == "new" || id.contains("/") { return "" }
+    decoded(id)
+}
+
+fn place(id: str) -> str { "/workspaces/${encoded(id)}" }
+
+/// The address of a page of the picture; what is usual stays out of it.
+fn picture_address(id: str, full: bool, focus: str, far: bool) -> str {
+    let parts: Vec<str> = []
+    if full { parts.push("view=full") }
+    if !focus.is_empty() { parts.push("focus=${encoded(focus)}") }
+    if !focus.is_empty() && far { parts.push("depth=2") }
+    "${place(id)}/graph${if parts.is_empty() { "" } else { "?" }}${std.text.join(parts, "&")}"
+}
+
+/// Where the picture's nodes and edges come from.
+fn Model.picture_source(s: Model) -> str {
+    let id = s.workspace()
+    let focus = s.of("focus")
+    if focus.is_empty() { return "/api${place(id)}/graph?view=${if s.of("view") == "full" { "full" } else { "files" }}" }
+    "/api${place(id)}/graph/focus?node=${encoded(focus)}&depth=${if s.of("depth") == "2" { "2" } else { "1" }}"
+}
+
+fn Model.list_source(s: Model, name: str) -> str { "/api/$name?limit=$PAGE_SIZE&offset=${(s.page() - 1) * PAGE_SIZE}" }
+
+fn Model.notes_source(s: Model) -> str {
+    let q = std.text.trim(s.text("notes.q"))
+    if q.is_empty() { s.list_source("memories") } else { "/api/memories?q=${encoded(q)}&limit=100" }
+}
+
+fn metrics_source(id: str) -> str { if id.is_empty() { "/api/metrics" } else { "/api/metrics?workspaceId=${encoded(id)}" } }
+
+/// What the page at the current address shows.
+fn Model.sources(s: Model) -> Vec<str> {
+    let id = s.workspace()
+    if !id.is_empty() {
+        if s.path.ends_with("/graph") { return ["/api${place(id)}", s.picture_source()] }
+        return ["/api${place(id)}", metrics_source(id)]
+    }
+    match s.path {
+        "/" => ["/api/dashboard"],
+        "/workspaces" => ["/api/workspaces"],
+        "/benchmark" => [metrics_source(s.of("workspaceId")), "/api/workspaces"],
+        "/documents" => [s.list_source("documents")],
+        "/memories" => [s.notes_source()],
+        "/changelog" => ["/api/changelog"],
+        "/settings" => ["/api/settings/embedding", "/api/settings/env"],
+        _ => [],
+    }
+}
+
+// ── Asking ──
+
+fn Model.ask(mut s: Model, method: str, path: str, body: str) {
+    if method == "GET" && s.busy(method, path) { return }
+    s.last += 1
+    let id = s.last
+    let _ = s.failed.remove("$method $path")
+    let _ = s.asked.put(id, Ask { method: method.clone(), path: path.clone() })
+    s.out.push(object { w => w.field_u64("id", id); w.field_str("method", method); w.field_str("path", path); if !body.is_empty() { w.field_str("body", body) } })
+}
+
+fn Model.load(mut s: Model) { for path in s.sources() { s.ask("GET", path, "") } }
+
+/// Tells the page what to put into a slot once the slot is on the screen.
+fn Model.fill(mut s: Model, slot: u32, label: str, hint: str, value: str) {
+    let _ = s.form.put(SLOTS[slot.to_u64()].clone(), value.clone())
+    s.out.push(object { w => w.field_u64("slot", slot.to_u64()); w.field_bool("secret", slot == API_KEY); w.field_str("label", label); w.field_str("hint", hint); w.field_str("value", value) })
+}
+
+const DEFAULT_INCLUDE: str = "src/**/*.{ts,tsx,js,jsx}\napp/**/*.{ts,tsx}\npages/**/*.{ts,tsx}\nlib/**/*.{ts,tsx}\n**/*.md"
+const DEFAULT_EXCLUDE: str = "node_modules/**\n**/node_modules/**\n.next/**\ndist/**\nbuild/**\n.git/**\ncoverage/**\n**/.turbo/**"
+
+/// Opens an address: `/documents?page=2`.
+fn Model.open(mut s: Model, address: str) {
+    let cut = address.find("?") ?? address.len()
+    let path = address[..cut].clone()
+    if path.len() > 1 && path.ends_with("/") { path = path[..path.len() - 1].clone() }
+    let fresh = path != s.path
+    s.path = path
+    s.query = Map.new()
+    if cut < address.len() {
+        let rest = address[cut + 1..].clone()
+        for pair in rest.split("&") {
+            let at = pair.find("=") ?? pair.len()
+            let raw = if at < pair.len() { pair[at + 1..].clone().replace("+", " ") } else { "" }
+            let _ = s.query.put(pair[..at].clone(), decoded(raw))
+        }
+    }
+    if fresh {
+        s.form = Map.new()
+        s.failed = Map.new()
+        let _ = s.data.remove("/api/query")
+        if s.path == "/query" {
+            let _ = s.form.put("query.workspace", s.of("workspaceId"))
+            s.fill(QUESTION, "Query", "login session flow, auth design, createSession", "")
+        }
+        if s.path == "/workspaces/new" {
+            s.fill(INCLUDE, "Include patterns", "", DEFAULT_INCLUDE)
+            s.fill(EXCLUDE, "Exclude patterns", "", DEFAULT_EXCLUDE)
+        }
+    }
+    if s.path.ends_with("/graph") { s.picture.clear() }
+    s.load()
+    s.show_picture()
+}
+
+/// Hands the picture its nodes when their answer is here.
+fn Model.show_picture(mut s: Model) {
+    if !s.path.ends_with("/graph") || s.workspace().is_empty() { return }
+    let from = s.picture_source()
+    if s.picture.from == from || s.busy("GET", from) { return }
+    if s.data.get_view(from) is .Some(v) { s.picture.show(from, v) }
+}
+
+/// The settings form starts from what is saved.
+fn Model.start_settings(mut s: Model) {
+    let .Some(c) = s.got("/api/settings/embedding") else { return }
+    let stored = text(c, "openaiApiKey") == "****"
+    for (field, key) in [("provider", "provider"), ("openai_base_url", "openaiBaseUrl"), ("openai_model", "openaiModel"), ("ollama_base_url", "ollamaBaseUrl"), ("ollama_model", "ollamaModel"), ("local_model", "localModel")] { let _ = s.form.put("set.$field", text(c, key)) }
+    s.fill(API_KEY, "API key", if stored { "•••• (stored, type to replace)" } else { "sk-..." }, "")
+}
+
+fn lines(s: str) -> Vec<str> { [std.text.trim(l).clone() for l in s.split("\n") if !std.text.trim(l).is_empty()] }
+fn write_list(mut w: std.json.Writer, name: str, list: Vec<str>) { w.key(name); w.begin_array(); for x in list { w.str(x) }; w.end_array() }
+
+/// What of the settings form differs from what is saved.
+fn Model.changes(s: Model) -> str {
+    let .Some(c) = s.got("/api/settings/embedding") else { return "{}" }
+    let provider = s.text("set.provider")
+    object { w =>
+        if provider != text(c, "provider") { w.field_str("embedding.provider", provider) }
+        for (field, key) in [("openai_base_url", "openaiBaseUrl"), ("openai_model", "openaiModel"), ("ollama_base_url", "ollamaBaseUrl"), ("ollama_model", "ollamaModel"), ("local_model", "localModel")] {
+            let value = s.text("set.$field")
+            if field.starts_with(provider) && value != text(c, key) { w.field_str("embedding.$field", value) }
+        }
+        if provider == "openai" && !s.text("set.openai_api_key").is_empty() { w.field_str("embedding.openai_api_key", s.text("set.openai_api_key")) }
+    }
+}
+
+fn Model.start(mut s: Model, task: Task, id: str) {
+    match task {
+        .Index => s.ask("POST", "/api${place(id)}/index", "{\"mode\":\"full\"}"),
+        .Pin => s.ask("PATCH", "/api${place(id)}/pin", "{\"pinned\":true}"),
+        .Unpin => s.ask("PATCH", "/api${place(id)}/pin", "{\"pinned\":false}"),
+        .Remove => s.ask("DELETE", "/api${place(id)}", ""),
+        .RemoveNote => s.ask("DELETE", "/api/memories/${encoded(id)}", ""),
+        .Validate => { let path = s.text("new.path"); if !std.text.trim(path).is_empty() { s.ask("POST", "/api/validate-path", object { w => w.field_str("rootPath", path) }) } }
+        .Create => {
+            let name = s.text("new.name")
+            let good = !name.is_empty() && std.bytes.of_str(name).view_of().all { b => std.text.is_ascii_alpha(b) || std.text.is_ascii_digit(b) || b == '-' || b == '_' }
+            if !good { let _ = s.failed.put("POST /api/workspaces", "The name takes letters, numbers, hyphens and underscores only."); return }
+            if std.text.trim(s.text("new.path")).is_empty() { let _ = s.failed.put("POST /api/workspaces", "Enter the project's folder."); return }
+            let include = lines(s.text("new.include"))
+            let exclude = lines(s.text("new.exclude"))
+            let body = object { w =>
+                w.field_str("name", name)
+                w.field_str("rootPath", s.text("new.path"))
+                write_list(mut w, "includeGlobs", if include.is_empty() { lines(DEFAULT_INCLUDE) } else { include })
+                write_list(mut w, "excludeGlobs", if exclude.is_empty() { lines(DEFAULT_EXCLUDE) } else { exclude })
+            }
+            s.ask("POST", "/api/workspaces", body)
+        }
+        .Query => { let body = object { w => w.field_str("workspaceId", std.text.trim(s.text("query.workspace"))); w.field_str("query", std.text.trim(s.text("query.text"))) }; let _ = s.data.remove("/api/query"); s.ask("POST", "/api/query", body) }
+        .AddNote => {
+            let title = std.text.trim(s.text("note.title")).clone()
+            let content = std.text.trim(s.text("note.content")).clone()
+            if title.is_empty() || content.is_empty() { let _ = s.failed.put("POST /api/memories", "Title and content are required"); return }
+            let tags = [std.text.trim(x).clone() for x in s.text("note.tags").split(",") if !std.text.trim(x).is_empty()]
+            s.ask("POST", "/api/memories", object { w => w.field_str("title", title); w.field_str("content", content); write_list(mut w, "tags", tags) })
+        }
+        .Save => { let body = s.changes(); if body != "{}" { let _ = s.form.remove("set.saved"); s.ask("PUT", "/api/settings/embedding", body) } }
+    }
+}
+
+// ── Answers ──
+
+fn message(status: u32, body: str) -> str {
+    let said = try { text(std.json.Value.parse(body)?, "error") } catch { std.json.Bad { .. } => "" }
+    if !said.is_empty() { said } else if status == 0 { body.clone() } else { "API error: $status" }
+}
+
+/// Takes the answer to request `id`; status 0 means that there was none, and `body` says why.
+pub fn Model.receive(mut s: Model, id: u64, status: u32, body: str) {
+    let .Some(a) = s.asked.remove(id) else { return }
+    let request = "${a.method} ${a.path}"
+    let answer: Option<std.json.Value> = if status >= 200 && status < 300 { try { .Some(std.json.Value.parse(body)?) } catch { std.json.Bad { .. } => .None } } else { .None }
+    let .Some(v) = answer else { let _ = s.failed.put(request, message(status, body)); return }
+    if a.method == "GET" {
+        let first = s.data.get_view(a.path) is .None
+        let _ = s.data.put(a.path.clone(), v)
+        // The overview does not say up front whose savings it shows.
+        if a.path == "/api/dashboard" { s.ask("GET", metrics_source(text(part(s.data.lookup_str(a.path) ?? .Null, "workspace"), "id")), "") }
+        if a.path == "/api/settings/embedding" && (first || s.text("set.provider").is_empty()) { s.start_settings() }
+        s.show_picture()
+        return
+    }
+    if v.get_view("success") is .Some(x) && x.as_bool() == .Some(false) { let why = text(v, "error"); let _ = s.failed.put(request, if why.is_empty() { "That did not work" } else { why }); return }
+    match a.path {
+        "/api/workspaces" => { s.go(place(text(part(v, "workspace"), "id"))); return }
+        "/api/validate-path" => { let _ = s.form.put("new.valid", if yes(v, "valid") { "yes" } else { text(v, "error") }); return }
+        "/api/query" => { let _ = s.data.put("/api/query", v); return }
+        "/api/settings/embedding" => { let _ = s.data.remove("/api/settings/embedding"); let _ = s.form.put("set.saved", "yes") }
+        _ => {}
+    }
+    if a.method == "DELETE" && a.path.starts_with("/api/workspaces/") {
+        // A folder that could not be deleted stays on the screen until the user has read about it.
+        let report = part(v, "report")
+        let warnings = words(report, "warnings")
+        if report != .Null && (!yes(report, "dataDirRemoved") || !warnings.is_empty()) {
+            let _ = s.form.put("remove.kept", if yes(report, "dataDirRemoved") { "no" } else { "yes" })
+            let _ = s.form.put("remove.warnings", std.text.join(warnings, "\n"))
+        } else { let _ = s.form.remove("remove"); }
+    }
+    if a.path.starts_with("/api/memories") { let _ = s.form.remove("note"); }
+    s.load()
+}
+
+/// To another address, which the browser's own back button knows too.
+fn Model.go(mut s: Model, address: str) {
+    s.out.push(object { w => w.field_str("go", address) })
+    s.open(address)
+}
+
+pub fn on(mut s: Model, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move m {
+        .Go(address) => s.go(address),
+        .Do(task, id) => s.start(task, id),
+        .Copy(what) => s.out.push(object { w => w.field_str("copy", what) }),
+        .Theme => { s.light = !s.light; let light = s.light; s.out.push(object { w => w.field_str("theme", if light { "light" } else { "dark" }) }) }
+        .Picture(change) => {
+            s.picture.on(change)
+            let to = s.picture.wanted.clone()
+            if !to.is_empty() { s.picture.wanted = ""; let id = s.workspace(); s.go(picture_address(id, s.of("view") == "full", to, s.of("depth") == "2")) }
+        }
+        .Set(key, value) => {
+            let _ = s.form.put(key.clone(), value)
+            match key {
+                "note" => { if s.text("note") == "new" { let _ = s.form.remove("note.title"); let _ = s.form.remove("note.tags"); let _ = s.failed.remove("POST /api/memories"); s.fill(NOTE, "Content", "Describe the technical decision or note...", "") } }
+                "notes.q" => s.load(),
+                "new.path" => { let _ = s.form.remove("new.valid"); }
+                "remove" => { let _ = s.form.remove("remove.warnings"); let _ = s.form.remove("remove.kept"); }
+                _ => { if key.starts_with("set.") { let _ = s.form.remove("set.saved"); let _ = s.failed.remove("PUT /api/settings/embedding"); } }
+            }
+        }
+    }
+    cmds
+}
+
+// ── What the page's script tells ──
+
+pub const ADDRESS: u32 = 1
+pub const SLOT: u32 = 2
+pub const SETUP: u32 = 3
+pub const LETTER_WIDTHS: u32 = 4
+
+pub fn Model.told(mut s: Model, kind: u32, id: u64, status: u32, body: str) {
+    match kind {
+        0 => s.receive(id, status, body),
+        ADDRESS => s.open(body),
+        SLOT => { if id < SLOTS.len() { let key = SLOTS[id].clone(); let _ = s.form.put(key, body.clone()); if id == API_KEY.to_u64() { let _ = s.form.remove("set.saved"); } } }
+        SETUP => {
+            let v = try { std.json.Value.parse(body)? } catch { std.json.Bad { .. } => return }
+            s.light = yes(v, "light")
+            let list = part(v, "zone")
+            s.zone = [(item(item(list, i), 0).as_i64() ?? 0, item(item(list, i), 1).as_i64() ?? 0) for i in 0..list.len()]
+            s.ask("GET", "/api/update", "")
+        }
+        LETTER_WIDTHS => { s.letters = Letters.read(body) }
+        _ => {}
+    }
+}
+
+// ── Times ──
+
+fn digits(iso: str, from: u64, to: u64) -> i64 { std.num.parse_i64(iso[from..to]) ?? -1 }
+fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Milliseconds since 1970 of `2026-12-25T13:20:30.123Z`.
+fn moment(iso: str) -> Option<i64> {
+    if iso.len() < 19 { return .None }
+    let (y, m, d) = (digits(iso, 0, 4), digits(iso, 5, 7), digits(iso, 8, 10))
+    if y < 0 || m < 1 || d < 1 { return .None }
+    // Days from the civil calendar, with years that start in March.
+    let year = if m <= 2 { y - 1 } else { y }
+    let of_year = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1
+    let days = year * 365 + year / 4 - year / 100 + year / 400 + of_year - 719468
+    .Some(((days * 24 + digits(iso, 11, 13)) * 60 + digits(iso, 14, 16)) * 60000 + digits(iso, 17, 19) * 1000 + (if iso.len() >= 23 { digits(iso, 20, 23) } else { 0 }))
+}
+
+/// `Dec 25, 01:20 PM` on the user's clock.
+fn Model.when(s: Model, iso: str) -> str {
+    let .Some(ms) = moment(iso) else { return "—" }
+    let shift: i64 = 0
+    for (from, minutes) in s.zone { if from <= ms { shift = minutes } }
+    let at = ms / 60000 - shift
+    let z = at / 1440 + 719468
+    let of_era = z % 146097
+    let years = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+    let of_year = of_era - (365 * years + years / 4 - years / 100)
+    let mp = (5 * of_year + 2) / 153
+    let day = of_year - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let hour = at % 1440 / 60
+    let names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    "${names[(month - 1).to_u64()]} $day, ${two(if hour % 12 == 0 { 12 } else { hour % 12 })}:${two(at % 60)} ${if hour < 12 { "AM" } else { "PM" }}"
+}
+
+fn duration(start: str, end: str) -> str {
+    let (.Some(a), .Some(b)) = (moment(start), moment(end)) else { return "Running..." }
+    let ms = b - a
+    if ms < 1000 { "<1s" } else if ms < 60000 { "${(ms + 500) / 1000}s" } else { "${(ms + 30000) / 60000}m ${(ms % 60000 + 500) / 1000}s" }
+}
+
+test "times are shown on the user's clock" {
+    let s = Model.new()
+    assert(moment("1970-01-01T00:00:00.000Z") == .Some(0))
+    assert(moment("2026-12-25T13:20:30.123Z") == .Some(1798204830123))
+    assert(s.when("2026-12-25T13:20:30.123Z") == "Dec 25, 01:20 PM")
+    s.zone = [(0, 0), (1798000000000, -420)]
+    assert(s.when("2026-12-25T17:20:30.123Z") == "Dec 26, 12:20 AM")
+    assert(s.when("2024-02-29T00:05:00.000Z") == "Feb 29, 12:05 AM")
+    assert(s.when("") == "—")
+}
+
+test "an address opens its page and asks for what it shows" {
+    let s = Model.new()
+    s.told(ADDRESS, 0, 0, "/workspaces/a%20b/graph?focus=x%2Fy&depth=2")
+    assert(s.workspace() == "a b")
+    assert(s.out[1].contains("/api/workspaces/a%20b/graph/focus?node=x%2Fy&depth=2"))
+    s.receive(1, 0, "no connection")
+    assert(s.error("GET /api/workspaces/a%20b") == "no connection")
+}

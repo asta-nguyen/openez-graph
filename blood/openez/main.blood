@@ -1,0 +1,46 @@
+/// The openez command.
+namespace openez
+
+fn run(args: [str]) -> u8
+    needs { openez.db.Sqlite, openez.tree.Ts, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    for a in args {
+        if a == "--" { break }
+        if a == "--version" || a.starts_with("-V") { openez.command.print(openez.index.VERSION); return 0 }
+    }
+    let command = match openez.command.pick("", args) { .Ok(name) => name, .Err(status) => return status }
+    let full: Vec<str> = [command.clone()]
+    for a in args[1..] { full.push(a.clone()) }
+    let status = dispatch(command, args, full)
+    if status != 1 { openez.release.notice(command, args) }
+    status
+}
+
+fn dispatch(command: str, args: [str], full: Vec<str>) -> u8
+    needs { openez.db.Sqlite, openez.tree.Ts, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    match command {
+        "query" | "callers" | "callees" | "outline" | "context" | "report" | "routes" => openez.cmd_query.run(full),
+        "impact" | "tests" | "path" => openez.cmd_impact.run(full),
+        "diff" => openez.cmd_diff.run(args[1..]),
+        "setup" => openez.cmd_setup.setup(args[1..]),
+        "uninstall" => openez.cmd_setup.uninstall(args[1..]),
+        "embed" => openez.embed.run(args[1..]),
+        "doctor" => openez.cmd_doctor.run(args[1..]),
+        "upgrade" => openez.release.upgrade(args[1..]),
+        "serve" => openez.cmd_serve.run(args[1..]),
+        "init" | "index" | "reindex" | "status" | "watch" | "list" | "remove" | "prune" => openez.cmd_workspace.run(command, args[1..]),
+        "config" | "memory" | "hook" => match openez.command.pick(command, args[1..]) {
+            .Ok(name) => match command {
+                "config" => openez.cmd_config.run(name, args[2..]),
+                "memory" => openez.cmd_memory.run(name, args[2..]),
+                _ => openez.hook.run(name, args[2..]),
+            },
+            .Err(status) => status,
+        },
+        _ => { std.sys.Stdio.eprintln("Error: 'openez $command' is not in this version yet"); 1 }
+    }
+}
+
+pub fn main() -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let args = std.os.args()
+    provide { openez.db.Sqlite, openez.tree.Ts, std.tasks.PoolTasks } { run(args) }
+}

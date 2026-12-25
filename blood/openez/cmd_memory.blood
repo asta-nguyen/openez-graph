@@ -1,0 +1,88 @@
+/// `openez memory list` and `memory rm`: see and delete the notes agents saved.
+namespace openez.cmd_memory
+
+/// One line of note text, safe to print: no control characters or escape codes an agent may have
+/// stored, no invisible or text-reversing marks, and cut with `…` when it is long.
+fn line(text: str, most: u64) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        let c: u32 = d.c
+        if c < 0x20 || (c >= 0x7F && c <= 0x9F) { out.push(" ") }
+        else if !((c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x2069) || c == 0xFEFF) { out.push(text[i..i + d.len]) }
+        i = i + d.len
+    }
+    let flat = openez.text.trim(openez.text.collapse(out))
+    if openez.text.js_len(flat) <= most { return flat }
+    "${openez.text.trim(openez.text.js_cut(flat, most - 1))}…"
+}
+
+fn workspace_of(reg: openez.workspace.Registry, a: openez.command.Args) -> openez.workspace.Workspace
+    needs { openez.db.Sqlite, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { openez.Fail } {
+    let id = a.text("--workspace")
+    if !id.is_empty() {
+        if openez.registry.by_id(reg, id)? is .Some(e) { return e.workspace.clone() }
+        fail openez.Fail { message: "no registered workspace with id '$id'." }
+    }
+    let start = openez.workspace.absolute(a.given.lookup_str("--path") ?? ".")
+    if openez.workspace.find(reg, start)? is .Some(w) { return w.clone() }
+    fail openez.Fail { message: "$start is not in an OpenEZ workspace. Run 'openez init' there first." }
+}
+
+fn list(db: openez.db.Db, w: openez.workspace.Workspace, limit: u64, json: bool) needs { openez.db.Sqlite, std.sys.Stdio } fails { openez.Fail } {
+    let total = openez.memory.count(db)?
+    let notes = openez.memory.list(db, limit)?
+    if json {
+        openez.command.print(openez.json.of { o =>
+            o.begin_object()
+            o.field_str("workspaceId", w.id)
+            o.field_str("rootPath", w.root)
+            o.field_u64("total", total)
+            openez.memory.write_json(mut o, "memories", notes)
+            o.end_object()
+        })
+        return
+    }
+    if notes.is_empty() { openez.command.print("No memory notes in ${w.name} (${w.root})."); return }
+    let shown = if notes.len() < total { "${notes.len()} of $total" } else { "$total" }
+    let out: Vec<str> = ["$shown memory note${if total == 1 { "" } else { "s" }} in ${w.name} (${w.root}):"]
+    for n in notes {
+        let tags = if n.tags.is_empty() { "" } else { " [${line(std.text.join(n.tags, ", "), 60)}]" }
+        out.push("  ${n.id}  ${n.created[..std.num.min(n.created.len(), 10)]}  ${line(n.title, 80)}$tags")
+        out.push("      ${line(n.content, 100)}")
+    }
+    out.push("Delete a note with 'openez memory rm <id>'.")
+    openez.command.print(std.text.join(out, "\n"))
+}
+
+fn remove(db: openez.db.Db, w: openez.workspace.Workspace, id: str, json: bool) needs { openez.db.Sqlite, std.sys.Stdio } fails { openez.Fail } {
+    let gone = openez.memory.delete(db, id)?
+    if gone.is_empty() { fail openez.Fail { message: "no memory note '${line(id, 80)}' in ${w.name}. Run 'openez memory list' to see the ids." } }
+    if json {
+        openez.command.print(openez.json.of { o => o.begin_object(); o.field_str("workspaceId", w.id); openez.memory.write_json(mut o, "deleted", gone); o.end_object() })
+        return
+    }
+    let text = "Removed memory note ${gone[0].id}: ${line(gone[0].title, 80)}"
+    let earlier = gone.len() - 1
+    if earlier > 0 { text.push("\n  and $earlier earlier version${if earlier == 1 { "" } else { "s" }} it replaced: ${std.text.join([g.id.clone() for g in gone[1..]], ", ")}") }
+    openez.command.print(text)
+}
+
+/// `command` is "memory list" or "memory rm".
+pub fn run(command: str, args: [str]) -> u8 needs { openez.db.Sqlite, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let a = match openez.command.read(command, args) { .Ok(a) => a, .Err(status) => return status }
+    try {
+        let limit = if command == "memory list" { openez.command.positive(a.text("--limit"), "--limit", 1000000000)? } else { 0 }
+        let reg = openez.workspace.open_registry_write()?
+        defer openez.db.close(reg.db)
+        let w = workspace_of(reg, a)?
+        let db = openez.store.open(w.root)?
+        defer openez.db.close(db)
+        if command == "memory list" { list(db, w, limit, a.has("--json"))? } else { remove(db, w, a.words[0], a.has("--json"))? }
+        0
+    } catch {
+        openez.Fail { message } => openez.command.refuse(false, "error", message),
+        openez.command.Stop { message, .. } => openez.command.refuse(false, "error", message),
+    }
+}

@@ -1,0 +1,635 @@
+/// Ranked code search: the Blood port of `codeQuery` in `packages/core/src/retrieval.ts`.
+/// Text search, exact symbol names, file names and the call graph are fused by rank.
+namespace openez.query
+
+const TEXT_LIMIT: u64 = 20
+pub const FINAL_LIMIT: u64 = 10
+const SEEDS: u64 = 5
+const GRAPH_HOPS: i64 = 1
+const MAX_NEIGHBORS: u64 = 15
+const RRF_K: u64 = 60
+const MAX_EXACT_NODES: u64 = 5
+const MAX_DECORATED: i64 = 20
+const MAX_CARD_MEMBERS: u64 = 10
+const FILE_NAME_LIMIT: u64 = 10
+const COMMON_NAME_FILES: u64 = 2
+
+/// One chunk standing for its file.
+pub struct Hit { pub id: str, pub path: str, pub score: f64 }
+
+pub struct Source {
+    pub path: str,
+    pub start: Option<i64>,
+    pub end: Option<i64>,
+    pub score: f64,
+    pub reason: str,
+    pub lowered: bool = false,
+}
+
+pub struct Stale { pub path: str, pub deleted: bool }
+
+pub struct Answer {
+    pub text: str,
+    pub sources: Vec<Source>,
+    pub stale: Vec<Stale>,
+    pub card: Option<openez.graph.Card>,
+    pub candidates: u64,
+}
+
+// ── Questions about one symbol ──
+
+@derive(Copy, Eq)
+enum Asks { Symbol, Callers, Callees, Other }
+
+struct Question { reference: str, asks: Asks }
+
+fn one_of(word: str, options: [str]) -> bool {
+    for o in options { if o == word { return true } }
+    false
+}
+
+/// `[\w./\\@-]+\.[A-Za-z0-9+]+`: a file path with an extension.
+fn is_file_path(s: str) -> bool {
+    let dot = s.rfind(".") ?? return false
+    let stem = openez.text.all_bytes(s[..dot]) { b => openez.text.is_word(b) || b == '.' || b == '/' || b == '\\' || b == '@' || b == '-' }
+    let ext = openez.text.all_bytes(s[dot + 1..]) { b => b == '+' || (openez.text.is_word(b) && b != '_') }
+    stem && ext
+}
+
+/// `name`, `Type.member`, `Type::member`, `path#name` or `path:line`.
+fn is_reference(s: str) -> bool {
+    let colon = s.rfind(":") ?? 0
+    if colon > 0 && openez.text.is_digits(s[colon + 1..]) && is_file_path(s[..colon]) { return true }
+    let hash = s.find("#") ?? return openez.text.is_dotted_name(s)
+    is_file_path(s[..hash]) && openez.text.is_dotted_name(s[hash + 1..])
+}
+
+/// The symbol a query asks about directly ("X", "what calls X", "where is X defined"), if any.
+fn question(query: str) -> Option<Question> {
+    let q = openez.text.collapse(query)
+    if q.ends_with("?") { q = q[..q.len() - 1].clone() }
+    let w = q.split(" ")
+    let n = w.len()
+    if n == 1 {
+        let s = q.clone()
+        if s.starts_with("`") { s = s[1..].clone() }
+        if s.ends_with("`") { s = s[..s.len() - 1].clone() }
+        if s.ends_with("()") { s = s[..s.len() - 2].clone() }
+        return if is_reference(s) { .Some(Question { reference: s, asks: .Symbol }) } else { .None }
+    }
+    let low: Vec<str> = []
+    for x in w { low.push(openez.text.lower(x)) }
+    let last = w[n - 1].clone()
+
+    // "what|who|which <word> calls X"
+    let verb: u64 = if low[0] == "what" || low[0] == "who" { 1 }
+        else if low[0] == "which" && n > 2 && (openez.text.all_bytes(w[1]) { b => openez.text.is_word(b) }) { 2 }
+        else { 0 }
+    if verb > 0 && n == verb + 2 && is_reference(last) {
+        if one_of(low[verb], ["calls", "uses", "invokes"]) { return .Some(Question { reference: last, asks: .Callers }) }
+        if one_of(low[verb], ["extends", "implements", "subclasses"]) { return .Some(Question { reference: last, asks: .Other }) }
+    }
+    if verb > 0 && n == verb + 3 && low[verb] == "inherits" && low[verb + 1] == "from" && is_reference(last) {
+        return .Some(Question { reference: last, asks: .Other })
+    }
+    // "callers of X"
+    if n == 3 && low[1] == "of" && is_reference(last) {
+        if low[0] == "callers" { return .Some(Question { reference: last, asks: .Callers }) }
+        if low[0] == "callees" { return .Some(Question { reference: last, asks: .Callees }) }
+        if low[0] == "definition" { return .Some(Question { reference: last, asks: .Symbol }) }
+        if one_of(low[0], ["usages", "uses", "subclasses", "subtypes", "implementations", "implementers"]) {
+            return .Some(Question { reference: last, asks: .Other })
+        }
+    }
+    // "what does X call", "where is X defined"
+    if n >= 4 && is_reference(w[2]) {
+        let end = low[3].clone()
+        if low[0] == "what" && low[1] == "does" {
+            if n == 4 && one_of(end, ["call", "use", "invoke"]) { return .Some(Question { reference: w[2].clone(), asks: .Callees }) }
+            if n == 4 && one_of(end, ["do", "extend", "implement"]) { return .Some(Question { reference: w[2].clone(), asks: .Other }) }
+            if n == 5 && end == "inherit" && low[4] == "from" { return .Some(Question { reference: w[2].clone(), asks: .Other }) }
+        }
+        if n == 4 && low[0] == "where" && low[1] == "is" {
+            if one_of(end, ["defined", "declared"]) { return .Some(Question { reference: w[2].clone(), asks: .Symbol }) }
+            if one_of(end, ["used", "called"]) { return .Some(Question { reference: w[2].clone(), asks: .Other }) }
+        }
+    }
+    .None
+}
+
+// ── Search stages ──
+
+/// First hit of each path, at most `limit`.
+pub fn first_per_path(move hits: Vec<Hit>, limit: u64) -> Vec<Hit> {
+    let seen = Set.new<str>()
+    let out: Vec<Hit> = []
+    for h in move hits {
+        if out.len() < limit && seen.insert(h.path.clone()) { out.push(h) }
+    }
+    out
+}
+
+fn full_text(db: openez.db.Db, query: str, about_build: bool, limit: u64 = TEXT_LIMIT) -> Vec<Hit> needs { openez.db.Sqlite } fails { openez.Fail } {
+    let terms = openez.text.query_terms(query)
+    if terms.is_empty() { return [] }
+    let found = openez.db.rows(db, r#"SELECT chunks.id, documents.path,
+          bm25(chunks_fts, 0, 4, 3, 1.5, 2)
+            * CASE
+                WHEN documents.path GLOB '*.gen.*' THEN 0.5
+                WHEN ? AND (documents.path LIKE '%.csproj' OR documents.path LIKE '%.gradle'
+                  OR documents.path LIKE '%.xml') THEN 0.5
+                WHEN documents.path LIKE 'tests/%' OR documents.path LIKE '%/__tests__/%' OR documents.path GLOB '*.test.*' THEN 0.8
+                WHEN documents.kind = 'code' THEN 1.35
+                ELSE 1
+              END AS bm25_score
+         FROM chunks_fts
+         INNER JOIN chunks ON chunks.id = chunks_fts.chunk_id
+         INNER JOIN documents ON documents.id = chunks.document_id
+        WHERE chunks_fts MATCH ?
+        ORDER BY bm25_score ASC
+        LIMIT ?"#, [
+        .Int(if about_build { 0 } else { 1 }),
+        .Text(std.text.join(terms.map { t => "\"$t\"*" }, " OR ")),
+        .Int((limit * 5).to_i64()),
+    ])?
+    let hits: Vec<Hit> = []
+    for r in found { hits.push(Hit { id: r.text(0), path: r.text(1), score: -r.real(2) }) }
+    first_per_path(hits, limit)
+}
+
+struct SymbolNode { node: str, label: str, hit: Hit }
+
+fn symbol_nodes(db: openez.db.Db, filter: str, args: [openez.db.Arg]) -> Vec<SymbolNode> needs { openez.db.Sqlite } fails { openez.Fail } {
+    let sql = "SELECT graph_nodes.id, graph_nodes.label, chunks.id, documents.path FROM graph_nodes INNER JOIN chunks ON chunks.id = graph_nodes.ref_id INNER JOIN documents ON documents.id = chunks.document_id WHERE graph_nodes.type = 'symbol' AND $filter"
+    let out: Vec<SymbolNode> = []
+    for r in openez.db.rows(db, sql, args)? {
+        out.push(SymbolNode { node: r.text(0), label: r.text(1), hit: Hit { id: r.text(2), path: r.text(3), score: 1.0 } })
+    }
+    out
+}
+
+/// The exact label in `.` or `::` form, else, for a bare name, any member with that name.
+fn named_symbols(db: openez.db.Db, name: str) -> Vec<SymbolNode> needs { openez.db.Sqlite } fails { openez.Fail } {
+    let forms = openez.graph.label_forms(name)
+    let exact = symbol_nodes(db, "graph_nodes.label IN (${openez.db.marks(forms.len())}) ORDER BY documents.path, chunks.id", openez.db.texts(forms))?
+    if !exact.is_empty() || name.contains(".") || name.contains("::") { return exact }
+    symbol_nodes(db, "(graph_nodes.label GLOB ? OR graph_nodes.label GLOB ?) ORDER BY documents.path, chunks.id", [.Text("*::$name"), .Text("*.$name")])?
+}
+
+/// Plain words count only as the whole query; otherwise a token must look like code.
+fn looks_like_code(token: str) -> bool {
+    if token.contains("_") || token.contains("$$") || token.contains(".") || token.contains("::") { return true }
+    for i in 1..token.len() {
+        let a = token.byte(i - 1)
+        let b = token.byte(i)
+        if a >= 'a' && a <= 'z' && b >= 'A' && b <= 'Z' { return true }
+    }
+    false
+}
+
+/// Chunks that define a symbol or carry a decorator the query names.
+fn exact_symbols(db: openez.db.Db, query: str) -> Vec<Hit> needs { openez.db.Sqlite } fails { openez.Fail } {
+    let hits: Vec<Hit> = []
+    for d in openez.text.decorators(query) {
+        let filter = "EXISTS (SELECT 1 FROM json_each(graph_nodes.metadata, '$$.decorators') WHERE json_each.value = ? OR json_each.value GLOB ?) ORDER BY documents.path, chunks.id LIMIT ?"
+        for n in move symbol_nodes(db, filter, [.Text(d.clone()), .Text("*.$d"), .Int(MAX_DECORATED)])? { hits.push(n.hit) }
+    }
+    let whole = openez.text.trim(query)
+    for token in openez.text.names(query) {
+        if token.len() < 3 || (token != whole && !looks_like_code(token)) { continue }
+        let found = named_symbols(db, token)?
+        if found.len() > MAX_EXACT_NODES { continue }
+        for n in move found { hits.push(n.hit) }
+    }
+    first_per_path(hits, std.u64.MAX)
+}
+
+const BUILD_WORDS: [str; 14] = [
+    "build", "csproj", "dependencie", "dependency", "gradle", "maven", "msbuild", "nuget",
+    "package", "plugin", "pom", "reference", "sdk", "xml",
+]
+
+fn asks_about_build(query: str) -> bool {
+    for t in openez.text.query_terms(openez.text.lower(query)) { if one_of(t, BUILD_WORDS) { return true } }
+    false
+}
+
+/// Equal, or both have four or more letters and one starts with the other.
+fn names_word(term: str, word: str) -> bool {
+    term == word || (term.len() >= 4 && word.len() >= 4 && (word.starts_with(term) || term.starts_with(word)))
+}
+
+fn named(words: Vec<str>, terms: Vec<str>) -> u64 {
+    let n: u64 = 0
+    for w in words {
+        for t in terms { if names_word(t, w) { n = n + 1; break } }
+    }
+    n
+}
+
+struct NamedFile { path: str, coverage: f64, names: u64, dirs: u64 }
+
+fn file_stem(path: str) -> str {
+    let parts = path.split("/")
+    let name: view str = parts[parts.len() - 1]
+    openez.text.lower(name[..name.find(".") ?? name.len()])
+}
+
+/// Files whose name the question spells out. A name shared by more than two files counts only
+/// when its folder is named too, and a partly covered name needs two matching words.
+fn file_names(db: openez.db.Db, query: str, about_build: bool) -> Vec<Hit> needs { openez.db.Sqlite } fails { openez.Fail } {
+    let terms: Vec<str> = []
+    for t in openez.text.query_terms(query) { terms.push(openez.text.lower(t)) }
+    if terms.is_empty() { return [] }
+    let documents = openez.db.rows(db, "SELECT path FROM documents", [])?
+    let counts = Map.new<str, u64>()
+    for r in documents {
+        let stem = file_stem(r.text(0))
+        counts.insert(stem.clone(), (counts.lookup_str(stem) ?? 0) + 1)
+    }
+    let found: Vec<NamedFile> = []
+    for r in documents {
+        let path = r.text(0)
+        if !about_build {
+            let low = std.text.lower(path)
+            if low.ends_with(".csproj") || low.ends_with(".gradle") || low.ends_with(".xml") { continue }
+        }
+        let parts = path.split("/")
+        let file: view str = parts[parts.len() - 1]
+        let words = openez.text.path_words(file[..file.find(".") ?? file.len()])
+        if words.is_empty() { continue }
+        let names = named(words, terms)
+        let coverage = names.to_f64() / words.len().to_f64()
+        if coverage < 0.5 || (coverage < 1.0 && names < 2) { continue }
+        let dirs: u64 = if parts.len() > 1 { named(openez.text.path_words(parts[parts.len() - 2]), terms) } else { 0 }
+        if (counts.lookup_str(file_stem(path)) ?? 0) > COMMON_NAME_FILES && dirs == 0 { continue }
+        found.push(NamedFile { path, coverage, names, dirs })
+    }
+    found.sort_by { (a: NamedFile, b: NamedFile) -> Ordering =>
+        if a.coverage != b.coverage { if a.coverage > b.coverage { .Less } else { .Greater } }
+        else if a.names != b.names { b.names.cmp(a.names) }
+        else if a.dirs != b.dirs { b.dirs.cmp(a.dirs) }
+        else if openez.text.js_len(a.path) != openez.text.js_len(b.path) { openez.text.js_len(a.path).cmp(openez.text.js_len(b.path)) }
+        else { openez.text.locale_cmp(a.path, b.path) }
+    }
+    let hits: Vec<Hit> = []
+    for i in 0..std.num.min(found.len(), FILE_NAME_LIMIT) {
+        // Each file is represented by its first chunk.
+        for r in openez.db.rows(db, "SELECT chunks.id FROM chunks INNER JOIN documents ON documents.id = chunks.document_id WHERE documents.path = ? ORDER BY chunks.chunk_index LIMIT 1", [.Text(found[i].path.clone())])? {
+            hits.push(Hit { id: r.text(0), path: found[i].path.clone(), score: 1.0 })
+        }
+    }
+    hits
+}
+
+/// "what calls X" / "what does X call": chunks one `calls` edge from the one symbol named X.
+fn relations(db: openez.db.Db, asked: Question) -> Vec<Hit> needs { openez.db.Sqlite } fails { openez.Fail } {
+    let callers = asked.asks == .Callers
+    if !(callers || asked.asks == .Callees) || !openez.text.is_dotted_name(asked.reference) { return [] }
+    let targets = named_symbols(db, asked.reference)?
+    if targets.len() != 1 { return [] }
+    let target: view SymbolNode = targets[0]
+    let sources: Vec<str> = []
+    if callers {
+        sources.push(target.node.clone())
+    } else {
+        // Calls of nested functions are part of what X calls.
+        let nested = symbol_nodes(db, "documents.path = ? AND (graph_nodes.id = ? OR graph_nodes.label GLOB ? OR graph_nodes.label GLOB ?)", [
+            .Text(target.hit.path.clone()), .Text(target.node.clone()), .Text("${target.label}.*"), .Text("${target.label}::*"),
+        ])?
+        for n in nested { sources.push(n.node.clone()) }
+    }
+    let near = if callers { "from_node_id" } else { "to_node_id" }
+    let far = if callers { "to_node_id" } else { "from_node_id" }
+    let args = openez.db.texts(sources)
+    args.push(.Text(target.hit.path.clone()))
+    let sql = "SELECT chunks.id, documents.path FROM graph_edges INNER JOIN graph_nodes ON graph_nodes.id = graph_edges.$near INNER JOIN chunks ON chunks.id = graph_nodes.ref_id INNER JOIN documents ON documents.id = chunks.document_id WHERE graph_edges.type = 'calls' AND graph_edges.$far IN (${openez.db.marks(sources.len())}) AND documents.path <> ? ORDER BY documents.path, chunks.id"
+    let hits: Vec<Hit> = []
+    for r in openez.db.rows(db, sql, args)? { hits.push(Hit { id: r.text(0), path: r.text(1), score: 1.0 }) }
+    first_per_path(hits, std.u64.MAX)
+}
+
+struct Neighbor { hit: Hit, uses: Vec<str> }
+
+/// Chunks near the seeds in the graph. `uses` holds the seeds a neighbor calls, imports or extends.
+fn neighbors(db: openez.db.Db, seeds: Vec<str>) -> Vec<Neighbor> needs { openez.db.Sqlite } fails { openez.Fail } {
+    if seeds.is_empty() { return [] }
+    let marks = openez.db.marks(seeds.len())
+    let args = openez.db.texts(seeds)
+    args.push(.Int(GRAPH_HOPS))
+    args.append_move(openez.db.texts(seeds))
+    args.push(.Int((MAX_NEIGHBORS * 5).to_i64()))
+    let sql = "WITH RECURSIVE walk(node_id, depth, seed, uses_seed) AS (
+      SELECT id, 0, ref_id, 1 FROM graph_nodes WHERE type = 'symbol' AND ref_id IN ($marks)
+      UNION
+      SELECT CASE WHEN graph_edges.from_node_id = walk.node_id THEN graph_edges.to_node_id ELSE graph_edges.from_node_id END,
+        walk.depth + 1, walk.seed,
+        CASE WHEN graph_edges.from_node_id = walk.node_id THEN 0 ELSE walk.uses_seed END
+      FROM walk
+      INNER JOIN graph_edges ON graph_edges.from_node_id = walk.node_id OR graph_edges.to_node_id = walk.node_id
+      WHERE walk.depth < ?
+    )
+    SELECT chunks.id, documents.path, MIN(walk.depth) AS distance,
+      GROUP_CONCAT(DISTINCT CASE WHEN walk.uses_seed = 1 THEN walk.seed END),
+      MIN((SELECT COUNT(*) FROM graph_edges
+        WHERE graph_edges.from_node_id = graph_nodes.id OR graph_edges.to_node_id = graph_nodes.id)) AS degree
+    FROM walk
+    INNER JOIN graph_nodes ON graph_nodes.id = walk.node_id
+    INNER JOIN chunks ON chunks.id = graph_nodes.ref_id
+    INNER JOIN documents ON documents.id = chunks.document_id
+    WHERE graph_nodes.type = 'symbol' AND walk.depth > 0 AND chunks.id NOT IN ($marks)
+    GROUP BY chunks.id, documents.path
+    ORDER BY distance, degree, documents.path, chunks.id
+    LIMIT ?"
+    let seen = Set.new<str>()
+    let out: Vec<Neighbor> = []
+    for r in openez.db.rows(db, sql, args)? {
+        if out.len() >= MAX_NEIGHBORS || !seen.insert(r.text(1)) { continue }
+        let uses: Vec<str> = []
+        for id in r.text(3).split(",") { if !id.is_empty() { uses.push(id.clone()) } }
+        out.push(Neighbor { hit: Hit { id: r.text(0), path: r.text(1), score: 1.0 / (r.real(2) + 1.0) }, uses })
+    }
+    out
+}
+
+// ── Fusion ──
+
+struct Weighted { hits: Vec<Hit>, weight: f64 }
+
+/// Reciprocal rank fusion by path; the first list that has a path decides its chunk.
+fn fuse(lists: [Weighted]) -> Vec<Hit> {
+    let at = Map.new<str, u64>()
+    let out: Vec<Hit> = []
+    for list in lists {
+        for i in 0..list.hits.len() {
+            let h: view Hit = list.hits[i]
+            let score = list.weight / (RRF_K + i + 1).to_f64()
+            if at.lookup_str(h.path) is .Some(k) {
+                out[k].score = out[k].score + score
+            } else {
+                at.insert(h.path.clone(), out.len())
+                out.push(Hit { id: h.id.clone(), path: h.path.clone(), score })
+            }
+        }
+    }
+    sort_by_score(mut out)
+    out
+}
+
+/// Best first; equal scores keep their order.
+pub fn sort_by_score(mut hits: Vec<Hit>) {
+    hits.sort_by { (a: Hit, b: Hit) -> Ordering => if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { .Equal } }
+}
+
+fn sink_lowered(move hits: Vec<Hit>, rules: openez.rank.Rules) -> Vec<Hit> {
+    if rules.is_empty() { return hits }
+    let keep: Vec<Hit> = []
+    let low: Vec<Hit> = []
+    for h in move hits { if rules.is_lowered(h.path) { low.push(h) } else { keep.push(h) } }
+    keep.append_move(move low)
+    keep
+}
+
+/// Scales lowered scores to below every other score, keeping their ratios.
+fn lower_scores(mut hits: Vec<Hit>, rules: openez.rank.Rules) {
+    if rules.is_empty() { return }
+    let floor = std.f64.INFINITY
+    let top = std.f64.NEG_INFINITY
+    for h in hits {
+        if rules.is_lowered(h.path) { top = std.f64.max(top, h.score) } else { floor = std.f64.min(floor, h.score) }
+    }
+    if floor == std.f64.INFINITY || top == std.f64.NEG_INFINITY { return }
+    let scale = floor / top * 0.5
+    for h in mut hits { if rules.is_lowered(h.path) { h.score = h.score * scale } }
+}
+
+/// Puts entry `i` next, then the entries before `reached` that were held back for it.
+fn place(hits: Vec<Hit>, i: u64, reached: u64, anchors: Map<str, str>, mut done: Vec<bool>, mut order: Vec<u64>) {
+    done[i] = true
+    order.push(i)
+    for k in 0..reached {
+        if !done[k] && (anchors.lookup_str(hits[k].path) ?? "") == hits[i].path { place(hits, k, reached, anchors, mut done, mut order) }
+    }
+}
+
+/// Moves each path in `anchors` to after its anchor, no further; the rest keep their order.
+fn below_anchors(hits: Vec<Hit>, anchors: Map<str, str>) -> Vec<Hit> {
+    let done: Vec<bool> = Vec.filled(hits.len(), false)
+    let order: Vec<u64> = []
+    for i in 0..hits.len() {
+        let waits = false
+        if anchors.lookup_str(hits[i].path) is .Some(anchor) {
+            waits = true
+            for k in order { if hits[k].path == anchor { waits = false } }
+        }
+        if !waits { place(hits, i, i, anchors, mut done, mut order) }
+    }
+    for i in 0..hits.len() { if !done[i] { place(hits, i, hits.len(), anchors, mut done, mut order) } }
+    let out: Vec<Hit> = []
+    for i in order { out.push(Hit { id: hits[i].id.clone(), path: hits[i].path.clone(), score: hits[i].score }) }
+    out
+}
+
+fn position(hits: Vec<Hit>, path: str) -> Option<u64> {
+    for i in 0..hits.len() { if hits[i].path == path { return .Some(i) } }
+    .None
+}
+
+/// Lets the graph lift neighbors of the best matches, within three rules: code that uses a match
+/// stays below it, and the top match, exact symbol files and documents keep their rank.
+fn with_graph(db: openez.db.Db, move before: Vec<Hit>, exact: Vec<Hit>, rules: openez.rank.Rules, limit: u64) -> Vec<Hit> needs { openez.db.Sqlite } fails { openez.Fail } {
+    let seeds: Vec<str> = []
+    for h in before { if seeds.len() < std.num.min(limit, SEEDS) && !rules.is_lowered(h.path) { seeds.push(h.id.clone()) } }
+    let near = neighbors(db, seeds)?
+    let anchors = Map.new<str, str>()
+    let near_hits: Vec<Hit> = []
+    for n in move near {
+        let anchor: Option<u64> = .None
+        for id in n.uses {
+            for i in 0..before.len() {
+                if before[i].id == id && before[i].path != n.hit.path && i < (anchor ?? std.u64.MAX) { anchor = .Some(i) }
+            }
+        }
+        if anchor is .Some(a) && (position(before, n.hit.path) ?? std.u64.MAX) > a {
+            anchors.insert(n.hit.path.clone(), before[a].path.clone())
+        }
+        near_hits.push(n.hit)
+    }
+    let lists: [Weighted; 2] = [Weighted { hits: before.clone(), weight: 1.0 }, Weighted { hits: near_hits, weight: 0.25 }]
+    let fused = below_anchors(fuse(lists), anchors)
+
+    let pinned: Vec<u64> = []
+    for i in 0..before.len() {
+        let low = std.text.lower(before[i].path)
+        let is_document = low.ends_with(".md") || low.ends_with(".mdx") || low.ends_with(".markdown")
+        if i == 0 || is_document || position(exact, before[i].path).is_some() { pinned.push(i) }
+    }
+    fused.retain { h => !(pinned.view_of().any { i => before[i].path == h.path }) }
+    for i in pinned {
+        let entry = Hit { id: before[i].id.clone(), path: before[i].path.clone(), score: before[i].score }
+        let _ = try fused.insert(std.num.min(i, fused.len()), entry)
+    }
+    fused
+}
+
+// ── Answer ──
+
+const CODE_EXTENSIONS: [str; 39] = [
+    "ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "py", "go", "rs", "rb", "rake", "gemspec",
+    "cpp", "cc", "cxx", "c++", "hpp", "hh", "hxx", "h++", "h", "C", "c", "cs", "csx", "java", "zig",
+    "php", "kt", "kts", "swift", "dart", "sql", "vue", "svelte", "astro", "",
+]
+
+fn is_code(path: str) -> bool {
+    let dot = path.rfind(".") ?? return false
+    let ext = path[dot + 1..].clone()
+    !ext.is_empty() && one_of(ext, CODE_EXTENSIONS)
+}
+
+struct Chunk { content: str, start: Option<i64>, end: Option<i64> }
+
+fn chunk(db: openez.db.Db, id: str) -> Chunk needs { openez.db.Sqlite } fails { openez.Fail } {
+    let sql = "SELECT content, CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$$.startLine') END, CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$$.endLine') END FROM chunks WHERE id = ?"
+    for r in openez.db.rows(db, sql, [.Text(id.clone())])? { return Chunk { content: r.text(0), start: r.int(1), end: r.int(2) } }
+    Chunk { content: "", start: .None, end: .None }
+}
+
+fn show(n: Option<i64>) -> str { match n { .Some(v) => "$v", .None => "?" } }
+
+/// The card already shows these lines.
+fn in_card(card: Option<openez.graph.Card>, path: str, c: Chunk) -> bool {
+    let .Some(k) = card else { return false }
+    let .Some(first) = k.symbol.start else { return false }
+    let .Some(start) = c.start else { return false }
+    k.symbol.path == path && start <= (k.symbol.end ?? first) && (c.end ?? start) >= first
+}
+
+/// Which of `paths` differ on disk from the index, each path once.
+fn stale_files(db: openez.db.Db, root: str, paths: Vec<str>) -> Vec<Stale> needs { openez.db.Sqlite, std.sys.Fs } fails { openez.Fail } {
+    let seen = Set.new<str>()
+    let out: Vec<Stale> = []
+    for path in paths {
+        if !seen.insert(path.clone()) { continue }
+        for r in openez.db.rows(db, "SELECT size_bytes, mtime_ms, content_hash FROM documents WHERE path = ?", [.Text(path.clone())])? {
+            match openez.source.state(root, path, r.int(0) ?? -1, r.int(1) ?? -1, r.text(2)) {
+                .Current => {}
+                .Changed => out.push(Stale { path: path.clone(), deleted: false }),
+                .Deleted => out.push(Stale { path: path.clone(), deleted: true }),
+            }
+        }
+    }
+    out
+}
+
+fn stale_warning(stale: Vec<Stale>) -> str {
+    let n = stale.len()
+    let shown: Vec<str> = []
+    for i in 0..std.num.min(n, 10) { shown.push(if stale[i].deleted { "${stale[i].path} (deleted)" } else { stale[i].path.clone() }) }
+    let more = if n > 10 { " and ${n - 10} more" } else { "" }
+    let noun = if n == 1 { "file has" } else { "files have" }
+    let it = if n == 1 { "it" } else { "them" }
+    "Warning: $n $noun changed since indexing, so code and line numbers from $it may be out of date; read $it directly: ${std.text.join(shown, ", ")}$more."
+}
+
+/// The three files that match the words best.
+pub fn best_files(db: openez.db.Db, root: str, query: str) -> Vec<str> needs { openez.db.Sqlite, std.sys.Fs } fails { openez.Fail } {
+    let hits = sink_lowered(full_text(db, query, true, 10)?, openez.rank.load(root))
+    [h.path.clone() for h in hits[..std.num.min(hits.len(), 3)]]
+}
+
+/// `near` holds the chunks closest in meaning, from `openez.embed`. Without `graph` the ranking is by text alone
+/// and a symbol gets no card.
+pub fn run(db: openez.db.Db, mut files: openez.source.Reader, query: str, near: Vec<Hit>, max_tokens: u64, limit: u64 = FINAL_LIMIT, graph: bool = true) -> Answer needs { openez.db.Sqlite, std.sys.Fs } fails { openez.Fail } {
+    let rules = openez.rank.load(files.root)
+    let about_build = asks_about_build(query)
+    let asked = question(query)
+    let exact = exact_symbols(db, query)?
+    let related: Vec<Hit> = if asked is .Some(a) { relations(db, a)? } else { [] }
+
+    // A chunk that defines a queried identifier outranks ones that merely mention it.
+    let lists: [Weighted; 4] = [
+        Weighted { hits: full_text(db, query, about_build)?, weight: 2.0 },
+        Weighted { hits: near.clone(), weight: 1.0 },
+        Weighted { hits: exact.clone(), weight: 3.0 },
+        Weighted { hits: file_names(db, query, about_build)?, weight: 2.0 },
+    ]
+    let hits = sink_lowered(fuse(lists), rules)
+    if graph { hits = with_graph(db, hits, exact, rules, limit)? } else { asked = .None }
+
+    // A question about callers or callees is answered by the graph, so those lead.
+    if !related.is_empty() {
+        let top = if hits.is_empty() { 1.0 } else { hits[0].score }
+        hits.retain { h => position(related, h.path).is_none() }
+        for h in mut related { h.score = top }
+        related.append_move(move hits)
+        hits = related
+    }
+    hits = sink_lowered(hits, rules)
+    lower_scores(mut hits, rules)
+
+    // The symbol card takes at most half the budget; ranked snippets fill the rest.
+    let card: Option<openez.graph.Card> = if asked is .Some(a) {
+        openez.graph.card(db, a.reference, rules, mut files, openez.graph.LIST_LIMIT, MAX_CARD_MEMBERS)?
+    } else { .None }
+    let blocks: Vec<str> = []
+    let sources: Vec<Source> = []
+    let used: u64 = 0
+    if card is .Some(k) && asked is .Some(a) {
+        let text = k.text(a.reference, mut files, max_tokens / 2)
+        used = openez.tokens.count(text)
+        blocks.push(text)
+    }
+    for h in hits {
+        if sources.len() >= limit { break }
+        let c = chunk(db, h.id)?
+        if in_card(card, h.path, c) { continue }
+        let body = c.content.clone()
+        if is_code(h.path) && c.start is .Some(first) && files.load(h.path) is .Some(slot) {
+            if openez.source.number_chunk(c.content, first, files.file(slot)) is .Some(numbered) { body = numbered.clone() }
+        }
+        let block = "[source: ${h.path}:${show(c.start)}-${show(c.end)} | score: ${std.text.fmt_f64_fixed(h.score, 3)}]\n$body"
+        let tokens = openez.tokens.count(block)
+        if used + tokens > max_tokens { continue }
+        used = used + tokens
+        blocks.push(block)
+        sources.push(Source { path: h.path.clone(), start: c.start, end: c.end, score: h.score, reason: "retrieved-context", lowered: rules.is_lowered(h.path) })
+    }
+
+    let touched: Vec<str> = []
+    if card is .Some(k) && asked is .Some(a) {
+        let definition = Source { path: k.symbol.path.clone(), start: k.symbol.start, end: k.symbol.end, score: 1.0, reason: "symbol-definition" }
+        // For "what calls X" the callers are the answer; X's own file comes after them.
+        let _ = try sources.insert(if a.asks == .Symbol { 0 } else { sources.len() }, definition)
+    }
+    for s in sources { touched.push(s.path.clone()) }
+    if card is .Some(k) {
+        for c in k.callers { touched.push(c.symbol.path.clone()) }
+        for c in k.callees { touched.push(c.path.clone()) }
+    }
+    let stale = stale_files(db, files.root, touched)?
+    if !stale.is_empty() { let _ = try blocks.insert(0, stale_warning(stale)) }
+    Answer { text: std.text.join(blocks, "\n\n"), sources, stale, card, candidates: hits.len() }
+}
+
+/// Tokens of the selected files read whole, as an agent without openez would. The count openez
+/// saved for a file's indexed content is used when there is one, and `save` keeps the new counts.
+pub fn full_file_tokens(db: openez.db.Db, mut files: openez.source.Reader, a: Answer, max_bytes: u64, save: bool = false) -> u64 needs { openez.db.Sqlite, std.sys.Fs } fails { openez.Fail } {
+    let seen = Set.new<str>()
+    let total: u64 = 0
+    for s in a.sources {
+        if !seen.insert(s.path.clone()) { continue }
+        let known: Vec<openez.db.Row> = if a.stale.view_of().any({ x => x.path == s.path }) { [] } else {
+            openez.db.rows(db, "SELECT c.tokens, d.size_bytes, d.id, d.content_hash FROM documents d LEFT JOIN document_token_counts c ON c.document_id = d.id AND c.content_hash = d.content_hash WHERE d.path = ?", [.Text(s.path.clone())])?
+        }
+        if !known.is_empty() && known[0].int(0) is .Some(tokens) {
+            if (known[0].int(1) ?? 0) <= max_bytes.to_i64() { total = total + tokens.to_u64() }
+            continue
+        }
+        let .Some(slot) = files.load(s.path) else { continue }
+        let tokens = openez.tokens.count(files.file(slot).text)
+        total = total + tokens
+        // Losing a count only means counting again.
+        if save && !known.is_empty() { let _ = try openez.db.run(db, "INSERT OR REPLACE INTO document_token_counts (document_id, content_hash, tokens) VALUES (?, ?, ?)", [.Text(known[0].text(2)), .Text(known[0].text(3)), .Int(tokens.to_i64())]) }
+    }
+    total
+}

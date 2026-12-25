@@ -1,0 +1,58 @@
+/// How this copy of openez was installed, which decides how it is updated and removed.
+namespace openez.install
+
+pub const PACKAGE: str = "@openez-graph/cli"
+
+pub struct Install {
+    /// `npm`, `npx`, `scoop`, or `binary` for a program in a folder of its own.
+    pub channel: str,
+    pub location: str,
+    /// Which of npm, pnpm and bun installed it.
+    pub manager: str,
+}
+
+fn of(location: str) -> Install {
+    let file = openez.text.lower(location.replace("\\", "/"))
+    let (channel, manager) = if !file.contains("/node_modules/@openez-graph/cli") { (if file.contains("/scoop/apps/openez/") { "scoop" } else { "binary" }, "") }
+        else if file.contains("/_npx/") { ("npx", "") }
+        else { ("npm", if file.contains("/.bun/install/global/") { "bun" } else if file.contains("/pnpm/") && file.contains("/global/") || file.contains("/.pnpm/") { "pnpm" } else { "npm" }) }
+    Install { channel, location: location.clone(), manager }
+}
+
+pub fn here() -> Install needs { std.sys.Process } { of(std.sys.Process.self_path() ?? "openez") }
+
+/// The command that installs a version through the package manager.
+pub fn Install.command(i: Install, version: str) -> Vec<str> {
+    let spec = "$PACKAGE@$version"
+    match i.manager { "pnpm" => ["pnpm", "add", "-g", spec], "bun" => ["bun", "add", "-g", spec], _ => ["npm", "install", "-g", spec] }
+}
+
+/// The same command for the latest version, or whatever else brings this copy up to date.
+pub fn Install.update_hint(i: Install) -> str {
+    match i.channel {
+        "npm" => "openez upgrade (or ${std.text.join(i.command("latest"), " ")})",
+        "npx" => "npx -y $PACKAGE@latest <command>",
+        "scoop" => "openez upgrade (or scoop update openez)",
+        _ => "openez upgrade",
+    }
+}
+
+/// `npm`, or `npm via pnpm`.
+pub fn Install.described(i: Install) -> str { if i.manager.is_empty() || i.manager == "npm" { i.channel.clone() } else { "${i.channel} via ${i.manager}" } }
+
+/// What the user runs to remove the program itself.
+pub fn Install.removal(i: Install) -> str {
+    match i.channel {
+        "npm" => "${match i.manager { "pnpm" => "pnpm remove -g", "bun" => "bun remove -g", _ => "npm uninstall -g" }} $PACKAGE",
+        "npx" => "nothing to remove: npx runs openez from its cache (npm cache clean --force clears it)",
+        "scoop" => "scoop uninstall openez",
+        _ => "rm \"${i.location}\"",
+    }
+}
+
+test "the folder tells the installer" {
+    assert(of("/usr/lib/node_modules/@openez-graph/cli-linux-x64/bin/openez").manager == "npm")
+    assert(of("/home/me/.local/share/pnpm/global/5/node_modules/@openez-graph/cli-linux-x64/bin/openez").manager == "pnpm")
+    assert(of("/home/me/.npm/_npx/1a/node_modules/@openez-graph/cli-linux-x64/bin/openez").channel == "npx")
+    assert(of("/home/me/.local/bin/openez").channel == "binary")
+}

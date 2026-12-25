@@ -1,0 +1,362 @@
+/// Web routes of FastAPI and Flask, and reading Python source by statement, which Django shares.
+namespace openez.routes_python
+
+pub const USES: openez.re.Regex = openez.re.compile(r#"^(?:fastapi|flask)(?:\.|$)"#)
+const FORMAT: openez.re.Regex = openez.re.compile(r#"^(?:[fF][rR]?|[rR][fF])(?:"([^"\\\n]*)"|'([^'\\\n]*)')$"#)
+const FIELD: openez.re.Regex = openez.re.compile(r#"\{([^{}]*)\}"#)
+const FIELD_END: openez.re.Regex = openez.re.compile("[!:=]")
+const STRING: openez.re.Regex = openez.re.compile(r#"^[rRuU]?(?:"""([\s\S]*)"""|'''([\s\S]*)'''|"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)')$"#)
+const DOTTED: openez.re.Regex = openez.re.compile(r#"^[A-Za-z_][\w.]*$"#)
+const LIST: openez.re.Regex = openez.re.compile(r#"^[[(]([\s\S]*)[\])]$"#)
+const KEYWORD: openez.re.Regex = openez.re.compile(r#"^([A-Za-z_]\w*)\s*=(?!=)\s*([\s\S]*)$"#)
+const AS_VIEW: openez.re.Regex = openez.re.compile(r#"^([A-Za-z_][\w.]*)\s*\.\s*as_view\s*\("#)
+const PATH: openez.re.Regex = openez.re.compile(r#"^[A-Za-z_][\w]*(?:\.[A-Za-z_]\w*)*$"#)
+const DECORATOR: openez.re.Regex = openez.re.compile(r#"^@\s*([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*\("#)
+pub const FUNCTION: openez.re.Regex = openez.re.compile(r#"^(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\("#)
+const CLASS: openez.re.Regex = openez.re.compile(r#"^class\s+([A-Za-z_]\w*)"#)
+const MADE: openez.re.Regex = openez.re.compile(r#"^([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*([A-Za-z_][\w.]*)\s*\("#)
+const CALL: openez.re.Regex = openez.re.compile(r#"^([A-Za-z_]\w*)\s*\.\s*(include_router|register_blueprint|mount|add_url_rule)\s*\("#)
+const CHILD: openez.re.Regex = openez.re.compile(r#"^([A-Za-z_]\w*)(?:\.([A-Za-z_]\w*))?$"#)
+
+// ── Statements ──
+
+/// Python source beside a copy with comments and strings blanked; places are the same in both.
+pub struct Source { pub text: str, pub blank: str }
+
+/// `indent` is the distance from the start of the line.
+@derive(Copy)
+pub struct Statement { pub from: u64, pub to: u64, pub line: u64, pub indent: u64 }
+
+fn is_prefix(b: u8) -> bool { b == 'r' || b == 'R' || b == 'b' || b == 'B' || b == 'u' || b == 'U' || b == 'f' || b == 'F' }
+
+/// Blanks comments and strings. A backslash before a line end blanks that line end too.
+pub fn read(text: str) -> Source {
+    let b = openez.text.as_bytes(text)
+    let out = b.to_vec()
+    let n = b.len()
+    let i: u64 = 0
+    while i < n {
+        if b[i] == '#' {
+            while i < n && b[i] != '\n' { out[i] = ' '; i = i + 1 }
+            continue
+        }
+        let quote = i
+        while quote < n && is_prefix(b[quote]) { quote = quote + 1 }
+        if (i > 0 && openez.text.is_word(b[i - 1])) || quote == n || (b[quote] != '"' && b[quote] != '\'') { i = i + 1; continue }
+        let q = b[quote]
+        let raw = false
+        for k in i..quote { if b[k] == 'r' || b[k] == 'R' { raw = true } }
+        let width: u64 = if quote + 2 < n && b[quote + 1] == q && b[quote + 2] == q { 3 } else { 1 }
+        for k in i..quote + width { out[k] = ' ' }
+        i = quote + width
+        while i < n {
+            if !raw && b[i] == '\\' {
+                out[i] = ' '
+                if i + 1 < n { out[i + 1] = ' ' }
+                i = i + 2
+                continue
+            }
+            if b[i] == q && (width == 1 || (i + 2 < n && b[i + 1] == q && b[i + 2] == q)) {
+                for k in i..i + width { out[k] = ' ' }
+                i = i + width
+                break
+            }
+            if b[i] != '\n' { out[i] = ' ' } else if width == 1 { break }
+            i = i + 1
+        }
+    }
+    Source { text: text.clone(), blank: std.text.from_utf8_lossy(out) }
+}
+
+/// Statements at any depth, in order. One that spans lines inside brackets or after a backslash is one statement.
+pub fn statements(s: Source) -> Vec<Statement> {
+    let b = openez.text.as_bytes(s.blank)
+    let out: Vec<Statement> = []
+    let depth: u64 = 0
+    let open = false
+    let st = Statement { from: 0, to: 0, line: 1, indent: 0 }
+    let line: u64 = 1
+    let line_from: u64 = 0
+    // The end of the last character that is not a space.
+    let solid: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '\n' {
+            if open && depth == 0 && b[solid - 1] != '\\' { st.to = i; out.push(st); open = false }
+            line = line + 1
+            i = i + 1
+            line_from = i
+            continue
+        }
+        let c = std.text.decode_char(s.blank, i)
+        if !openez.text.is_js_space(c.c) {
+            if !open { open = true; st = Statement { from: i, to: i, line, indent: i - line_from } }
+            solid = i + c.len
+        }
+        if b[i] == '(' || b[i] == '[' || b[i] == '{' { depth = depth + 1 } else if (b[i] == ')' || b[i] == ']' || b[i] == '}') && depth > 0 { depth = depth - 1 }
+        i = i + c.len
+    }
+    if open { st.to = b.len(); out.push(st) }
+    out
+}
+
+/// The parts between the commas of the bracket at `open`, untrimmed, or nothing when it does not close before `to`.
+fn between(s: Source, open: u64, to: u64) -> Option<Vec<(u64, u64)>> {
+    let b = openez.text.as_bytes(s.blank)
+    let out: Vec<(u64, u64)> = []
+    let depth: u64 = 0
+    let from = open + 1
+    for i in open..to {
+        if b[i] == '(' || b[i] == '[' || b[i] == '{' { depth = depth + 1 } else if b[i] == ')' || b[i] == ']' || b[i] == '}' {
+            depth = depth - 1
+            if depth == 0 { out.push((from, i)); return .Some(out) }
+        } else if b[i] == ',' && depth == 1 { out.push((from, i)); from = i + 1 }
+    }
+    .None
+}
+
+/// The elements of the list or tuple that opens at `open`, as statements. Each has the line its comma before it is on.
+pub fn elements(s: Source, st: Statement, open: u64) -> Vec<Statement> {
+    let out: Vec<Statement> = []
+    let line = st.line + std.text.count(s.text[st.from..open + 1], "\n")
+    for p in between(s, open, st.to) ?? [] {
+        let from = openez.text.skip_space(s.blank[..p.1], p.0)
+        if from < p.1 { out.push(Statement { from, to: p.1, line, indent: 0 }) }
+        line = line + std.text.count(s.text[p.0..p.1], "\n")
+    }
+    out
+}
+
+/// The arguments of a call.
+pub struct Args { pub plain: Vec<str>, pub named: Map<str, str> }
+
+pub fn arguments(s: Source, st: Statement, open: u64) -> Option<Args> {
+    let parts = between(s, open, st.to) ?? return .None
+    let args = Args { plain: [], named: Map.new() }
+    for i in 0..parts.len() {
+        let text = openez.text.trim(s.text[parts[i].0..parts[i].1])
+        // A comma after the last argument adds none.
+        if text.is_empty() && i == parts.len() - 1 { break }
+        if KEYWORD.exec(text, 0) is .Some(m) { args.named.insert(m.get(text, 1).to_owned(), m.get(text, 2).to_owned()) } else { args.plain.push(text) }
+    }
+    .Some(args)
+}
+
+/// Argument `i`, or the one passed as `name`.
+pub fn Args.get(a: Args, i: u64, name: str) -> Option<str> { if i < a.plain.len() { .Some(a.plain[i].clone()) } else { a.named.lookup_str(name) } }
+
+/// The text of a string literal; fields of an f-string become placeholders.
+pub fn string(code: str) -> Option<str> {
+    let code = openez.text.trim(code)
+    if FORMAT.exec(code, 0) is .Some(m) {
+        let text = m.get(code, if m.has(1) { 1 } else { 2 })
+        return .Some(FIELD.replace(text) { f => openez.routes.computed(FIELD_END.split(f.get(text, 1))[0]) })
+    }
+    let .Some(m) = STRING.exec(code, 0) else { return .None }
+    for i in 1..5 { if m.has(i) { return .Some(m.get(code, i).to_owned()) } }
+    .None
+}
+
+/// A prefix: a string, or a dotted name as a placeholder.
+pub fn prefix(code: str) -> Option<str> {
+    if string(code) is .Some(s) { return .Some(s.clone()) }
+    let name = openez.text.trim(code)
+    if DOTTED.matches(name) { .Some(openez.routes.computed(name)) } else { .None }
+}
+
+/// The strings of a list or tuple, or one string.
+pub fn strings(code: str) -> Option<Vec<str>> {
+    if string(code) is .Some(s) { return .Some([s.clone()]) }
+    let code = openez.text.trim(code)
+    let .Some(m) = LIST.exec(code, 0) else { return .None }
+    let out: Vec<str> = []
+    for item in m.get(code, 1).to_owned().split(",") { if !openez.text.trim(item).is_empty() { out.push(string(item) ?? return .None) } }
+    .Some(out)
+}
+
+// ── Names ──
+
+/// What a name is bound to: `name` of `module`, or the module itself for `*`.
+pub struct Import { pub module: str, pub name: str }
+
+/// A file's imports. Flask factories import their blueprints inside `create_app()`, so an import
+/// in a function counts when the module has none of that name.
+pub fn imports(c: openez.code.Code) -> Map<str, Import> {
+    let out: Map<str, Import> = Map.new()
+    for b in c.bindings { if !b.local.is_empty() && b.scope is .None { out.insert(b.local.clone(), Import { module: b.module.clone(), name: b.imported.clone() }) } }
+    for b in c.bindings { if !b.local.is_empty() && !out.contains_str(b.local) { out.insert(b.local.clone(), Import { module: b.module.clone(), name: b.imported.clone() }) } }
+    out
+}
+
+/// `pkg` and `mod` → `pkg.mod`; `.` and `views` → `.views`.
+pub fn join(module: str, name: str) -> str { if name.is_empty() { module.clone() } else if module.ends_with(".") { "$module$name" } else { "$module.$name" } }
+
+/// The module a name is bound to when it is a module, with `rest` after it.
+pub fn module(i: Import, rest: str) -> str { join(if i.name == "*" { i.module } else { join(i.module, i.name) }, rest) }
+
+/// A view written as `fn`, `views.fn`, `OrderView.as_view()` or `views.OrderView.as_view()`; true for a class.
+pub fn view(code: str, imports: Map<str, Import>) -> Option<(openez.routes.Handler, bool)> {
+    let name = openez.text.trim(code)
+    let class_view = false
+    if AS_VIEW.exec(name, 0) is .Some(m) { name = m.get(name, 1).to_owned(); class_view = true }
+    if !PATH.matches(name) { return .None }
+    let parts = name.split(".")
+    let second = if parts.len() > 1 { parts[1].clone() } else { "" }
+    let .Some(i) = imports.get_view_str(parts[0]) else { return if parts.len() > 2 { .None } else { .Some((.Local { name, line: 0 }, class_view)) } }
+    let member = if parts.len() > 2 { parts[2].clone() } else { "" }
+    let names: Vec<openez.routes.Name> = []
+    if !second.is_empty() { names.push(openez.routes.Name { module: module(i, ""), name: second.clone(), member }) }
+    // `from . import views`: `views` is usually a module, else a class.
+    if i.name != "*" { names.push(openez.routes.Name { module: i.module.clone(), name: i.name.clone(), member: second }) }
+    if names.is_empty() { .None } else { .Some((.Python(names), class_view)) }
+}
+
+// ── Reading one file ──
+
+struct Router { flask: bool, app: bool, prefix: str }
+
+struct Route { flask: bool, router: str, method: str, path: str, line: u64, handler: openez.routes.Handler, code: str, by_method: bool }
+
+/// `prefix` is `.None` when a Flask call gives none, so the blueprint's own counts.
+struct Include { flask: bool, parent: str, child: str, member: str, prefix: Option<str> }
+
+struct Facts { routers: Map<str, Router>, routes: Vec<Route>, includes: Vec<Include>, imports: Map<str, Import> }
+
+/// `module` is `package` or inside it.
+fn within(module: str, package: str) -> bool { module == package || module.starts_with("$package.") }
+
+/// What a dotted name is called in fastapi or flask: `FastAPI`, `flask.Blueprint`.
+fn Facts.known(f: Facts, name: str) -> str {
+    let parts = name.split(".")
+    let .Some(i) = f.imports.get_view_str(parts[0]) else { return "" }
+    if !within(i.module, "fastapi") && !within(i.module, "flask") { return "" }
+    if i.name == "*" { if parts.len() > 1 { parts[parts.len() - 1].clone() } else { "" } } else if parts.len() == 1 { i.name.clone() } else { "" }
+}
+
+fn facts(text: str, move imports: Map<str, Import>) -> Facts {
+    let s = read(text)
+    let f = Facts { routers: Map.new(), routes: [], includes: [], imports }
+    let flask = false
+    let fastapi = false
+    for i in f.imports.values_view() { if within(i.module, "flask") { flask = true }; if within(i.module, "fastapi") { fastapi = true } }
+    let classes: Vec<(str, u64)> = []
+    let waiting: Vec<Route> = []
+    for st in statements(s) {
+        let head = s.blank[st.from..st.to]
+        while !classes.is_empty() && classes[classes.len() - 1].1 >= st.indent { let _ = classes.pop() ?? break }
+        if head.starts_with("@") { f.decorator(s, st, flask && !fastapi, mut waiting); continue }
+        if FUNCTION.exec(head, 0) is .Some(m) {
+            let name = m.get(head, 1).to_owned()
+            let full = if classes.is_empty() { name.clone() } else { "${classes[classes.len() - 1].0}.$name" }
+            for r in move waiting { r.handler = .Local { name: full.clone(), line: st.line }; r.code = name.clone(); f.routes.push(r) }
+            waiting = []
+            continue
+        }
+        waiting = []
+        if CLASS.exec(head, 0) is .Some(m) { classes.push((m.get(head, 1).to_owned(), st.indent)); continue }
+        if MADE.exec(head, 0) is .Some(m) {
+            let kind = f.known(m.get(head, 2).to_owned())
+            let key = match kind { "FastAPI" | "Flask" => "", "APIRouter" => "prefix", "Blueprint" => "url_prefix", _ => continue }
+            let args = arguments(s, st, st.from + m.end - 1)
+            let own = if key.is_empty() { "" } else if args is .Some(a) { prefix(a.named.lookup_str(key) ?? "") ?? "" } else { "" }
+            f.routers.insert(m.get(head, 1).to_owned(), Router { flask: kind == "Flask" || kind == "Blueprint", app: key.is_empty(), prefix: own })
+            continue
+        }
+        if CALL.exec(head, 0) is .Some(m) {
+            if arguments(s, st, st.from + m.end - 1) is .Some(a) { f.call(m.get(head, 1).to_owned(), m.get(head, 2).to_owned(), a, st.line) }
+        }
+    }
+    f
+}
+
+/// `@app.get("/x")`, `@router.api_route("/x", methods=[...])`, `@app.route("/x", methods=[...])`; `flask` when the router is not known.
+fn Facts.decorator(f: Facts, s: Source, st: Statement, flask: bool, mut out: Vec<Route>) {
+    let head = s.blank[st.from..st.to]
+    let .Some(m) = DECORATOR.exec(head, 0) else { return }
+    let router = m.get(head, 1)
+    let method = m.get(head, 2)
+    let flask = if f.routers.get_view_str(router) is .Some(r) { r.flask } else { flask }
+    let any = method == (if flask { "route" } else { "api_route" })
+    if !any && !openez.text.listed(" get post put patch delete options head trace ", method) { return }
+    let .Some(a) = arguments(s, st, st.from + m.end - 1) else { return }
+    let .Some(path) = string(a.get(0, if flask { "rule" } else { "path" }) ?? "") else { return }
+    for name in if any { strings(a.named.lookup_str("methods") ?? "'GET'") ?? [] } else { [method.to_owned()].to_vec() } {
+        out.push(Route { flask, router: router.to_owned(), method: std.text.upper(name), path: path.clone(), line: st.line, handler: .None, code: "", by_method: false })
+    }
+}
+
+/// `app.include_router(r)`, `app.register_blueprint(b)`, `app.mount("/x", a)` and `app.add_url_rule("/x", view_func=v)`.
+fn Facts.call(mut f: Facts, router: str, method: str, a: Args, line: u64) {
+    if method == "add_url_rule" {
+        let .Some(path) = string(a.get(0, "rule") ?? "") else { return }
+        let code = a.named.lookup_str("view_func") ?? a.plain.get_cloned(2) ?? ""
+        let .Some(v) = view(code, f.imports) else { return }
+        let methods = if a.named.lookup_str("methods") is .Some(m) { strings(m) ?? [] } else { [if v.1 { "ANY" } else { "GET" }].to_vec() }
+        for m in methods {
+            f.routes.push(Route { flask: true, router: router.clone(), method: std.text.upper(m), path: path.clone(), line, handler: v.0.clone(), code: openez.text.trim(code), by_method: v.1 })
+        }
+        return
+    }
+    let flask = method == "register_blueprint"
+    let mount = method == "mount"
+    let child = openez.text.trim((if mount { a.get(1, "app") } else { a.get(0, if flask { "blueprint" } else { "router" }) }) ?? "")
+    let under = if mount { string(a.get(0, "path") ?? "") } else if flask { prefix(a.named.lookup_str("url_prefix") ?? "") } else { prefix(a.named.lookup_str("prefix") ?? "''") }
+    let .Some(m) = CHILD.exec(child, 0) else { return }
+    if under is .None && !flask { return }
+    f.includes.push(Include { flask, parent: router.clone(), child: m.get(child, 1).to_owned(), member: m.get(child, 2).to_owned(), prefix: under })
+}
+
+// ── The workspace ──
+
+/// The file and name of an included router.
+fn target(files: openez.resolve.Files, from: u64, f: Facts, i: Include, mut py: openez.resolve_python.Resolver) -> Option<(u64, str)> needs { std.sys.Fs } {
+    if i.member.is_empty() && f.routers.contains_str(i.child) { return .Some((from, i.child.clone())) }
+    let .Some(b) = f.imports.get_view_str(i.child) else { return .None }
+    if i.member.is_empty() && b.name == "*" { return .None }
+    let .Some(file) = py.import(files, from, if i.member.is_empty() { b.module.clone() } else { module(b, "") }) else { return .None }
+    .Some((file, if i.member.is_empty() { b.name.clone() } else { i.member.clone() }))
+}
+
+fn own(all: Map<u64, Facts>, file: u64, name: str) -> str {
+    if all.get_view(file) is .Some(f) { if f.routers.get_view_str(name) is .Some(r) { return r.prefix.clone() } }
+    ""
+}
+
+/// FastAPI and Flask routes, once for every prefix their router is reached under.
+pub fn find(files: openez.resolve.Files, limit: u64, mut py: openez.resolve_python.Resolver, mut out: Vec<openez.routes.Route>) needs { std.sys.Fs } {
+    let all: Map<u64, Facts> = Map.new()
+    for i in 0..files.list.len() {
+        let file = files.list[i]
+        if file.language != "python" || !(file.code.imports.view_of().any { m => USES.matches(m) }) { continue }
+        if openez.routes.read(files, i, limit) is .Some(text) { all.insert(i, facts(text, imports(file.code))) }
+    }
+    let mounts = openez.routes.Mounts.new()
+    for file in all.keys_view() {
+        let .Some(f) = all.get_view(file) else { continue }
+        for name in f.routers.keys_view() { let _ = mounts.id(file, name, own(all, file, name)) }
+        for r in f.routes { let _ = mounts.id(file, r.router, "") }
+        for i in f.includes {
+            let .Some(to) = target(files, file, f, i, mut py) else { continue }
+            let its = own(all, to.0, to.1)
+            let child = mounts.id(to.0, to.1, its)
+            let parent = mounts.id(file, i.parent, own(all, file, i.parent))
+            // Flask's `url_prefix` replaces the blueprint's own prefix; FastAPI puts one before the other.
+            let own = i.prefix.clone()
+            mounts.add(parent, child, if i.flask { own ?? its } else { openez.routes.join(own ?? "", its) })
+        }
+    }
+    mounts.solve()
+    for file in all.keys_view() {
+        let .Some(f) = all.get_view(file) else { continue }
+        for r in f.routes {
+            let at = mounts.id(file, r.router, "")
+            let app = if f.routers.get_view_str(r.router) is .Some(k) { k.app } else { false }
+            for p in mounts.prefixes(at) {
+                out.push(openez.routes.Route {
+                    framework: if r.flask { "flask" } else { "fastapi" }, method: r.method.clone(), path: openez.routes.join(p, r.path), file, line: r.line,
+                    handler: r.handler.clone(), code: r.code.clone(), unmounted: !app && !mounts.mounted(at), by_method: r.by_method,
+                })
+            }
+        }
+    }
+}

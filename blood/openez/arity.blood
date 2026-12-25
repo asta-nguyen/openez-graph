@@ -1,0 +1,55 @@
+/// Telling overloads apart in Java, C# and C++. Argument types are not known, so a call is matched
+/// by how many arguments it passes, and its caller by the line the call is on.
+namespace openez.arity
+
+/// A symbol: its file and its place in the file's symbols.
+@derive(Copy, Eq, Hash)
+pub struct Place { pub file: u64, pub index: u64 }
+
+pub fn symbol(files: openez.resolve.Files, p: Place) -> view openez.code.Symbol { files.list[p.file].code.symbols[p.index] }
+
+pub fn target(files: openez.resolve.Files, p: Place) -> openez.resolve.Target {
+    openez.resolve.Target { file: p.file, name: symbol(files, p).name.clone(), index: .Some(p.index) }
+}
+
+/// A symbol without recorded parameters takes any call.
+pub fn fits(s: openez.code.Symbol, args: u64) -> bool {
+    let .Some(p) = s.params else { return true }
+    let n = args.to_i64()
+    n >= p.0 && (p.1 < 0 || n <= p.1)
+}
+
+/// The only method found, or those of several that take `args` arguments.
+pub fn pick(files: openez.resolve.Files, found: Vec<Place>, args: Option<u64>) -> Vec<openez.resolve.Target> {
+    let out: Vec<openez.resolve.Target> = []
+    for p in found {
+        let ok = if found.len() == 1 { true } else if args is .Some(n) { fits(symbol(files, p), n) } else { false }
+        if ok { out.push(target(files, p)) }
+    }
+    out
+}
+
+/// Of the symbols at `among`, the shortest that holds `line`.
+pub fn around(symbols: Vec<openez.code.Symbol>, among: Vec<u64>, line: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let least = std.u64.MAX
+    for i in among {
+        let s = symbols[i]
+        if line < std.num.max(s.first, 1) || line > s.last || s.last - s.first >= least { continue }
+        best = .Some(i)
+        least = s.last - s.first
+    }
+    best
+}
+
+/// The symbols of the file at hand by name, for finding the one a call is made in.
+pub struct Callers { file: Option<u64> = .None, by_name: Map<str, Vec<u64>> = Map.new() }
+
+pub fn Callers.named(mut c: Callers, files: openez.resolve.Files, file: u64, name: str) -> Vec<u64> {
+    if c.file != .Some(file) {
+        c = Callers { file: .Some(file) }
+        let symbols = files.list[file].code.symbols
+        for i in 0..symbols.len() { c.by_name.push_entry(symbols[i].name.clone(), i) }
+    }
+    c.by_name.lookup_str(name) ?? []
+}

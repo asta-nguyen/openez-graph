@@ -1,0 +1,375 @@
+/// Finds the symbols, imports and calls of a parsed file. What differs between languages lives in
+/// one namespace per language; this is the part they share.
+namespace openez.walk
+
+@derive(Copy, Eq)
+pub enum Lang { C, Cpp, CSharp, Dart, Go, Java, Kotlin, Php, Python, Ruby, Rust, Swift, Zig }
+
+pub fn Lang.of(language: str) -> Option<Lang> {
+    .Some(match language {
+        "c" => .C, "cpp" => .Cpp, "csharp" => .CSharp, "dart" => .Dart, "go" => .Go, "java" => .Java, "kotlin" => .Kotlin,
+        "php" => .Php, "python" => .Python, "ruby" => .Ruby, "rust" => .Rust, "swift" => .Swift, "zig" => .Zig, _ => return .None,
+    })
+}
+
+/// What a symbol's node contains, for naming members and for telling methods from functions.
+@derive(Copy, Eq)
+pub enum Owner { Plain, Class, Module }
+
+pub struct Rule { pub kind: str, pub opens: bool, pub owner: Owner = .Plain, pub only_scope: bool = false }
+
+pub fn Rule.symbol(kind: str, opens: bool, owner: Owner = .Plain) -> Option<Rule> { .Some(Rule { kind: kind.clone(), opens, owner }) }
+
+/// A symbol around the current node. `var` and `type_name` are a Go method's receiver.
+pub struct Frame { pub name: str, to: u64, pub owner: Owner, var: str, type_name: str }
+
+const SYMBOL: u8 = 1
+const IMPORT: u8 = 2
+const CALL: u8 = 4
+const DECORATED: u8 = 8
+const FIELDS: u8 = 16
+
+/// Work in progress for one file.
+pub struct Walk {
+    lang: Lang,
+    roles: Vec<u8>,
+    pub frames: Vec<Frame>,
+    out: openez.code.Code,
+    seen: Set<str>,
+    pub ruby: openez.ruby.Cache,
+    pub typed: openez.receivers.Cache,
+    pub fields: openez.fields.Cache,
+    pub scopes: Map<u64, str>,
+}
+
+fn rule(l: Lang, kind: str) -> Option<Rule> {
+    match l {
+        .C => openez.cpp.c_rule(kind), .Cpp => openez.cpp.rule(kind), .CSharp => openez.csharp.rule(kind), .Dart => openez.dart.rule(kind),
+        .Go => openez.go.rule(kind), .Java => openez.java.rule(kind), .Kotlin => openez.kotlin.rule(kind), .Php => openez.php.rule(kind),
+        .Python => openez.python.rule(kind), .Ruby => openez.ruby.rule(kind), .Rust => openez.rust.rule(kind), .Swift => openez.swift.rule(kind),
+        .Zig => openez.zig.rule(kind),
+    }
+}
+
+fn is_import(l: Lang, kind: str) -> bool {
+    match l {
+        .C | .Cpp => kind == "preproc_include",
+        .CSharp => kind == "using_directive",
+        .Dart => kind == "import_specification" || kind == "part_directive",
+        .Go | .Java | .Swift => kind == "import_declaration",
+        .Kotlin => kind == "import",
+        .Php => kind == "require_expression" || kind == "require_once_expression" || kind == "include_expression" || kind == "include_once_expression",
+        .Python => kind == "import_statement" || kind == "import_from_statement",
+        .Ruby => kind == "call",
+        .Rust => kind == "use_declaration",
+        .Zig => kind == "builtin_function",
+    }
+}
+
+fn is_call(l: Lang, kind: str) -> bool {
+    match l {
+        .C | .Cpp | .Kotlin | .Rust | .Swift | .Zig => kind == "call_expression",
+        .Go => kind == "call_expression" || kind == "type_conversion_expression",
+        .CSharp => kind == "invocation_expression",
+        .Dart => kind == "selector" || kind == "new_expression" || kind == "const_object_expression",
+        .Java => kind == "method_invocation",
+        .Php => kind == "function_call_expression" || kind == "member_call_expression" || kind == "nullsafe_member_call_expression" || kind == "scoped_call_expression" || kind == "object_creation_expression",
+        .Python | .Ruby => kind == "call",
+    }
+}
+
+fn role(l: Lang, kind: str) -> u8 {
+    let r: u8 = if rule(l, kind) is .Some(_) { SYMBOL } else if is_call(l, kind) { CALL } else { 0 }
+    if is_import(l, kind) { r = r | IMPORT }
+    if l == .Python && kind == "decorated_definition" { r = r | DECORATED }
+    if l == .Go && (kind == "const_spec" || kind == "var_spec") { r = r | FIELDS }
+    if l == .Java && (kind == "field_declaration" || kind == "constant_declaration") { r = r | FIELDS }
+    r
+}
+
+/// Calls belong to the innermost symbol around them (these languages), or to every symbol whose
+/// own code holds them.
+fn by_frame(l: Lang) -> bool { l == .Python || l == .Go || l == .Rust }
+
+/// Call names keep their qualifier (`pkg.run`); only Go and Ruby settle it while parsing.
+fn keeps_path(l: Lang) -> bool { l != .Go && l != .Ruby }
+
+/// The field's text, or the first plain identifier: how most languages name a symbol.
+pub fn field_name(t: openez.tree.Tree, n: u64, field: str) -> Option<str> {
+    let f = t.field(n, field)
+    if f == openez.tree.NONE { f = t.child(n, "identifier") }
+    if f == openez.tree.NONE { .None } else { .Some(t.code(f).to_owned()) }
+}
+
+fn name_of(l: Lang, t: openez.tree.Tree, n: u64) -> Option<str> {
+    match l {
+        .C => openez.cpp.c_name(t, n), .Cpp => openez.cpp.name(t, n), .CSharp => openez.csharp.name(t, n), .Dart => openez.dart.name(t, n),
+        .Java => openez.java.name(t, n), .Kotlin => openez.kotlin.name(t, n), .Ruby => openez.ruby.name(t, n), .Rust => openez.rust.name(t, n),
+        .Swift => openez.swift.name(t, n), .Zig => openez.zig.name(t, n), _ => field_name(t, n, "name"),
+    }
+}
+
+fn exported(l: Lang, t: openez.tree.Tree, n: u64, name: str) -> bool {
+    match l {
+        .C => openez.cpp.c_exported(t, n), .Cpp => true, .CSharp => openez.csharp.has_modifier(t, n, "public"), .Dart => openez.dart.exported(name),
+        .Go => openez.go.exported(name), .Java => openez.java.exported(t, n), .Kotlin | .Swift => !openez.fields.is_private(t, n),
+        .Php => openez.php.exported(t, n), .Python => !name.starts_with("_"), .Ruby => openez.ruby.exported(t, n, name),
+        .Rust => openez.rust.exported(t, n), .Zig => openez.zig.exported(t, n),
+    }
+}
+
+fn symbol_kind(l: Lang, t: openez.tree.Tree, n: u64, r: Rule, w: Walk) -> str {
+    let in_class = !w.frames.is_empty() && w.frames[w.frames.len() - 1].owner == .Class
+    match l {
+        .Cpp => openez.cpp.symbol_kind(t, n, r.kind, in_class), .CSharp => openez.csharp.symbol_kind(t, n, r.kind), .Dart => openez.dart.symbol_kind(t, n, r.kind, in_class),
+        .Java => openez.java.symbol_kind(t, n, r.kind), .Kotlin => openez.kotlin.symbol_kind(t, n, r.kind, in_class), .Swift => openez.swift.symbol_kind(t, n, r.kind, in_class),
+        _ => r.kind.clone(),
+    }
+}
+
+/// The name nested symbols get in front of theirs.
+fn scope_name(l: Lang, t: openez.tree.Tree, n: u64, full: str, w: Walk) -> Option<str> {
+    match l {
+        .Dart => if t.kind(n) == "extension_declaration" { openez.dart.extended_type(t, n) } else { .Some(full.clone()) },
+        .Java => if t.kind(n) == "object_creation_expression" { openez.java.anonymous(t, n, w) } else { .Some(full.clone()) },
+        .Ruby => if t.kind(n) == "singleton_class" { openez.ruby.around(w) } else { .Some(full.clone()) },
+        .Rust => if t.kind(n) == "impl_item" { .Some(openez.rust.impl_type(t, n) ?? full.clone()) } else { .Some(full.clone()) },
+        _ => .Some(full.clone()),
+    }
+}
+
+fn imports(l: Lang, t: openez.tree.Tree, n: u64, mut out: Vec<str>) {
+    match l {
+        .C | .Cpp => openez.cpp.imports(t, n, mut out), .CSharp => openez.csharp.imports(t, n, mut out), .Dart => openez.dart.imports(t, n, mut out),
+        .Go => openez.go.imports(t, n, mut out), .Java => openez.java.imports(t, n, mut out), .Kotlin => openez.kotlin.imports(t, n, mut out),
+        .Php => openez.php.imports(t, n, mut out), .Python => openez.python.imports(t, n, mut out), .Ruby => openez.ruby.imports(t, n, mut out),
+        .Rust => openez.rust.imports(t, n, mut out), .Swift => openez.swift.imports(t, n, mut out), .Zig => openez.zig.imports(t, n, mut out),
+    }
+}
+
+/// The called expression as written.
+fn callee(l: Lang, t: openez.tree.Tree, n: u64) -> Option<str> {
+    let f = match l {
+        .Dart => return openez.dart.callee(t, n), .Java => return openez.java.callee(t, n), .Kotlin | .Swift => return openez.fields.leading_callee(t, n),
+        .Php => return openez.php.callee(t, n),
+        .Go => if t.kind(n) == "call_expression" { t.field(n, "function") } else {
+            let of = t.field(n, "type")
+            if t.is(of, "generic_type") { of } else { openez.tree.NONE }
+        },
+        .C => { let f = t.field(n, "function"); if t.is(f, "identifier") { f } else { openez.tree.NONE } }
+        .Ruby => t.field(n, "method"),
+        _ => t.field(n, "function"),
+    }
+    if f == openez.tree.NONE { .None } else { .Some(t.code(f).to_owned()) }
+}
+
+fn normalize(l: Lang, raw: str) -> str {
+    match l {
+        .Cpp => openez.cpp.normalize(raw), .CSharp => openez.csharp.normalize(raw), .Go => raw[..raw.find("[") ?? raw.len()].clone(),
+        .Java => openez.java.normalize(raw), .Python => raw.clone(), .Ruby => last_segment(raw), .Rust => openez.rust.normalize(raw),
+        _ => openez.text.squeeze(raw),
+    }
+}
+
+/// The call with its receiver replaced by the receiver's class, where that is certain. `.None` keeps
+/// the name as it is, and an empty one drops the call.
+fn qualify(l: Lang, t: openez.tree.Tree, n: u64, name: str, mut w: Walk) -> Option<str> {
+    match l {
+        .CSharp => openez.receivers.typed(t, n, name, mut w.typed), .Dart => openez.dart.qualify(t, n, name, mut w.fields),
+        .Java => openez.java.qualify(t, n, name, mut w.typed), .Kotlin | .Swift => openez.fields.qualify_member(l, t, n, name, mut w.fields),
+        .Php => openez.php.qualify(t, n, name, mut w.fields), .Ruby => openez.ruby.qualify(t, n, name, w), .Zig => openez.zig.qualify(t, n, mut w.fields),
+        _ => .None,
+    }
+}
+
+/// Words that look like calls but are the language's own.
+fn ignored(l: Lang, name: str) -> bool {
+    match l {
+        .C => name == "sizeof", .Cpp => openez.cpp.ignored(name), .CSharp => openez.csharp.ignored(name), .Go => openez.go.ignored(name),
+        .Java => openez.java.ignored(name), .Python => openez.python.ignored(name), .Ruby => openez.ruby.ignored(name), .Rust => openez.rust.ignored(name),
+        _ => false,
+    }
+}
+
+/// `a.b`, `a::b` → `b`.
+pub fn last_segment(name: str) -> str {
+    let end = name.len()
+    while end > 0 && (name.byte(end - 1) == '.' || name.byte(end - 1) == ':') { end = end - 1 }
+    if end == 0 { return name.clone() }
+    let from = end
+    while from > 0 && name.byte(from - 1) != '.' && name.byte(from - 1) != ':' { from = from - 1 }
+    name[from..end].clone()
+}
+
+fn counts_args(l: Lang) -> bool { l == .Java || l == .CSharp || l == .Cpp }
+
+pub fn is_comment(kind: str) -> bool { kind == "comment" || kind == "line_comment" || kind == "block_comment" }
+
+fn arg_count(l: Lang, t: openez.tree.Tree, n: u64) -> Option<u64> {
+    if !counts_args(l) { return .None }
+    let list = t.field(n, "arguments")
+    if !t.is(list, "argument_list") { return .None }
+    let count: u64 = 0
+    for a in t.children(list) { if (if l == .CSharp { t.kind(a) == "argument" } else { !is_comment(t.kind(a)) }) { count = count + 1 } }
+    .Some(count)
+}
+
+fn note(mut w: Walk, id: str) { if w.seen.insert(id.clone()) { w.out.called.push(id.clone()) } }
+
+pub fn run(l: Lang, t: openez.tree.Tree) -> openez.code.Code {
+    let w = Walk {
+        lang: l, roles: [], frames: [], out: openez.code.Code {}, seen: Set.new(),
+        ruby: openez.ruby.Cache.new(), typed: openez.receivers.Cache.new(), fields: openez.fields.Cache.new(), scopes: Map.new(),
+    }
+    for i in 0..t.kind_count() { w.roles.push(role(l, t.kind_name(i))) }
+    for n in 0..t.len() {
+        let does = role_at(w, t, n)
+        if does == 0 { continue }
+        while !w.frames.is_empty() && t.from(n) >= w.frames[w.frames.len() - 1].to { w.frames.truncate(w.frames.len() - 1) }
+        if does & IMPORT != 0 { imports(l, t, n, mut w.out.imports) }
+        if does & DECORATED != 0 { decorators(t, n, mut w) }
+        if does & FIELDS != 0 { fields(t, n, mut w) }
+        if does & SYMBOL != 0 { symbol(t, n, mut w) } else if does & CALL != 0 { loose_call(t, n, mut w) }
+    }
+    let Walk { out, .. } = move w
+    let once = Set.new<str>()
+    let kept: Vec<str> = []
+    for path in out.imports { if once.insert(path.clone()) { kept.push(path.clone()) } }
+    out.imports = kept
+    out
+}
+
+fn role_at(w: Walk, t: openez.tree.Tree, n: u64) -> u8 {
+    let s = t.symbol(n)
+    if s < w.roles.len() && t.named(n) { w.roles[s] } else { 0 }
+}
+
+pub fn prefixed(w: Walk, name: str) -> str {
+    if w.frames.is_empty() { name.clone() } else { "${w.frames[w.frames.len() - 1].name}::$name" }
+}
+
+/// Go constants and variables outside functions, and Java fields: one symbol per name.
+fn fields(t: openez.tree.Tree, n: u64, mut w: Walk) {
+    if w.lang == .Go {
+        if !w.frames.is_empty() { return }
+        for c in t.parts(n) {
+            if t.role(c) != "name" || t.kind(c) != "identifier" || t.code(c) == "_" { continue }
+            let name = t.code(c).to_owned()
+            w.out.symbols.push(openez.code.Symbol { exported: .Some(openez.go.exported(name)), name, kind: if t.kind(n) == "const_spec" { "const" } else { "var" }, first: t.first_line(n), last: t.last_line(n) })
+        }
+        return
+    }
+    for c in t.children(n) {
+        if t.kind(c) != "variable_declarator" { continue }
+        let f = t.field(c, "name")
+        if f == openez.tree.NONE { continue }
+        w.out.symbols.push(openez.code.Symbol { name: prefixed(w, t.code(f).to_owned()), kind: "field", exported: .Some(openez.java.exported(t, n)), first: t.first_line(n), last: t.last_line(n) })
+    }
+}
+
+/// `@route("/x") def f` counts as `f` calling `route`.
+fn decorators(t: openez.tree.Tree, n: u64, mut w: Walk) {
+    let inner = t.pick(n) { k => k == "function_definition" || k == "class_definition" }
+    if inner == openez.tree.NONE { return }
+    let f = t.field(inner, "name")
+    if f == openez.tree.NONE { return }
+    let name = prefixed(w, t.code(f).to_owned())
+    for d in t.children(n) {
+        if t.kind(d) != "decorator" { continue }
+        let e = t.first(d)
+        if t.is(e, "call") { e = t.field(e, "function") }
+        if e == openez.tree.NONE { continue }
+        let used = t.code(e).to_owned()
+        let id = last_segment(used)
+        if used.is_empty() || openez.python.ignored(used) || openez.python.ignored(id) || used == name { continue }
+        note(mut w, id)
+        w.out.calls.push(openez.code.Call { caller: name.clone(), callee: used })
+    }
+}
+
+fn symbol(t: openez.tree.Tree, n: u64, mut w: Walk) {
+    let l = w.lang
+    let .Some(r) = rule(l, t.kind(n)) else { return }
+    if r.only_scope {
+        if scope_name(l, t, n, "", w) is .Some(name) { w.frames.push(Frame { name, to: t.to(n), owner: r.owner, var: "", type_name: "" }) }
+        return
+    }
+    let .Some(name) = name_of(l, t, n) else { return }
+    if name.is_empty() && l != .Python && l != .Go && l != .Rust { return }
+    let receiver: str = ""
+    let var: str = ""
+    let type_name: str = ""
+    if l == .Go {
+        let f = t.field(n, "receiver")
+        if f != openez.tree.NONE { receiver = openez.go.receiver(t.code(f)); var = openez.go.receiver_name(receiver); type_name = openez.go.receiver_type(receiver) }
+    }
+    if l == .CSharp { receiver = openez.csharp.scope_around(t, n, mut w.scopes) }
+    let full = if type_name.is_empty() { prefixed(w, name) } else { "$type_name::$name" }
+    let first = if l == .Dart { openez.dart.first_line(t, n) } else { t.first_line(n) }
+    // `namespace A;` covers the rest of the file, though its node ends at the semicolon.
+    let last = if l == .CSharp && t.kind(n) == "file_scoped_namespace_declaration" { t.line_count() } else { t.last_line(n) }
+    let params: Option<(i64, i64)> = match l { .Java => openez.java.params(t, n), .CSharp => openez.csharp.params(t, n), .Cpp => openez.cpp.params(t, n), _ => .None }
+    w.out.symbols.push(openez.code.Symbol { name: full.clone(), kind: symbol_kind(l, t, n, r, w), exported: .Some(exported(l, t, n, name)), first, last, receiver, params })
+    // An enum constant without a body holds nothing, so what follows on its line is not inside it.
+    let opens = r.opens && !(l == .Java && t.kind(n) == "enum_constant" && t.field(n, "body") == openez.tree.NONE)
+    if opens {
+        let scope = scope_name(l, t, n, full, w) ?? full.clone()
+        w.frames.push(Frame { name: scope, to: t.to(n), owner: r.owner, var, type_name })
+    }
+    if !by_frame(l) { own_calls(t, n, full, mut w) }
+}
+
+/// True for a node that is a symbol of its own, so its calls are not its parent's.
+fn is_symbol(l: Lang, t: openez.tree.Tree, n: u64) -> bool {
+    let .Some(r) = rule(l, t.kind(n)) else { return false }
+    r.only_scope || (name_of(l, t, n) is .Some(name) && !name.is_empty())
+}
+
+fn own_calls(t: openez.tree.Tree, n: u64, caller: str, mut w: Walk) {
+    let l = w.lang
+    let method = if l == .Ruby { openez.ruby.method_of(t, n) } else { openez.tree.NONE }
+    let i = n + 1
+    while i < t.end(n) {
+        let does = role_at(w, t, i)
+        if does & SYMBOL != 0 && !(t.from(i) == t.from(n) && t.to(i) == t.to(n)) && is_symbol(l, t, i) { i = t.end(i); continue }
+        if does & CALL != 0 { own_call(t, i, caller, method, mut w) }
+        else if method != openez.tree.NONE && t.named(i) && t.kind(i) == "identifier" && openez.ruby.is_bare_call(t, i, method, mut w.ruby) {
+            own_call(t, i, caller, method, mut w)
+        }
+        i = i + 1
+    }
+}
+
+fn own_call(t: openez.tree.Tree, n: u64, caller: str, method: u64, mut w: Walk) {
+    let l = w.lang
+    let .Some(raw) = (if l == .Ruby && t.kind(n) == "identifier" { Option.Some(t.code(n).to_owned()) } else { callee(l, t, n) }) else { return }
+    if raw.is_empty() { return }
+    let name = normalize(l, raw)
+    let typed: Option<str> = if l == .Ruby { openez.ruby.typed_call(t, n, method, mut w.ruby) } else { .None }
+    if typed is .None { typed = qualify(l, t, n, name, mut w) }
+    let final_name = typed ?? name.clone()
+    let id = if keeps_path(l) { last_segment(final_name) } else { final_name.clone() }
+    if name.is_empty() || final_name.is_empty() || ignored(l, raw) || ignored(l, name) || (keeps_path(l) && ignored(l, id)) { return }
+    note(mut w, id)
+    w.out.calls.push(openez.code.Call { caller: caller.clone(), callee: final_name, args: arg_count(l, t, n), line: if counts_args(l) { t.first_line(n) } else { 0 } })
+}
+
+/// A call met on the way down: it belongs to the innermost symbol, or only its name is kept.
+fn loose_call(t: openez.tree.Tree, n: u64, mut w: Walk) {
+    let l = w.lang
+    let .Some(raw) = callee(l, t, n) else { return }
+    if raw.is_empty() { return }
+    let name = normalize(l, raw)
+    let id = if keeps_path(l) { last_segment(name) } else { name.clone() }
+    if name.is_empty() || ignored(l, raw) || ignored(l, name) || ignored(l, id) { return }
+    let used = name.clone()
+    if !w.frames.is_empty() {
+        let f = w.frames[w.frames.len() - 1]
+        // `f.Close()` on the method's own receiver; `f.x.Close()` is on some other value.
+        if !f.type_name.is_empty() && raw.starts_with("${f.var}.") && !raw[f.var.len() + 1..].contains(".") {
+            used = "${f.type_name}::${name[(name.rfind(".") ?? return) + 1..]}"
+        }
+    }
+    note(mut w, if keeps_path(l) { id } else { used.clone() })
+    if by_frame(l) && !w.frames.is_empty() { w.out.calls.push(openez.code.Call { caller: w.frames[w.frames.len() - 1].name.clone(), callee: used }) }
+}

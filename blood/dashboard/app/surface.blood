@@ -1,0 +1,1118 @@
+/// Reusable browser surface over `ui.Scene<Msg>` and `ui.Window.headless`.
+///
+/// Hosts drive one frame via `Surface.step`, inspect the 128-byte (32-word) `FrameHeader`, grow
+/// only the scratch buffers whose plane count exceeded capacity, and pull each non-empty plane via
+/// `copy_*`. Neither the wire boundary nor `ui.Scene` imposes a fixed item cap (both grow on
+/// demand while keeping warm frames zero-allocation; callers may still pre-size with
+/// `open_with_capacity` or `reserve`). `QUAD_CLIP_INDEX` and `RUN_CLIP_INDEX` stay intact for rounded
+/// clipping, spliced `fb.text` (IME preedit) is preferred when non-empty, and `Wakeup`
+/// (`Idle | At | Now`) tells the host whether to sleep, wait for a timer, or draw next vsync.
+///
+/// This is pkg/ui/web/surface.blood of Blood 0.0.22 with one change: `step_with` takes the text measurer (`text`),
+/// where the original always counts every letter as equally wide. Take the package again once it can do that.
+///
+/// MIT License
+///
+/// Copyright (c) 2026 Anomaly
+///
+/// Permission is hereby granted, free of charge, to any person obtaining a copy
+/// of this software and associated documentation files (the "Software"), to deal
+/// in the Software without restriction, including without limitation the rights
+/// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+/// copies of the Software, and to permit persons to whom the Software is
+/// furnished to do so, subject to the following conditions:
+///
+/// The above copyright notice and this permission notice shall be included in all
+/// copies or substantial portions of the Software.
+///
+/// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+/// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+/// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+/// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+/// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+/// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+/// SOFTWARE.
+namespace dashboard.web
+
+/// Wire version written to `header[0]`.
+pub const ABI_VERSION: u32 = 2u32
+/// Number of `u32` words in the serialized frame header (128 bytes).
+pub const HEADER_WORDS: u64 = 32u64
+/// Initial live-node reservation for `Surface.open`; grows automatically on demand.
+pub const DEFAULT_CAPACITY: u64 = 128u64
+/// Maximum UTF-8 byte length accepted by `Surface.edit` (1 MiB).
+pub const MAX_EDIT_BYTES: u64 = 1048576u64
+
+/// Packed `FrameHeader` flag/wakeup bits.
+pub const FLAG_BUSY: u32 = 1u32
+pub const FLAG_RING: u32 = 2u32
+pub const FLAG_ANIMATING: u32 = 4u32
+pub const FLAG_HAS_DEADLINE: u32 = 8u32
+pub const FLAG_QUIT: u32 = 16u32
+/// Set when `focus_value_at..focus_value_at + focus_value_len` in the `text` plane holds the
+/// authoritative UTF-8 value of the focused editable single-line field omitted from `controls`.
+pub const FLAG_HAS_FOCUS_VALUE: u32 = 32u32
+/// Set when an active visible `Role.Dialog` node lives inside an input-blocking overlay container.
+pub const FLAG_MODAL: u32 = 64u32
+
+/// `SurfaceWire.flags` bits.
+pub const SURFACE_VISIBLE: u32 = 1u32
+pub const SURFACE_OVERLAY: u32 = 2u32
+
+/// `A11yNode.flags` bit set on controls emitted from the overlay layer (`hit.overlay == true`).
+pub const CTRL_OVERLAY: u8 = 128u8
+
+/// `Surface.edit` operation wire codes matching `ui.FieldOperation`.
+pub const EDIT_SELECT: u32 = 0u32
+pub const EDIT_TYPE: u32 = 1u32
+pub const EDIT_PASTE: u32 = 2u32
+pub const EDIT_BACKSPACE: u32 = 3u32
+pub const EDIT_FORWARD_DELETE: u32 = 4u32
+pub const EDIT_CUT: u32 = 5u32
+pub const EDIT_UNDO: u32 = 6u32
+pub const EDIT_REDO: u32 = 7u32
+pub const EDIT_COMMIT: u32 = 8u32
+
+/// Packed 64-byte portal placement for `View.surface`, matching `ui.engine.SurfacePlacement`.
+@repr(C, nopad) @derive(Copy, Eq, abi.C)
+pub struct SurfaceWire {
+    slot_id: u32
+    flags: u32
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+    tl: f32
+    tr: f32
+    br: f32
+    bl: f32
+    clip_x: f32
+    clip_y: f32
+    clip_w: f32
+    clip_h: f32
+    pad0: u32
+    pad1: u32
+}
+
+/// When the host should next step a surface.
+///
+/// Replaces separate busy/animating/deadline flags inside Blood so an idle frame cannot carry
+/// a stray deadline. `write_header` packs this into the ABI v2 header bits at the wire boundary.
+@derive(Copy, Eq)
+pub enum Wakeup {
+    /// Nothing is pending or animating; wait for external input.
+    Idle
+    /// Visually at rest; wake at `deadline_ns` for the earliest queued `Cmds.after` timer.
+    At { deadline_ns: u64 }
+    /// Actively animating or has a pending frame; request the next display refresh.
+    Now
+}
+
+/// Exact counts and scheduling metadata for the most recently stepped frame.
+@derive(Eq)
+pub struct FrameHeader {
+    focus_ring: bool
+    wakeup: Wakeup
+    quads: u32
+    tris: u32
+    icons: u32
+    runs: u32
+    glyphs: u32
+    strokes: u32
+    images: u32
+    clips: u32
+    text_bytes: u32
+    controls: u32
+    name_bytes: u32
+    surfaces: u32
+    focus: u64
+    selection_anchor: u32
+    selection_caret: u32
+    glass_layers: u32
+    glyph_layers: u32
+    quit: bool = false
+    focus_rev: u64 = 0u64
+    has_focus_value: bool = false
+    focus_value_at: u32 = 0u32
+    focus_value_len: u32 = 0u32
+    has_modal: bool = false
+}
+
+/// Retained window, headless frame buffers, and reusable projection scratch slices.
+pub struct Surface<Msg> {
+    win: ui.Scene<Msg>
+    shell: ui.Window
+    mirror: ui.engine.Projected
+    runs: Vec<ui.engine.TextRun>
+    controls: Vec<ui.engine.A11yNode>
+    surfaces: Vec<SurfaceWire>
+    last_was_pointer: bool = false
+    priv sel_override: bool = false
+    priv sel_focus: ui.Id = ui.Id.none()
+    priv sel_has_owner: bool = false
+    priv sel_owner_key: u64 = 0u64
+    priv sel_owner_gen: u64 = 0u64
+    priv sel_rev: u64 = 0u64
+    priv sel_anchor: u32 = 0u32
+    priv sel_caret: u32 = 0u32
+    priv sel_decl_anchor: u64 = 0u64
+    priv sel_decl_caret: u64 = 0u64
+    priv has_focus_value: bool = false
+    priv focus_value_at: u32 = 0u32
+    priv focus_value_len: u32 = 0u32
+    priv field_control_nodes: Vec<u32> = []
+}
+
+/// Opens a browser surface with `DEFAULT_CAPACITY` reserved slots.
+pub fn Surface.open<Msg>(width: f32, height: f32, reduced: bool) -> Surface<Msg> {
+    Surface.open_with_capacity<Msg>(DEFAULT_CAPACITY, width, height, reduced)
+}
+
+/// Opens a browser surface reserving `capacity` live-node slots on the window and projection buffers.
+pub fn Surface.open_with_capacity<Msg>(capacity: u64, width: f32, height: f32, reduced: bool) -> Surface<Msg> {
+    let win = ui.Scene.open<Msg>(capacity, width, height)
+    if reduced { win.prefer(.Reduced) }
+    let shell = ui.Window.headless(.Dark)
+    if capacity > DEFAULT_CAPACITY {
+        shell.core.fb.quads.reserve(std.u64.saturating_mul(capacity, 2u64))
+        shell.core.fb.runs.reserve(capacity)
+    }
+    Surface<Msg> {
+        win: move win
+        shell: move shell
+        mirror: ui.engine.Projected { hits: Vec.with_capacity<ui.engine.Hit>(capacity), runs: [], quads: [] }
+        runs: Vec.with_capacity<ui.engine.TextRun>(capacity)
+        controls: Vec.with_capacity<ui.engine.A11yNode>(capacity)
+        surfaces: Vec.with_capacity<SurfaceWire>(8u64)
+        last_was_pointer: false
+        field_control_nodes: Vec.with_capacity<u32>(capacity)
+    }
+}
+
+/// Grows the underlying window and frame scratch reservations while preserving live state.
+pub fn Surface.reserve<Msg>(mut s: Surface<Msg>, new_cap: u64) {
+    s.win.reserve(new_cap)
+    let quad_cap = std.u64.saturating_mul(new_cap, 2u64)
+    if quad_cap > s.shell.core.fb.quads.len() {
+        s.shell.core.fb.quads.reserve(quad_cap - s.shell.core.fb.quads.len())
+    }
+    if new_cap > s.shell.core.fb.runs.len() {
+        s.shell.core.fb.runs.reserve(new_cap - s.shell.core.fb.runs.len())
+    }
+    if new_cap > s.runs.len() { s.runs.reserve(new_cap - s.runs.len()) }
+    if new_cap > s.controls.len() { s.controls.reserve(new_cap - s.controls.len()) }
+    if new_cap > s.field_control_nodes.len() {
+        s.field_control_nodes.reserve(new_cap - s.field_control_nodes.len())
+    }
+    if new_cap > s.mirror.hits.len() { s.mirror.hits.reserve(new_cap - s.mirror.hits.len()) }
+    if new_cap > s.surfaces.len() { s.surfaces.reserve(new_cap - s.surfaces.len()) }
+}
+
+/// Authoritative UTF-8 value of the focused editable single-line field when omitted from
+/// `controls` (such as when scrolled offscreen), or `.None` otherwise.
+pub fn Surface.focus_value<Msg>(s: Surface<Msg>) -> Option<str> {
+    if !s.has_focus_value { return .None }
+    if s.focus_value_len == 0u32 { return .Some("") }
+    let bytes = s.win.slab.v.decl.bytes.view_of()
+    let at = s.focus_value_at.to_u64()
+    let len = s.focus_value_len.to_u64()
+    if at > bytes.len() || len > bytes.len() - at { return .None }
+    try { .Some(std.text.from_utf8_slice(bytes[at..at + len])?) } catch { std.Malformed => .None }
+}
+
+/// Returns the next wakeup schedule derived from `s`'s window state.
+@budget(max_heap_allocs: 0)
+pub fn Surface.wakeup<Msg>(s: Surface<Msg>) -> Wakeup {
+    if s.win.quit {
+        Wakeup.Idle
+    } else if s.win.wants_frame_now() {
+        Wakeup.Now
+    } else if s.win.next_deadline_ns() is .Some(deadline_ns) {
+        Wakeup.At { deadline_ns }
+    } else {
+        Wakeup.Idle
+    }
+}
+
+/// True when a visible semantic `Role.Dialog` node sits inside an active modal backdrop
+/// (`ui.engine.modal_backdrop_cover`: declared overlay container with `blocks_input`,
+/// finite positive alpha, and non-empty clipped bounds).
+@budget(max_heap_allocs: 0)
+priv fn has_active_modal_dialog<Msg>(win: ui.Scene<Msg>) -> bool {
+    let decl = win.slab.v.decl
+    if !decl.has_overlay { return false }
+    let shown = win.slab.shown
+    let n = std.num.min<u64>(
+        std.num.min<u64>(decl.len(), shown.exiting_from.to_u64()),
+        std.num.min<u64>(shown.alpha.len(), std.num.min<u64>(shown.id.len(), shown.presented.len())),
+    )
+    let k = 0u64
+    while k < n {
+        if ui.engine.modal_backdrop_cover(decl, shown, k) is .None {
+            k = k + 1u64
+            continue
+        }
+        let end = std.num.min<u64>(decl.end[k].to_u64(), n)
+        for i in k..end {
+            let a = shown.alpha[i]
+            if !std.f32.is_finite(a) || !(a > 0.0) { continue }
+            let id = decl.id[i]
+            if shown.id[i] != id { continue }
+            if win.a11y.node(id) is .Some(sem) && sem.role is .Dialog {
+                return true
+            }
+        }
+        k = if end > k { end } else { k + 1u64 }
+    }
+    false
+}
+
+/// Empty `FrameHeader` returned once a surface has received `EV_QUIT` or `Effect.Quit`.
+@budget(max_heap_allocs: 0)
+priv fn quit_header() -> FrameHeader {
+    FrameHeader {
+        focus_ring: false
+        wakeup: Wakeup.Idle
+        quads: 0u32, tris: 0u32, icons: 0u32, runs: 0u32, glyphs: 0u32,
+        strokes: 0u32, images: 0u32, clips: 0u32, text_bytes: 0u32,
+        controls: 0u32, name_bytes: 0u32, surfaces: 0u32,
+        focus: 0u64, selection_anchor: 0u32, selection_caret: 0u32,
+        glass_layers: 0u32, glyph_layers: 0u32,
+        quit: true, focus_rev: 0u64,
+    }
+}
+
+/// Shared post-step projection, selection capture, surfaces, and frame summary.
+priv fn finish_step<Msg>(mut s: Surface<Msg>, key_sel_changed: bool) -> FrameHeader {
+    let fb = s.shell.core.fb
+
+    let anchor = 0u32
+    let caret = 0u32
+    let focus_rev = 0u64
+    let has_multiline = false
+    let saw_focus_field = false
+    let focus_editable = false
+    let focus_node = ui.NO_NODE
+    let focus_val_len = 0u32
+    let (cur_has_owner, cur_owner_key, cur_owner_gen) = match s.win.eph.focus_owner {
+        .Some(o) => (true, o.key, o.gen)
+        .None => (false, 0u64, 0u64)
+    }
+    for field in s.win.slab.v.fields {
+        if field.kind is .MultiLine {
+            has_multiline = true
+            continue
+        }
+        let node = field.node.to_u64()
+        if node >= s.win.slab.v.decl.id.len() { continue }
+        let fid = s.win.slab.v.decl.id[node]
+        if fid == s.win.eph.focus {
+            saw_focus_field = true
+            if !field.read_only {
+                focus_editable = true
+                focus_node = field.node
+                focus_val_len = field.value_len
+            }
+            let decl_a = clamp_u32(field.selection.anchor)
+            let decl_c = clamp_u32(field.selection.caret)
+            if field.read_only {
+                s.sel_override = false
+                anchor = decl_a
+                caret = decl_c
+            } else if key_sel_changed {
+                let (sel_a, sel_c) = published_field_selection(s.win.eph, s.win.slab.v.decl, fid, field)
+                if sel_a != decl_a || sel_c != decl_c {
+                    s.sel_override = true
+                    s.sel_focus = fid
+                    s.sel_has_owner = cur_has_owner
+                    s.sel_owner_key = cur_owner_key
+                    s.sel_owner_gen = cur_owner_gen
+                    s.sel_rev = field.text_rev
+                    s.sel_anchor = sel_a
+                    s.sel_caret = sel_c
+                    s.sel_decl_anchor = field.selection.anchor
+                    s.sel_decl_caret = field.selection.caret
+                } else {
+                    s.sel_override = false
+                }
+                anchor = sel_a
+                caret = sel_c
+            } else if s.sel_override
+                && s.sel_focus == fid
+                && s.sel_has_owner == cur_has_owner
+                && s.sel_owner_key == cur_owner_key
+                && s.sel_owner_gen == cur_owner_gen
+                && s.sel_rev == field.text_rev
+                && s.sel_decl_anchor == field.selection.anchor
+                && s.sel_decl_caret == field.selection.caret {
+                anchor = s.sel_anchor
+                caret = s.sel_caret
+            } else {
+                s.sel_override = false
+                anchor = decl_a
+                caret = decl_c
+            }
+            focus_rev = field.text_rev
+        }
+    }
+    if !saw_focus_field { s.sel_override = false }
+
+    let hit_cap = std.num.max<u64>(s.win.slab.v.decl.len(), s.win.slab.shown.ghost_cap)
+    s.mirror.hits.clear()
+    if hit_cap > 0u64 { s.mirror.hits.reserve(hit_cap) }
+    s.controls.clear()
+    s.field_control_nodes.clear()
+    let field_cap = s.win.slab.v.fields.len()
+    if field_cap > 0 { s.field_control_nodes.reserve(field_cap) }
+    s.win.project_controls(mut s.mirror)
+    let focus_in_controls = false
+    for hit in s.mirror.hits {
+        if hit.kind is .Button && s.win.a11y.node(hit.id) is .Some(sem) {
+            if has_multiline && sem.role is .TextField && is_multiline_field_id(s.win.slab.v.fields.view_of(), hit.id) {
+                continue
+            }
+            if sem.role is .TextField { s.field_control_nodes.push(hit.node) }
+            let node = sem.to_abi(sem.label_at, sem.value_at)
+            node.x = hit.at.x
+            node.y = hit.at.y
+            node.w = hit.at.w
+            node.h = hit.at.h
+            node.flags = if hit.overlay { node.flags | CTRL_OVERLAY } else { node.flags & (255u8 ^ CTRL_OVERLAY) }
+            if node.id == s.win.eph.focus.bits { focus_in_controls = true }
+            s.controls.push(node)
+        }
+    }
+
+    // An HTML `<input>` paints its own selection, caret, and editable text while its single-line
+    // field survives control projection (and omits declared label placeholders on empty fields).
+    // Suppress active IME preedit splices and single-line field spans, except committed non-empty
+    // values (`value_len > 0`) whose `TextField` control was dropped, leaving identical
+    // non-editable labels, multiline editors, and clip indices untouched.
+    filter_non_editable_runs(
+        fb.runs.view_of(),
+        s.win.slab.v.fields.view_of(),
+        s.field_control_nodes.view_of(),
+        s.win.slab.v.decl.text_at.view_of(),
+        s.win.slab.v.decl.text_len.view_of(),
+        s.win.slab.v.decl.bytes.len(),
+        s.win.slab.shown.field_preedit_node,
+        s.win.slab.shown.field_text.len(),
+        mut s.runs
+    )
+
+    let has_focus_value = false
+    let focus_value_at = 0u32
+    let focus_value_len = 0u32
+    if focus_editable && !focus_in_controls && !s.win.eph.focus.is_none() {
+        if s.win.field_route(s.win.eph.focus) is .Some(fr) && fr.kind is .SingleLine {
+            if focus_val_len == 0u32 {
+                has_focus_value = true
+            } else {
+                let node = focus_node.to_u64()
+                if node < s.win.slab.v.decl.text_at.len() {
+                    let at = s.win.slab.v.decl.text_at[node]
+                    let at64 = at.to_u64()
+                    let len64 = focus_val_len.to_u64()
+                    let bytes_len = s.win.slab.v.decl.bytes.len()
+                    if at64 <= bytes_len && len64 <= bytes_len - at64 {
+                        has_focus_value = true
+                        focus_value_at = at
+                        focus_value_len = focus_val_len
+                    }
+                }
+            }
+        }
+    }
+    s.has_focus_value = has_focus_value
+    s.focus_value_at = focus_value_at
+    s.focus_value_len = focus_value_len
+
+    s.surfaces.clear()
+    for place in s.win.surfaces() {
+        let sflags = 0u32
+        if place.visible { sflags = sflags | SURFACE_VISIBLE }
+        if place.overlay { sflags = sflags | SURFACE_OVERLAY }
+        s.surfaces.push(SurfaceWire {
+            slot_id: place.slot_id
+            flags: sflags
+            x: place.rect.x, y: place.rect.y, w: place.rect.w, h: place.rect.h
+            tl: place.radii.tl, tr: place.radii.tr, br: place.radii.br, bl: place.radii.bl
+            clip_x: place.clip.x, clip_y: place.clip.y, clip_w: place.clip.w, clip_h: place.clip.h
+            pad0: 0u32, pad1: 0u32
+        })
+    }
+
+    let focus_ring = s.win.slab.shown.focus_anchor != ui.NO_NODE
+    let wakeup = s.wakeup()
+    let text_len = if fb.text.len() > 0u64 { fb.text.len() } else { s.win.slab.v.decl.bytes.len() }
+    FrameHeader {
+        focus_ring
+        wakeup
+        quads: clamp_u32(fb.quads.len())
+        tris: clamp_u32(fb.tris.len())
+        icons: clamp_u32(fb.icons.len())
+        runs: clamp_u32(s.runs.len())
+        glyphs: clamp_u32(fb.glyphs.len())
+        strokes: clamp_u32(fb.strokes.len())
+        images: clamp_u32(fb.images.len())
+        clips: clamp_u32(fb.clips.len())
+        text_bytes: clamp_u32(text_len)
+        controls: clamp_u32(s.controls.len())
+        name_bytes: clamp_u32(s.win.a11y.curr.name_bytes().len())
+        surfaces: clamp_u32(s.surfaces.len())
+        focus: s.win.eph.focus.bits
+        selection_anchor: anchor
+        selection_caret: caret
+        glass_layers: fb.glass_layers.to_u32()
+        glyph_layers: fb.glyph_layers.to_u32()
+        quit: false
+        focus_rev
+        has_focus_value
+        focus_value_at
+        focus_value_len
+        has_modal: has_active_modal_dialog(s.win)
+    }
+}
+
+@inline
+pub fn Surface.step_with<A, T: ui.engine.TextSystem, Msg: std.Clone + std.Storable>(
+    mut s: Surface<Msg>,
+    mut app: A,
+    now_ns: u64,
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+    text: T,
+    draw: |A, mut ui.View<Msg>| -> () from { draw },
+    on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { s, on },
+) -> FrameHeader {
+    if kind == ui.engine.EV_DOWN {
+        s.last_was_pointer = true
+    } else if kind == ui.engine.EV_KEY || kind == ui.engine.EV_TEXT || kind == ui.engine.EV_HOTKEY {
+        s.last_was_pointer = false
+    }
+    let prev_now_ns = s.win.now_ns
+    let t_ns = if now_ns < prev_now_ns { prev_now_ns } else { now_ns }
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns }
+    let prev_focus = s.win.eph.focus
+    let prev_owner = s.win.eph.focus_owner
+    let prev_caret = s.win.eph.caret
+    let prev_selection = s.win.eph.selection
+    let key_sel_changed = false
+    let alive = ui.engine.route_event_tick_with(ev, mut s.win, mut app, draw, on)
+    if alive {
+        if !(kind == ui.engine.EV_TICK && now_ns < prev_now_ns) {
+            if ui.engine.dispatch_host_event_with(ev, mut s.win, mut app, draw, on) {
+                let same_focus = !prev_focus.is_none()
+                    && s.win.eph.focus == prev_focus
+                    && s.win.eph.focus_owner == prev_owner
+                if same_focus && kind == ui.engine.EV_DOWN {
+                    let is_single = if s.win.staged {
+                        is_editable_single_field(s.win.draft.fields.view_of(), prev_focus)
+                    } else {
+                        is_editable_single_field(s.win.slab.v.fields.view_of(), prev_focus)
+                    }
+                    if is_single {
+                        s.win.eph.caret = prev_caret
+                        s.win.eph.selection = prev_selection
+                    }
+                } else if same_focus
+                    && (kind == ui.engine.EV_KEY || kind == ui.engine.EV_TEXT || kind == ui.engine.EV_HOTKEY)
+                    && (s.win.eph.caret != prev_caret || s.win.eph.selection != prev_selection) {
+                    key_sel_changed = true
+                }
+            }
+        }
+    } else if kind == ui.engine.EV_QUIT {
+        s.win.quit = true
+    }
+    if !alive || s.win.quit {
+        s.has_focus_value = false
+        s.focus_value_at = 0u32
+        s.focus_value_len = 0u32
+        return quit_header()
+    }
+
+    // Clear pointer_focus on the zero-key modality sentinel (`EV_KEY` with `a == 0, b == 0`),
+    // which `HostEvent.input` returns `.None` for so native browser Tab/nav switches Blood back
+    // to keyboard modality without routing a key, clearing focus, or waking animations.
+    if kind == ui.engine.EV_KEY && a == 0 && b == 0 && s.win.eph.pointer_focus {
+        s.win.eph.pointer_focus = false
+        s.win.pending = s.win.pending.join(ui.engine.FrameKind.Paint)
+    }
+
+    // Keep pointer-focus active when a mouse click triggers an HTML focus event
+    // (`EV_A11Y_ACTION`) before any keyboard event, because `Ephemera.focus_to` clears it.
+    if kind == ui.engine.EV_A11Y_ACTION && s.last_was_pointer && !s.win.eph.focus.is_none() {
+        s.win.eph.pointer_focus = true
+    }
+
+    let _ = s.win.step_with(app, mut s.shell, text, draw)
+    finish_step(mut s, key_sel_changed)
+}
+
+/// Advances the clock monotonically, dispatches one optional host wire event via
+/// `ui.engine.route_event_tick`, steps `app`, and builds the filtered text runs, interactive
+/// controls, portal placements, and frame summary.
+pub fn Surface.step<A: ui.App<Msg>, Msg: std.Clone>(
+    mut s: Surface<Msg>,
+    mut app: A,
+    now_ns: u64,
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+) -> FrameHeader {
+    if kind == ui.engine.EV_DOWN {
+        s.last_was_pointer = true
+    } else if kind == ui.engine.EV_KEY || kind == ui.engine.EV_TEXT || kind == ui.engine.EV_HOTKEY {
+        s.last_was_pointer = false
+    }
+    let prev_now_ns = s.win.now_ns
+    let t_ns = if now_ns < prev_now_ns { prev_now_ns } else { now_ns }
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns }
+    let prev_focus = s.win.eph.focus
+    let prev_owner = s.win.eph.focus_owner
+    let prev_caret = s.win.eph.caret
+    let prev_selection = s.win.eph.selection
+    let key_sel_changed = false
+    let alive = ui.engine.route_event_tick(ev, mut s.win, mut app)
+    if alive {
+        if !(kind == ui.engine.EV_TICK && now_ns < prev_now_ns) {
+            if ui.engine.dispatch_host_event(ev, mut s.win, mut app) {
+                let same_focus = !prev_focus.is_none()
+                    && s.win.eph.focus == prev_focus
+                    && s.win.eph.focus_owner == prev_owner
+                if same_focus && kind == ui.engine.EV_DOWN {
+                    let is_single = if s.win.staged {
+                        is_editable_single_field(s.win.draft.fields.view_of(), prev_focus)
+                    } else {
+                        is_editable_single_field(s.win.slab.v.fields.view_of(), prev_focus)
+                    }
+                    if is_single {
+                        s.win.eph.caret = prev_caret
+                        s.win.eph.selection = prev_selection
+                    }
+                } else if same_focus
+                    && (kind == ui.engine.EV_KEY || kind == ui.engine.EV_TEXT || kind == ui.engine.EV_HOTKEY)
+                    && (s.win.eph.caret != prev_caret || s.win.eph.selection != prev_selection) {
+                    key_sel_changed = true
+                }
+            }
+        }
+    } else if kind == ui.engine.EV_QUIT {
+        s.win.quit = true
+    }
+    if !alive || s.win.quit {
+        s.has_focus_value = false
+        s.focus_value_at = 0u32
+        s.focus_value_len = 0u32
+        return quit_header()
+    }
+
+    // Clear pointer_focus on the zero-key modality sentinel (`EV_KEY` with `a == 0, b == 0`),
+    // which `HostEvent.input` returns `.None` for so native browser Tab/nav switches Blood back
+    // to keyboard modality without routing a key, clearing focus, or waking animations.
+    if kind == ui.engine.EV_KEY && a == 0 && b == 0 && s.win.eph.pointer_focus {
+        s.win.eph.pointer_focus = false
+        s.win.pending = s.win.pending.join(ui.engine.FrameKind.Paint)
+    }
+
+    // Keep pointer-focus active when a mouse click triggers an HTML focus event
+    // (`EV_A11Y_ACTION`) before any keyboard event, because `Ephemera.focus_to` clears it.
+    if kind == ui.engine.EV_A11Y_ACTION && s.last_was_pointer && !s.win.eph.focus.is_none() {
+        s.win.eph.pointer_focus = true
+    }
+
+    let _ = s.win.step(app, mut s.shell, ui.OutlineText {})
+    finish_step(mut s, key_sel_changed)
+}
+
+/// Serializes `h` into the first `HEADER_WORDS` (32) entries of `out`. Returns `1` on success.
+@budget(max_heap_allocs: 0)
+pub fn write_header(h: FrameHeader, mut out: [u32]) -> u32 {
+    if out.len() < HEADER_WORDS { return 0u32 }
+    let has_fv = !h.quit && h.has_focus_value
+    let is_modal = !h.quit && h.has_modal
+    let flags = (if h.focus_ring { FLAG_RING } else { 0u32 })
+        | (if h.quit { FLAG_QUIT } else { 0u32 })
+        | (if has_fv { FLAG_HAS_FOCUS_VALUE } else { 0u32 })
+        | (if is_modal { FLAG_MODAL } else { 0u32 })
+    let deadline_ns = 0u64
+    if !h.quit {
+        match h.wakeup {
+            Wakeup.Idle => ()
+            Wakeup.At { deadline_ns: due } => {
+                flags = flags | FLAG_BUSY | FLAG_HAS_DEADLINE
+                deadline_ns = due
+            }
+            Wakeup.Now => {
+                flags = flags | FLAG_BUSY | FLAG_ANIMATING
+            }
+        }
+    }
+    out[0u64] = ABI_VERSION
+    out[1u64] = flags
+    out[2u64] = h.quads
+    out[3u64] = h.tris
+    out[4u64] = h.icons
+    out[5u64] = h.runs
+    out[6u64] = h.glyphs
+    out[7u64] = h.strokes
+    out[8u64] = h.images
+    out[9u64] = h.clips
+    out[10u64] = h.text_bytes
+    out[11u64] = h.controls
+    out[12u64] = h.name_bytes
+    out[13u64] = h.surfaces
+    out[14u64] = h.focus.to_u32()
+    out[15u64] = (h.focus >> 32u64).to_u32()
+    out[16u64] = deadline_ns.to_u32()
+    out[17u64] = (deadline_ns >> 32u64).to_u32()
+    out[18u64] = h.selection_anchor
+    out[19u64] = h.selection_caret
+    out[20u64] = h.glass_layers
+    out[21u64] = h.glyph_layers
+    out[22u64] = h.focus_rev.to_u32()
+    out[23u64] = (h.focus_rev >> 32u64).to_u32()
+    let fv_at = if has_fv { h.focus_value_at } else { 0u32 }
+    let fv_len = if has_fv { h.focus_value_len } else { 0u32 }
+    out[24u64] = fv_at
+    out[25u64] = fv_len
+    for i in 26u64..HEADER_WORDS { out[i] = 0u32 }
+    1u32
+}
+
+/// Validates a field edit request and captures the window state the post-edit update needs.
+priv fn plan_field_edit<Msg>(
+    s: Surface<Msg>,
+    id: u64,
+    basis: u64,
+    command: u32,
+    anchor: u32,
+    caret: u32,
+    data_len: u64,
+) -> Option<(ui.FieldOperation, ui.Id, u64, u64, bool, Option<ui.authority.Owner>)> {
+    if s.win.quit || data_len > MAX_EDIT_BYTES { return .None }
+    let op: ui.FieldOperation = match command {
+        EDIT_SELECT => .Select
+        EDIT_TYPE => .Type
+        EDIT_PASTE => .Paste
+        EDIT_BACKSPACE => .Backspace
+        EDIT_FORWARD_DELETE => .ForwardDelete
+        EDIT_CUT => .Cut
+        EDIT_UNDO => .Undo
+        EDIT_REDO => .Redo
+        EDIT_COMMIT => .Commit
+        _ => return .None
+    }
+    let target = ui.Id { bits: id }
+    let snapped = if s.win.staged {
+        snap_field_in_view(s.win.draft, target, basis, anchor, caret)
+    } else {
+        snap_field_in_view(s.win.slab.v, target, basis, anchor, caret)
+    }
+    let .Some((sa, sc, vlen)) = snapped else { return .None }
+    let replaced = if sa > sc { sa - sc } else { sc - sa }
+    let insert_len = match op {
+        .Type | .Commit | .Paste => data_len
+        _ => 0u64
+    }
+    if insert_len > 0u64 && (vlen - replaced) + insert_len > MAX_EDIT_BYTES { return .None }
+    let had_focus = s.win.eph.focus == target
+    let owner_before = s.win.eph.focus_owner
+    .Some((op, target, sa, sc, had_focus, owner_before))
+}
+
+/// Applies the selection side effects after a committed field edit and returns `ok`.
+priv fn settle_field_edit<Msg>(
+    mut s: Surface<Msg>,
+    target: ui.Id,
+    command: u32,
+    ok: bool,
+    had_focus: bool,
+    owner_before: Option<ui.authority.Owner>,
+) -> bool {
+    if ok && s.sel_override && s.sel_focus == target { s.sel_override = false }
+    if ok && command == EDIT_SELECT && had_focus
+        && s.win.eph.focus == target && s.win.eph.focus_owner == owner_before {
+        let fresh = if s.win.staged {
+            snapped_field_selection(s.win.draft, target)
+        } else {
+            snapped_field_selection(s.win.slab.v, target)
+        }
+        if fresh is .Some((fa, fc)) {
+            let _ = if fa == fc { s.win.eph.caret_to(target, fc) } else { s.win.eph.select(target, fa, fc) }
+            s.win.eph.deferred_selection = .None
+        }
+    }
+    ok
+}
+
+/// Validates `id`, `basis`, and UTF-8 byte offsets against the latest staged or presented
+/// single-line field declaration, returning `(snapped_anchor, snapped_caret, value_len)`.
+@budget(max_heap_allocs: 0)
+priv fn snap_field_in_view<Msg>(
+    v: ui.View<Msg>,
+    id: ui.Id,
+    basis: u64,
+    anchor: u32,
+    caret: u32,
+) -> Option<(u64, u64, u64)> {
+    for field in v.fields {
+        if field.id != id { continue }
+        if !(field.kind is .SingleLine) || field.read_only { return .None }
+        if field.text_rev != basis { return .None }
+        if anchor > field.value_len || caret > field.value_len { return .None }
+        let node = field.node.to_u64()
+        if node >= v.decl.text_at.len() { return .None }
+        let base = v.decl.text_at[node].to_u64()
+        let vlen = field.value_len.to_u64()
+        let bytes = v.decl.bytes.view_of()
+        let sa = ui.edit_snap(bytes, base, vlen, anchor.to_u64())
+        let sc = ui.edit_snap(bytes, base, vlen, caret.to_u64())
+        return .Some((sa, sc, vlen))
+    }
+    .None
+}
+
+/// Routes one committed browser text edit into `app` against snapshot revision `basis`.
+/// Selection is expressed in UTF-8 bytes and snapped down to grapheme boundaries before checking
+/// `MAX_EDIT_BYTES`. Reads the staged view when present so chained edits before `Surface.step`
+/// validate against the latest committed value and revision.
+pub fn Surface.edit<A: ui.App<Msg>, Msg: std.Clone>(
+    mut s: Surface<Msg>,
+    mut app: A,
+    id: u64,
+    time_ns: u64,
+    basis: u64,
+    command: u32,
+    anchor: u32,
+    caret: u32,
+    data: [u8],
+) -> bool {
+    let .Some((op, target, sa, sc, had_focus, owner_before)) =
+        plan_field_edit(s, id, basis, command, anchor, caret, data.len()) else { return false }
+    let text = try { std.text.from_utf8_slice(data)? } catch { std.Malformed => return false }
+    let ok = s.win.edit_field(mut app, target, ui.FieldChange {
+        operation: op, text: move text, time_ns
+        selection: ui.FieldSelection { anchor: sa, caret: sc }
+        basis: .Some(basis)
+    })
+    settle_field_edit(mut s, target, command, ok, had_focus, owner_before)
+}
+
+@inline
+pub fn Surface.edit_with<A, Msg: std.Clone + std.Storable>(
+    mut s: Surface<Msg>,
+    mut app: A,
+    id: u64,
+    time_ns: u64,
+    basis: u64,
+    command: u32,
+    anchor: u32,
+    caret: u32,
+    data: [u8],
+    draw: |A, mut ui.View<Msg>| -> () from { draw },
+    on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { s, on },
+) -> bool {
+    let .Some((op, target, sa, sc, had_focus, owner_before)) =
+        plan_field_edit(s, id, basis, command, anchor, caret, data.len()) else { return false }
+    let text = try { std.text.from_utf8_slice(data)? } catch { std.Malformed => return false }
+    let ok = s.win.edit_field_with(mut app, target, ui.FieldChange {
+        operation: op, text: move text, time_ns
+        selection: ui.FieldSelection { anchor: sa, caret: sc }
+        basis: .Some(basis)
+    }, draw, on)
+    settle_field_edit(mut s, target, command, ok, had_focus, owner_before)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn snap_field_pair(
+    decl: ui.engine.Decl,
+    field: ui.engine.FieldBinding,
+    anchor: u64,
+    caret: u64,
+) -> Option<(u32, u32)> {
+    let node = field.node.to_u64()
+    if node >= decl.text_at.len() { return .None }
+    let base = decl.text_at[node].to_u64()
+    let vlen = field.value_len.to_u64()
+    let bytes = decl.bytes.view_of()
+    .Some((
+        clamp_u32(ui.edit_snap(bytes, base, vlen, anchor)),
+        clamp_u32(ui.edit_snap(bytes, base, vlen, caret)),
+    ))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn snapped_field_selection<Msg>(v: ui.View<Msg>, target: ui.Id) -> Option<(u32, u32)> {
+    for field in v.fields {
+        if field.id != target { continue }
+        if !(field.kind is .SingleLine) || field.read_only { return .None }
+        return snap_field_pair(v.decl, field, field.selection.anchor, field.selection.caret)
+    }
+    .None
+}
+
+/// Reads the focused editable single-line field's live ephemeral selection (matching
+/// `ui.engine.input_selection`) so default `Escape` collapses reach the host `<input>` instead of
+/// being overwritten by the unchanged declared `field.selection`.
+@budget(max_heap_allocs: 0)
+priv fn published_field_selection(
+    eph: ui.engine.Ephemera,
+    decl: ui.engine.Decl,
+    fid: ui.Id,
+    field: ui.engine.FieldBinding,
+) -> (u32, u32) {
+    if !field.read_only {
+        if eph.selection is .Some(sel) && sel.field == fid {
+            if snap_field_pair(decl, field, sel.anchor.to_u64(), sel.head.to_u64()) is .Some(pair) {
+                return pair
+            }
+            return (std.num.min<u32>(sel.anchor, field.value_len), std.num.min<u32>(sel.head, field.value_len))
+        }
+        if eph.caret is .Some(c) && c.field == fid {
+            if snap_field_pair(decl, field, c.at.to_u64(), c.at.to_u64()) is .Some(pair) {
+                return pair
+            }
+            let at = std.num.min<u32>(c.at, field.value_len)
+            return (at, at)
+        }
+    }
+    (clamp_u32(field.selection.anchor), clamp_u32(field.selection.caret))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_editable_single_field(fields: [ui.engine.FieldBinding], id: ui.Id) -> bool {
+    for field in fields {
+        if field.id == id { return field.kind is .SingleLine && !field.read_only }
+    }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_multiline_field_id(fields: [ui.engine.FieldBinding], id: ui.Id) -> bool {
+    for field in fields {
+        if field.id == id { return field.kind is .MultiLine }
+    }
+    false
+}
+
+/// True when `target` appears in `nodes`, which must be sorted in ascending order.
+@budget(max_heap_allocs: 0)
+priv fn has_sorted_node(nodes: [u32], target: u32) -> bool {
+    let lo: u64 = 0
+    let hi = nodes.len()
+    while lo < hi {
+        let mid = lo + ((hi - lo) >> 1)
+        let node = nodes[mid]
+        if node < target {
+            lo = mid + 1
+        } else if node > target {
+            hi = mid
+        } else {
+            return true
+        }
+    }
+    false
+}
+
+/// Exclusive end byte offset of `field`'s declared text span in `decl.bytes`.
+@budget(max_heap_allocs: 0)
+priv fn field_span_end(
+    field: ui.engine.FieldBinding,
+    text_at: [u32],
+    text_len: [u32],
+) -> u64 {
+    let node = field.node.to_u64()
+    if node >= text_at.len() || node >= text_len.len() { return 0u64 }
+    text_at[node].to_u64() + text_len[node].to_u64()
+}
+
+/// First index in `start..end` whose declared text span ends strictly after `target`.
+@budget(max_heap_allocs: 0)
+priv fn upper_bound_field_end(
+    fields: [ui.engine.FieldBinding],
+    text_at: [u32],
+    text_len: [u32],
+    start: u64,
+    end: u64,
+    target: u64,
+) -> u64 {
+    let lo = start
+    let hi = end
+    while lo < hi {
+        let mid = lo + ((hi - lo) >> 1u64)
+        if field_span_end(fields[mid], text_at, text_len) <= target {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+@budget(max_heap_allocs: 0)
+priv fn run_in_single_field(
+    field: ui.engine.FieldBinding,
+    text_at: [u32],
+    text_len: [u32],
+    preedit_node: u32,
+    off: u64,
+    run_end: u64,
+) -> bool {
+    if !(field.kind is .SingleLine) || field.node == preedit_node { return false }
+    let node = field.node.to_u64()
+    if node >= text_at.len() || node >= text_len.len() { return false }
+    let flen = text_len[node].to_u64()
+    if flen == 0u64 { return false }
+    let fat = text_at[node].to_u64()
+    off >= fat && run_end <= fat + flen
+}
+
+/// Copies runs from `src` into `dst` except active IME preedit splices and single-line field
+/// spans that either appear in `field_control_nodes` (sorted ascending by `node`, matching
+/// `Scene.project_controls`) or hold an empty field's substituted label placeholder
+/// (`value_len == 0`), preserving order and clip indices. `View` appends `fields` and
+/// `decl.bytes` in declaration order, so `text_at + text_len` is non-decreasing; zero-byte spans
+/// (`text_len == 0`) are skipped without colliding with the next sibling's offset, while the
+/// preedit splice `[decl_bytes_len, decl_bytes_len + preedit_len)` is filtered directly without
+/// moving the monotonic cursor.
+priv fn filter_non_editable_runs(
+    src: [ui.engine.TextRun],
+    fields: [ui.engine.FieldBinding],
+    field_control_nodes: [u32],
+    text_at: [u32],
+    text_len: [u32],
+    decl_bytes_len: u64,
+    preedit_node: u32,
+    preedit_len: u64,
+    mut dst: Vec<ui.engine.TextRun>,
+) {
+    dst.clear()
+    let field_n = fields.len()
+    let preedit_end = if preedit_node != ui.NO_NODE && preedit_len > 0u64 {
+        if preedit_len > std.u64.MAX - decl_bytes_len { std.u64.MAX } else { decl_bytes_len + preedit_len }
+    } else {
+        decl_bytes_len
+    }
+    if field_n == 0u64 {
+        for run in src {
+            let off = run.byte_off.to_u64()
+            let rlen = run.byte_len.to_u64()
+            if !(preedit_end > decl_bytes_len && rlen > 0u64 && off >= decl_bytes_len && off + rlen <= preedit_end) {
+                dst.push(run)
+            }
+        }
+        return
+    }
+    let max_end = field_span_end(fields[field_n - 1u64], text_at, text_len)
+    let fi = 0u64
+    let prev_off = 0u64
+    for run in src {
+        let off = run.byte_off.to_u64()
+        let rlen = run.byte_len.to_u64()
+        let run_end = off + rlen
+        if preedit_end > decl_bytes_len && rlen > 0u64 && off >= decl_bytes_len && run_end <= preedit_end {
+            continue
+        }
+        if rlen == 0u64 || off >= max_end {
+            dst.push(run)
+            continue
+        }
+        if off < prev_off {
+            fi = upper_bound_field_end(fields, text_at, text_len, 0u64, fi, off)
+        } else if fi < field_n && field_span_end(fields[fi], text_at, text_len) <= off {
+            fi += 1u64
+            if fi < field_n && field_span_end(fields[fi], text_at, text_len) <= off {
+                fi = upper_bound_field_end(fields, text_at, text_len, fi + 1u64, field_n, off)
+            }
+        }
+        prev_off = off
+        if fi >= field_n
+            || !run_in_single_field(fields[fi], text_at, text_len, preedit_node, off, run_end)
+            || (fields[fi].value_len > 0
+                && !has_sorted_node(field_control_nodes, fields[fi].node)) {
+            dst.push(run)
+        }
+    }
+}
+
+/// Copies `src` into `out` when `out.len() >= src.len()`, always returning `src.len()`.
+@budget(max_heap_allocs: 0)
+priv fn copy_all<T: std.Copy>(src: [T], mut out: [T]) -> u32 {
+    let n = src.len()
+    if out.len() >= n && n > 0u64 {
+        let _ = std.slice.copy_from<T>(mut out, src)
+    }
+    clamp_u32(n)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clamp_u32(v: u64) -> u32 {
+    if v > 4294967295u64 { 4294967295u32 } else { v.to_u32() }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Surface.copy_quads<Msg>(s: Surface<Msg>, mut out: [ui.engine.QuadInst]) -> u32 {
+    copy_all(s.shell.core.fb.quads.view_of(), mut out)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Surface.copy_tris<Msg>(s: Surface<Msg>, mut out: [ui.engine.TriInst]) -> u32 {
+    copy_all(s.shell.core.fb.tris.view_of(), mut out)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Surface.copy_icons<Msg>(s: Surface<Msg>, mut out: [ui.engine.IconRun]) -> u32 {
+    copy_all(s.shell.core.fb.icons.view_of(), mut out)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Surface.copy_runs<Msg>(s: Surface<Msg>, mut out: [ui.engine.TextRun]) -> u32 {
+    copy_all(s.runs.view_of(), mut out)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Surface.copy_glyphs<Msg>(s: Surface<Msg>, mut out: [ui.engine.GlyphInst]) -> u32 {
+    copy_all(s.shell.core.fb.glyphs.view_of(), mut out)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Surface.copy_strokes<Msg>(s: Surface<Msg>, mut out: [ui.engine.StrokeInst]) -> u32 {
+    copy_all(s.shell.core.fb.strokes.view_of(), mut out)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Surface.copy_images<Msg>(s: Surface<Msg>, mut out: [ui.engine.ImageInst]) -> u32 {
+    copy_all(s.shell.core.fb.images.view_of(), mut out)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Surface.copy_clips<Msg>(s: Surface<Msg>, mut out: [ui.engine.ClipRect]) -> u32 {
+    copy_all(s.shell.core.fb.clips.view_of(), mut out)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Surface.copy_text<Msg>(s: Surface<Msg>, mut out: [u8]) -> u32 {
+    let fb_text = s.shell.core.fb.text.view_of()
+    let src = if fb_text.len() > 0u64 { fb_text } else { s.win.slab.v.decl.bytes.view_of() }
+    copy_all(src, mut out)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Surface.copy_controls<Msg>(s: Surface<Msg>, mut out: [ui.engine.A11yNode]) -> u32 {
+    copy_all(s.controls.view_of(), mut out)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Surface.copy_names<Msg>(s: Surface<Msg>, mut out: [u8]) -> u32 {
+    copy_all(s.win.a11y.curr.name_bytes(), mut out)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Surface.copy_surfaces<Msg>(s: Surface<Msg>, mut out: [SurfaceWire]) -> u32 {
+    copy_all(s.surfaces.view_of(), mut out)
+}

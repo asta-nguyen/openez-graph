@@ -1,0 +1,77 @@
+/// Turns one file into chunks, symbols, imports and calls.
+namespace openez.parse
+
+/// What the index keeps about a file.
+pub struct Parsed {
+    pub chunks: Vec<openez.chunks.Chunk>,
+    pub code: openez.code.Code,
+    /// Which parser read the file; a graph build reads a file again when this is out of date.
+    pub version: str,
+}
+
+/// Parser versions of openez 1.11, whose output these parsers reproduce.
+pub const SCRIPT: str = "oxc-v13"
+pub const NATIVE: str = "native-v14"
+pub const PLAIN: str = "fallback-v15"
+pub const COMPONENT: str = "component-v2"
+pub const GRAPH: str = "oxc-v13|native-v14|fallback-v15|graph-v8"
+
+/// Languages read by the component parser, whose version is tracked on its own.
+pub fn reads_components(language: str) -> bool { language == "vue" || language == "svelte" || language == "astro" }
+
+fn only_chunks(move chunks: Vec<openez.chunks.Chunk>, version: str) -> Parsed { Parsed { chunks, code: openez.code.Code {}, version: version.clone() } }
+
+/// A file with one chunk per symbol, or cut every 80 lines when it has none.
+pub fn by_symbol(text: str, language: str, move code: openez.code.Code, version: str) -> Parsed {
+    let chunks = if code.symbols.is_empty() { openez.chunks.windows(text, "") } else { openez.chunks.symbols(text, language, code.symbols) }
+    Parsed { chunks, code, version: version.clone() }
+}
+
+/// Reads a language that has a tree-sitter grammar. `.None` when nothing was found in it.
+fn from_tree(path: str, language: str, text: str, version: str) -> Option<openez.code.Code> needs { openez.tree.Ts } {
+    let .Some(l) = openez.walk.Lang.of(language) else { return .None }
+    let source = if l == .CSharp { openez.csharp.blank_directives(text) } else { text.clone() }
+    let .Some(t) = openez.tree.parse(language, source, source, version == PLAIN) else { return .None }
+    // C headers read as C++ often have errors, and half a header is worse than plain text.
+    if t.broken && path.ends_with(".h") { return .None }
+    let c = openez.walk.run(l, t)
+    if c.symbols.is_empty() && c.imports.is_empty() { return .None }
+    match l {
+        .Python => openez.python.finish(text, mut c),
+        .Rust => openez.rust.finish(text, mut c),
+        _ => {}
+    }
+    // Without a native parser, a file without symbols keeps its imports only.
+    if version == PLAIN && c.symbols.is_empty() { c.called = [] }
+    .Some(c)
+}
+
+fn code(path: str, language: str, text: str) -> Parsed needs { openez.tree.Ts } {
+    match language {
+        "html" | "razor" | "xaml" | "msbuild" | "xml" | "gradle" | "protobuf" | "shell" | "dockerfile" => {
+            let p = only_chunks(openez.chunks.windows(text, language), SCRIPT)
+            if language == "html" { openez.angular.page(text, mut p.code) }
+            return p
+        }
+        "typescript" | "tsx" | "javascript" | "jsx" => if openez.script.file(path, language, text) is .Some(p) { return p },
+        "vue" | "svelte" | "astro" => return openez.component.file(path, language, text),
+        "sql" => if openez.sql.file(text) is .Some(p) { return p },
+        _ => {}
+    }
+    let version = match language { "python" | "go" | "rust" | "ruby" | "csharp" | "cpp" | "java" => NATIVE, _ => PLAIN }
+    if from_tree(path, language, text, version) is .Some(c) { return by_symbol(text, language, c, version) }
+    match language {
+        "python" | "go" | "rust" | "ruby" | "csharp" | "cpp" | "java" | "zig" | "php" | "kotlin" | "swift" | "c" | "dart" => only_chunks(openez.chunks.windows(text, ""), PLAIN),
+        _ => only_chunks(openez.chunks.whole(text, "code", language), PLAIN),
+    }
+}
+
+/// `path` is relative to the workspace.
+pub fn file(info: openez.languages.Info, path: str, text: str) -> Parsed needs { openez.tree.Ts } {
+    match info.kind {
+        .Markdown => only_chunks(openez.chunks.markdown(text), SCRIPT),
+        .Config => only_chunks(openez.chunks.config(text, info.language), SCRIPT),
+        .Code => code(path, info.language, text),
+        _ => only_chunks(openez.chunks.whole(text, "text", info.language), PLAIN),
+    }
+}

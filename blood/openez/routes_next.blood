@@ -1,0 +1,84 @@
+/// Next.js: the file system is the router.
+namespace openez.routes_next
+
+const SCRIPT: openez.re.Regex = openez.re.compile(r#"\.(?:[cm]?[jt]sx?)$"#)
+const TYPES: openez.re.Regex = openez.re.compile(r#"\.d\.[cm]?ts$"#)
+const TEST: openez.re.Regex = openez.re.compile(r#"\.(?:test|spec)\.[cm]?[jt]sx?$"#)
+const ROUTED: openez.re.Regex = openez.re.compile(r#"(?:^|\/)(?:app|pages)\/"#)
+/// A folder shown inside another page.
+const INTERCEPTED: openez.re.Regex = openez.re.compile(r#"^\(\.{1,3}\)"#)
+
+/// `app/**/route.ts` exports one handler per method; the other files export one page or handler.
+@derive(Copy, Eq)
+enum Kind { Methods, Handler, Page }
+
+pub struct Page { kind: Kind, path: str }
+
+/// The route a file is by its place in a Next.js project.
+pub fn page(files: openez.resolve.Files, file: u64, limit: u64, mut projects: Map<str, bool>) -> Option<Page> needs { std.sys.Fs } {
+    let path = files.list[file].path
+    if !ROUTED.matches(path) || !SCRIPT.matches(path) { return .None }
+    let dir = openez.routes.folder(path)
+    while !is_project(files, dir, limit, mut projects) {
+        if dir.is_empty() { return .None }
+        dir = openez.routes.folder(dir)
+    }
+    classify(if dir.is_empty() { path } else { path[dir.len() + 1..] })
+}
+
+fn is_project(files: openez.resolve.Files, dir: str, limit: u64, mut projects: Map<str, bool>) -> bool needs { std.sys.Fs } {
+    if projects.lookup_str(dir) is .Some(known) { return known }
+    let at = if dir.is_empty() { "" } else { "$dir/" }
+    let found = false
+    for ext in ["js", "mjs", "cjs", "ts", "mts"] { if files.find("${at}next.config.$ext") is .Some(_) { found = true } }
+    if !found && files.find("${at}package.json") is .Some(i) { found = depends(openez.routes.read(files, i, limit) ?? "") }
+    projects.insert(dir.clone(), found)
+    found
+}
+
+/// The package.json lists `next`.
+fn depends(manifest: str) -> bool {
+    let json = std.json.decode_value_bytes(manifest, 64) ?? return false
+    for key in ["dependencies", "devDependencies"] {
+        let list = json.get(key) ?? continue
+        if (list.get("next") ?? std.json.Value.Null) is .Str { value } { return !value.is_empty() }
+    }
+    false
+}
+
+/// `path` is relative to the project.
+pub fn classify(path: str) -> Option<Page> {
+    if TYPES.matches(path) || TEST.matches(path) { return .None }
+    let parts = path.split("/")
+    let first: u64 = if parts[0] == "src" { 1 } else { 0 }
+    if parts.len() < first + 2 { return .None }
+    let last: view str = parts[parts.len() - 1]
+    let .Some(ext) = SCRIPT.exec(last, 0) else { return .None }
+    let stem = last[..ext.start]
+    let app = parts[first] == "app"
+    if app && stem != "route" && stem != "page" || !app && parts[first] != "pages" { return .None }
+    let url: str = ""
+    let api = parts[first + 1] == "api"
+    for p in parts[first + 1..parts.len() - 1] {
+        // Private folders are not served; route groups and slots do not show in the URL.
+        if p.starts_with("_") || app && INTERCEPTED.matches(p) { return .None }
+        if app && (p.starts_with("@") || p.starts_with("(") && p.ends_with(")")) { continue }
+        url = openez.routes.join(url, p)
+    }
+    if app { return .Some(Page { kind: if stem == "route" { .Methods } else { .Page }, path: openez.routes.join(url, "") }) }
+    if stem.starts_with("_") { return .None }
+    if parts.len() == first + 2 { api = stem == "api" }
+    .Some(Page { kind: if api { .Handler } else { .Page }, path: openez.routes.join(url, if stem == "index" { "" } else { stem }) })
+}
+
+/// The routes of one file, given the names it exports.
+pub fn routes(file: u64, p: Page, exports: Set<str>, mut out: Vec<openez.routes.Route>) {
+    let methods = p.kind == .Methods
+    for name in if methods { ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"].to_vec() } else { ["default"].to_vec() } {
+        if !exports.contains(name) { continue }
+        out.push(openez.routes.Route {
+            framework: "nextjs", page: p.kind == .Page, method: match p.kind { .Methods => name.clone(), .Handler => "ANY", .Page => "GET" }, path: p.path.clone(), file, line: 1,
+            handler: .Export { name: name.clone() }, code: if methods { name.clone() } else { "default export" },
+        })
+    }
+}

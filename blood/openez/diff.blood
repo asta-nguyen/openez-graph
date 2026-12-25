@@ -1,0 +1,452 @@
+/// A git diff in terms of symbols: what each changed file defined before and after, and who calls
+/// it. The Blood port of `packages/core/src/diff-context.ts`.
+namespace openez.diff
+
+/// Lines `start..=end`, counted from 1.
+@derive(Copy)
+pub struct Range { pub start: u64, pub end: u64 }
+
+pub fn Range.meets(r: Range, first: u64, last: u64) -> bool { r.start <= last && r.end >= first }
+
+@derive(Copy, Eq)
+pub enum Change { Modified, Added, Deleted }
+
+pub fn Change.name(c: Change) -> str { match c { .Modified => "modified", .Added => "added", .Deleted => "deleted" } }
+
+pub struct Neighbor { pub name: str, pub path: str }
+
+pub struct Symbol {
+    pub name: str,
+    pub kind: str,
+    pub first: u64,
+    pub last: u64,
+    pub exported: Option<bool>,
+    pub parent: str,
+    pub change: Change,
+    pub callers: Vec<Neighbor> = [],
+    pub callees: Vec<Neighbor> = [],
+}
+
+pub struct File {
+    pub path: str,
+    /// Where the file was before a rename; empty for an added file.
+    pub old_path: str,
+    pub change: Change,
+    /// Changed lines, or the line after a removal.
+    pub now: Vec<Range> = [],
+    /// Changed lines of the old file.
+    pub before: Vec<Range> = [],
+    pub symbols: Vec<Symbol> = [],
+    /// Symbols of the old file that the diff touches, or all of them when the file is gone.
+    pub old: Vec<Symbol> = [],
+    pub imports: Vec<str> = [],
+    pub warning: str = "",
+}
+
+pub fn File.deleted(f: File) -> Vec<Symbol> { f.old.filter { s => s.change == .Deleted } }
+
+pub struct Report { pub target: str, pub files: Vec<File> }
+
+/// Symbols that changed plus those that are gone.
+pub fn Report.affected(r: Report) -> u64 {
+    let n: u64 = 0
+    for f in r.files { n = n + f.symbols.len() + f.deleted().len() }
+    n
+}
+
+pub fn Report.warnings(r: Report) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in r.files { if !f.warning.is_empty() { out.push(f.warning.clone()) } }
+    out
+}
+
+/// Which two versions to compare: `rev` against the working tree, or HEAD against the staged files.
+pub struct Scope { pub rev: str = "", pub staged: bool = false }
+
+const REV: openez.re.Regex = openez.re.compile(r#"^[A-Za-z0-9@](?:[A-Za-z0-9._/^~@{}-]*[A-Za-z0-9_^~@{}-])?(\.\.[A-Za-z0-9@](?:[A-Za-z0-9._/^~@{}-]*[A-Za-z0-9_^~@{}-])?)?$"#)
+
+/// A branch, tag, commit or range. Git would read a leading `-` as an option.
+pub fn is_rev(s: str) -> bool { s.len() <= 256 && s.split("..").len() <= 2 && REV.matches(s) }
+
+/// `start` names the ref and ends in the subject of the rule.
+pub fn bad_rev(start: str) -> str {
+    "$start must not start with '-', must not contain shell metacharacters or control characters, and must be a valid rev expression (e.g. HEAD, HEAD~1, main, origin/main, main..HEAD)."
+}
+
+// ── Git ──
+
+/// More output than this stops the TypeScript command.
+const MAX_DIFF: u64 = 10485760
+const MAX_BLOB: u64 = 5242880
+
+/// `text` is the output, or the reason when git did not succeed; `said` is what git itself printed.
+struct Ran { ok: bool, text: str, said: str }
+
+fn ran(o: std.sys.Output, args: str, most: u64) -> Ran {
+    if !(o.status is .Code(0)) { return Ran { ok: false, text: "Command failed: git $args\n${o.stderr}", said: o.stderr.clone() } }
+    if o.stdout.len() > most { return Ran { ok: false, text: "spawnSync git ENOBUFS (stdout or stderr buffer reached maxBuffer size limit)", said: "" } }
+    Ran { ok: true, text: o.stdout.clone(), said: "" }
+}
+
+fn command(root: str, args: [str]) -> std.sys.Command {
+    let c = std.sys.command("git")
+    for a in args { std.sys.arg(mut c, a) }
+    std.sys.in_dir(mut c, root)
+    c
+}
+
+/// Runs `git` once per list of arguments, several at a time.
+fn git(root: str, list: Vec<Vec<str>>, most: u64) -> Vec<Ran> needs { std.sys.Process } fails { openez.Fail } {
+    let outputs = try { std.sys.run_batch(list.map { args => command(root, args) }, 8)? } catch {
+        std.sys.IoError { .. } => fail openez.Fail { message: "Cannot run git" }
+    }
+    let out: Vec<Ran> = []
+    for i in 0..list.len() { out.push(ran(outputs[i], std.text.join(list[i], " "), most)) }
+    out
+}
+
+/// `git show` for each `revision:path`, and nothing for an empty one.
+fn shows(root: str, specs: Vec<str>) -> Vec<Ran> needs { std.sys.Process } fails { openez.Fail } {
+    let list: Vec<Vec<str>> = []
+    for s in specs { if !s.is_empty() { list.push(["show", s.clone()]) } }
+    let found = git(root, list, MAX_BLOB)?
+    let next: u64 = 0
+    let out: Vec<Ran> = []
+    for s in specs {
+        if s.is_empty() { out.push(Ran { ok: true, text: "", said: "" }); continue }
+        out.push(found[next].clone())
+        next = next + 1
+    }
+    out
+}
+
+/// The diff itself. `exact` leaves out the three unchanged lines around each change.
+fn text(root: str, scope: Scope, exact: bool) -> Ran needs { std.sys.Process } fails { openez.Fail } {
+    let args: Vec<str> = ["diff", "--no-color"]
+    if exact { args.push("-U0") }
+    args.append_move(["--src-prefix=a/", "--dst-prefix=b/"])
+    args.push(if scope.staged { "--staged" } else if scope.rev.is_empty() { "HEAD" } else { scope.rev.clone() })
+    git(root, [args], MAX_DIFF)?[0].clone()
+}
+
+/// The revision the old side of the diff comes from.
+fn old_rev(root: str, scope: Scope) -> str needs { std.sys.Process } fails { openez.Fail } {
+    if scope.rev.is_empty() { return "HEAD" }
+    let dots = scope.rev.find("..") ?? 0
+    if dots == 0 { return scope.rev.clone() }
+    let left = scope.rev[..dots].clone()
+    if !scope.rev[dots..].starts_with("...") { return left }
+    let base = git(root, [["merge-base", left.clone(), scope.rev[dots + 3..].clone()]], MAX_DIFF)?
+    let found = openez.text.trim(base[0].text)
+    if base[0].ok && !found.is_empty() { found } else { left }
+}
+
+// ── Reading the diff ──
+
+const HEADER: openez.re.Regex = openez.re.compile(r#"^diff --git (?:a\/([^\s"]+)|"a\/(.+?)") (?:b\/([^\s"]+)|"b\/(.+?)")$"#)
+const HUNK: openez.re.Regex = openez.re.compile(r#"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@"#)
+
+/// `side/path`, perhaps in quotes, without the side and the quotes.
+fn bare(name: str, side: str) -> str {
+    let s = if name.starts_with(side) { name[side.len()..].clone() } else { name.clone() }
+    if s.starts_with("\"") { s = s[1..].clone() }
+    if s.ends_with("\"") { s[..s.len() - 1].clone() } else { s }
+}
+
+/// The two paths of a `diff --git` line. A name with a space is cut at the wrong place, as in the
+/// TypeScript command, unless git repeats it in a `rename` line.
+fn header(line: str) -> (str, str) {
+    if HEADER.exec(line, 0) is .Some(m) {
+        let from = if m.has(1) { 1u64 } else { 2 }
+        let to = if m.has(3) { 3u64 } else { 4 }
+        return (m.get(line, from).to_owned(), m.get(line, to).to_owned())
+    }
+    let parts = line.split(" ")
+    if parts.len() < 4 { return ("", "") }
+    let rest = line[12 + parts[2].len()..].clone()
+    (bare(parts[2], "a/"), bare(rest, "b/"))
+}
+
+fn number(line: str, m: openez.re.Match, group: u64) -> u64 { if m.has(group) { std.num.parse_u64(m.get(line, group)) ?? 0 } else { 1 } }
+
+pub fn parse(diff: str) -> Vec<File> {
+    let out: Vec<File> = []
+    for raw in diff.split("\n") {
+        // Changed lines are most of a diff and never a header.
+        if raw.starts_with("+") || raw.starts_with("-") { continue }
+        let line = openez.text.trim(raw)
+        if line.starts_with("diff --git ") {
+            let names = header(line)
+            out.push(File { path: names.1.clone(), old_path: if names.0.is_empty() { names.1.clone() } else { names.0.clone() }, change: .Modified })
+            continue
+        }
+        if out.is_empty() { continue }
+        let f = out.len() - 1
+        if line.starts_with("new file mode") { out[f].change = .Added; out[f].old_path = "" }
+        else if line.starts_with("deleted file mode") { out[f].change = .Deleted }
+        else if line.starts_with("rename from ") { out[f].old_path = line[12..].clone() }
+        else if line.starts_with("rename to ") { out[f].path = line[10..].clone() }
+        else if line.starts_with("@@ ") && HUNK.exec(line, 0) is .Some(m) {
+            let old = number(line, m, 2)
+            let new = number(line, m, 4)
+            let old_at = number(line, m, 1)
+            let new_at = number(line, m, 3)
+            if old > 0 { out[f].before.push(Range { start: old_at, end: old_at + old - 1 }) }
+            if new > 0 { out[f].now.push(Range { start: new_at, end: new_at + new - 1 }) }
+            else if old > 0 && out[f].change != .Deleted {
+                // Only a removal: the symbol around the cut still changed.
+                let at = std.num.max(1u64, new_at)
+                out[f].now.push(Range { start: at, end: at })
+            }
+        }
+    }
+    out
+}
+
+/// The diff without context lines, or nothing when git fails.
+pub fn exact(root: str, scope: Scope) -> Vec<File> needs { std.sys.Process } {
+    let r = try { text(root, scope, true)? } catch { openez.Fail { .. } => return [] }
+    if r.ok { parse(r.text) } else { [] }
+}
+
+// ── Symbols ──
+
+/// `static_method` is only for the indexer.
+fn public_kind(kind: str) -> str {
+    match kind { "" => "symbol", "static_method" => "method", "static_function" => "function", _ => kind.clone() }
+}
+
+fn symbols(list: Vec<openez.code.Symbol>) -> Vec<Symbol> {
+    list.map { s =>
+        let first = std.num.max(1u64, s.first)
+        Symbol {
+            name: s.name.clone(), kind: public_kind(s.kind), first, last: if s.last == 0 { first } else { s.last },
+            exported: s.exported, parent: s.receiver.clone(), change: .Added,
+        }
+    }
+}
+
+fn touches(ranges: Vec<Range>, s: Symbol) -> bool {
+    for r in ranges { if r.meets(s.first, s.last) { return true } }
+    false
+}
+
+fn names(list: Vec<Symbol>) -> Set<str> {
+    let out = Set.new<str>()
+    for s in list { let _ = out.insert(s.name.clone()) }
+    out
+}
+
+/// The graph nodes of the changed files. `at` finds the first one with a symbol's name, or the
+/// first member with that name in any case.
+struct Graph { db: openez.db.Db, limit: u64, ids: Vec<str>, at: Map<str, u64> }
+
+fn Graph.load(db: openez.db.Db, files: Vec<File>, limit: u64) -> Graph needs { openez.db.Sqlite } fails { openez.Fail } {
+    let g = Graph { db, limit, ids: [], at: Map.new() }
+    if limit == 0 { return g }
+    let changed = Set.new<str>()
+    for f in files { let _ = changed.insert(f.path.clone()) }
+    for r in openez.db.rows(db, "SELECT id, label, json_extract(metadata, '$$.filePath') FROM graph_nodes WHERE type = 'symbol' ORDER BY rowid", [])? {
+        let path = r.text(2)
+        if !changed.contains_str(path) { continue }
+        let label = r.text(1)
+        let n = g.ids.len()
+        let _ = g.at.ensure("$path\n$label", n)
+        for i in 1..label.len() {
+            if label.byte(i - 1) == ':' && label.byte(i) == ':' { let _ = g.at.ensure("$path\n::${std.text.lower(label[i + 1..])}", n) }
+        }
+        g.ids.push(r.text(0))
+    }
+    g
+}
+
+/// The symbols that call, or are called by, a node.
+fn Graph.side(g: Graph, id: str, near: str, far: str) -> Vec<Neighbor> needs { openez.db.Sqlite } fails { openez.Fail } {
+    let sql = "SELECT n.label, coalesce(json_extract(n.metadata, '$$.filePath'), json_extract(n.metadata, '$$.path')) FROM graph_edges e JOIN graph_nodes n ON n.id = e.$far WHERE e.$near = ? AND e.type = 'calls' LIMIT ?"
+    let found = openez.db.rows(g.db, sql, [.Text(id.clone()), .Int(g.limit.to_i64())])?
+    found.map { r => Neighbor { name: r.text(0), path: r.text(1) } }
+}
+
+fn Graph.connect(g: Graph, path: str, mut s: Symbol) needs { openez.db.Sqlite } fails { openez.Fail } {
+    let none = g.ids.len()
+    let n = std.num.min(g.at.lookup_str("$path\n${s.name}") ?? none, g.at.lookup_str("$path\n::${std.text.lower(s.name)}") ?? none)
+    if n == none { return }
+    s.callers = g.side(g.ids[n], "to_node_id", "from_node_id")?
+    s.callees = g.side(g.ids[n], "from_node_id", "to_node_id")?
+}
+
+fn read(table: openez.languages.Table, path: str, text: str) -> Vec<Symbol> needs { openez.tree.Ts } {
+    symbols(openez.parse.file(table.infer(path), path, text).code.symbols)
+}
+
+/// The symbols of a file in the working tree, from the index when that holds the file as it is.
+fn current(db: openez.db.Db, root: str, table: openez.languages.Table, path: str, id: str, hash: str) -> Vec<Symbol> needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Fs } fails { openez.Fail } {
+    let text: Option<str> = try { .Some(std.text.from_utf8_lossy(std.sys.Fs.read(std.path.join(root, path))?)) } catch { std.sys.IoError { .. } => .None }
+    if text is .Some(t) && openez.chunks.hash(t) != hash { return read(table, path, t) }
+    let rows = openez.db.rows(db, "SELECT symbols FROM parsed_documents WHERE document_id = ?", [.Text(id.clone())])?
+    if rows.is_empty() { [] } else { symbols(openez.code.read(rows[0].text(0), "", "", "").symbols) }
+}
+
+const IMPORTS: str = "SELECT target.label
+         FROM graph_edges e
+         JOIN graph_nodes source ON source.id = e.from_node_id
+         JOIN graph_nodes target ON target.id = e.to_node_id
+         WHERE source.type = 'file'
+           AND source.label = ?
+          AND e.type = 'imports'"
+
+/// Compares the two versions `scope` names. `limit` is how many callers and callees to list for a
+/// symbol; 0 leaves those and the imports out.
+pub fn analyze(db: openez.db.Db, root: str, scope: Scope, limit: u64) -> Report needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Fs, std.sys.Process } fails { openez.Fail } {
+    if !scope.rev.is_empty() && scope.staged { fail openez.Fail { message: "Cannot combine a git ref with staged changes" } }
+    if !scope.rev.is_empty() && !is_rev(scope.rev) { fail openez.Fail { message: bad_rev("Invalid git ref '${scope.rev}': ref") } }
+    let diff = text(root, scope, false)?
+    if !diff.ok {
+        let named = if scope.rev.is_empty() { "" } else { " for ref '${scope.rev}'" }
+        let said = openez.text.trim(diff.said)
+        fail openez.Fail { message: "Failed to execute git diff$named: ${if said.is_empty() { diff.text } else { said }}" }
+    }
+    let rev = old_rev(root, scope)?
+    let files = parse(diff.text)
+    let staged = shows(root, files.map { f => if scope.staged && f.change != .Deleted { ":${f.path}" } else { "" } })?
+    let old = shows(root, files.map { f => if f.change == .Added { "" } else { "$rev:${f.old_path}" } })?
+    let table = openez.languages.Table.new()
+    // The graph follows the working tree, so it says nothing about staged files.
+    let graph = Graph.load(db, files, if scope.staged { 0 } else { limit })?
+    for i in 0..files.len() {
+        if !staged[i].ok { fail openez.Fail { message: staged[i].text.clone() } }
+        let f = files[i].clone()
+        let found: Vec<Symbol> = []
+        if f.change != .Deleted && scope.staged { found = read(table, f.path, staged[i].text) }
+        else if f.change != .Deleted {
+            for d in openez.db.rows(db, "SELECT id, content_hash FROM documents WHERE path = ?", [.Text(f.path.clone())])? {
+                found = current(db, root, table, f.path, d.text(0), d.text(1))?
+                if limit > 0 { for r in openez.db.rows(db, IMPORTS, [.Text(f.path.clone())])? { f.imports.push(r.text(0)) } }
+            }
+        }
+        for s in move found {
+            if !touches(f.now, s) { continue }
+            if f.change != .Added && touches(f.before, s) { s.change = .Modified }
+            f.symbols.push(s)
+        }
+        if f.change != .Added && old[i].ok { compare(mut f, read(table, f.old_path, old[i].text)) }
+        if !old[i].ok { f.warning = "Historical blob extraction failed for ${f.old_path} at $rev: ${old[i].text}" }
+        for s in mut f.symbols { graph.connect(f.path, mut s)? }
+        for s in mut f.old { graph.connect(f.path, mut s)? }
+        files[i] = f
+    }
+    Report { target: if scope.staged { "--staged" } else if scope.rev.is_empty() { "working-tree" } else { scope.rev.clone() }, files }
+}
+
+/// Tells a changed symbol from a new one by its name, and keeps the old symbols the diff touches.
+fn compare(mut f: File, move old: Vec<Symbol>) {
+    let before = names(old)
+    let after = names(f.symbols)
+    for s in move old {
+        if f.change == .Modified && !touches(f.before, s) { continue }
+        s.change = if f.change == .Modified && after.contains(s.name) { .Modified } else { .Deleted }
+        f.old.push(s)
+    }
+    if f.change == .Modified { for s in mut f.symbols { s.change = if before.contains(s.name) { .Modified } else { .Added } } }
+}
+
+// ── Writing ──
+
+fn write_neighbors(mut w: std.json.Writer, name: str, list: Vec<Neighbor>) {
+    w.key(name)
+    w.begin_array()
+    for n in list {
+        w.begin_object()
+        w.field_str("name", n.name)
+        if !n.path.is_empty() { w.field_str("filePath", n.path) }
+        w.end_object()
+    }
+    w.end_array()
+}
+
+fn write_symbols(mut w: std.json.Writer, name: str, list: Vec<Symbol>, old: bool) {
+    if old && list.is_empty() { return }
+    w.key(name)
+    w.begin_array()
+    for s in list {
+        w.begin_object()
+        w.field_str("name", s.name)
+        w.field_str("kind", s.kind)
+        w.field_u64("startLine", s.first)
+        w.field_u64("endLine", s.last)
+        if s.exported is .Some(b) { w.field_bool("exported", b) } else if !old { w.field_bool("exported", false) }
+        if !s.parent.is_empty() { w.field_str("parentSymbol", s.parent) }
+        if old { w.field_str("changeType", s.change.name()) }
+        if !old || !s.callers.is_empty() { write_neighbors(mut w, "callers", s.callers) }
+        if !old || !s.callees.is_empty() { write_neighbors(mut w, "callees", s.callees) }
+        if !old { w.field_str("changeType", s.change.name()) }
+        w.end_object()
+    }
+    w.end_array()
+}
+
+/// The report as the `diff_context` tool and `--json` give it.
+pub fn Report.write(r: Report, mut w: std.json.Writer) {
+    w.begin_object()
+    w.field_str("targetRef", r.target)
+    w.field_u64("totalFilesChanged", r.files.len())
+    w.field_u64("totalSymbolsAffected", r.affected())
+    w.key("files")
+    w.begin_array()
+    for f in r.files {
+        w.begin_object()
+        w.field_str("filePath", f.path)
+        w.field_str("status", f.change.name())
+        w.key("changedLineRanges")
+        w.begin_array()
+        for n in f.now {
+            w.begin_object()
+            w.field_u64("start", n.start)
+            w.field_u64("end", n.end)
+            w.end_object()
+        }
+        w.end_array()
+        write_symbols(mut w, "affectedSymbols", f.symbols, false)
+        if f.change != .Deleted { write_symbols(mut w, "oldSymbols", f.old, true) }
+        write_symbols(mut w, "deletedSymbols", f.deleted(), true)
+        if !f.imports.is_empty() { openez.json.texts(mut w, "imports", f.imports) }
+        if !f.warning.is_empty() { openez.json.texts(mut w, "warnings", [f.warning.clone()]) }
+        w.end_object()
+    }
+    w.end_array()
+    w.field_str("formattedSummary", r.summary())
+    let warnings = r.warnings()
+    if !warnings.is_empty() { openez.json.texts(mut w, "warnings", warnings) }
+    w.end_object()
+}
+
+const RULE: str = "============================================================"
+
+pub fn Report.summary(r: Report) -> str {
+    let out: Vec<str> = [RULE.clone(), " OpenEZ Diff Context: ${r.files.len()} modified files (${r.affected()} symbols affected)", RULE.clone()]
+    if r.files.is_empty() { out.push("  No modified files found in working tree.") }
+    for f in r.files {
+        out.push("\n${match f.change { .Added => "✨", .Deleted => "🗑️", .Modified => "📁" }} ${f.path} (${f.change.name()})")
+        if !f.imports.is_empty() { out.push("  • 📦 Imports: ${std.text.join(f.imports, ", ")}") }
+        let gone = f.deleted()
+        if !gone.is_empty() { out.push("  • 📛 Deleted symbols (${gone.len()}):") }
+        for s in gone { out.push("    └── 💀 ${s.name} [L${s.first}-L${s.last}] (deleted)") }
+        if f.change != .Deleted && !f.old.is_empty() {
+            out.push("  • 📜 Old symbols (${f.old.len()}):")
+            for s in f.old { out.push("    ├── 📝 ${s.name} [L${s.first}-L${s.last}] (${s.change.name()})") }
+        }
+        if f.symbols.is_empty() { out.push("  • (No indexed symbols modified)") }
+        for s in f.symbols {
+            let icon = if s.kind == "function" || s.kind == "method" { "🔹" } else { "📦" }
+            out.push("  • $icon ${s.name} [L${s.first}-L${s.last}] (${s.change.name()})")
+            if !s.callers.is_empty() { out.push("    ├── 👥 Callers (${s.callers.len()} affected):") }
+            for i in 0..s.callers.len() {
+                let c: view Neighbor = s.callers[i]
+                out.push("    │   ${if i + 1 == s.callers.len() { "└" } else { "├" }}── ${c.name}${if c.path.is_empty() { "" } else { " (${c.path})" }}")
+            }
+            if !s.callees.is_empty() { out.push("    └── 🔗 Calls: ${std.text.join(s.callees.map { c => c.name.clone() }, ", ")}") }
+        }
+    }
+    out.push("\n$RULE")
+    std.text.join(out, "\n")
+}

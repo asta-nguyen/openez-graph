@@ -1,0 +1,187 @@
+/// The small local embedding model: a table with one row of 256 numbers per token. A text's vector is
+/// the sum of its tokens' rows, scaled to length 1.
+namespace openez.model
+
+pub const NAME: str = "jina-code-static-256"
+const REPO: str = "astanguyen/jina-code-static-256"
+const REVISION: str = "b4459b817b536239ebbf8e29ff487fea4b16f3f7"
+const FILES: [(str, str); 2] = [
+    ("tokenizer.json", "40167c0ef833912d8e112df97e2e1aa5f79e6def47a63d2d77c9e3ea4ed0e7ae"),
+    ("model.safetensors", "2f9e0595785330808d5bddbb4ed72e97b171073a8c93567268472f42577dd80d"),
+]
+const WIDTH: u64 = 256
+const NONE: u32 = 0xffffffff
+
+fn wrong(message: str) -> openez.Fail { openez.Fail { message: message.clone() } }
+
+fn folder() -> str needs { std.sys.Env, std.sys.Fs } { std.path.join(openez.workspace.home(), ".openez/models/$REPO/$REVISION") }
+
+/// Downloads the files of the model that are missing or damaged.
+pub fn fetch() needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { openez.Fail } {
+    let dir = folder()
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        for (name, sum) in FILES {
+            let file = std.path.join(dir, name)
+            if is_whole(file, sum) { continue }
+            let part = "$file.part-${std.sys.Process.pid()}"
+            defer { let _ = try std.sys.Fs.remove(part) }
+            openez.release.download("https://huggingface.co/$REPO/resolve/$REVISION/$name", part, false)?
+            if !is_whole(part, sum) { fail wrong("Model checksum mismatch for $name") }
+            std.sys.Fs.rename(part, file)?
+        }
+    } catch {
+        std.sys.IoError { path, kind } => fail wrong("Could not store the embedding model at $path: ${kind.message()}")
+        openez.Fail { message } => fail wrong(message)
+    }
+}
+
+fn is_whole(file: str, sum: str) -> bool needs { std.sys.Fs } {
+    try { std.text.to_hex(std.crypto.sha256(std.sys.Fs.read(file)?).to_vec()) == sum } catch { std.sys.IoError { .. } => false }
+}
+
+// ── Tokens ──
+
+/// The tokens' bytes in one list, found through a hash table. A token's number is also the order
+/// in which its two halves are joined.
+struct Vocabulary { bytes: Vec<u8>, ends: Vec<u32>, ids: Vec<u32>, slots: Vec<u32> }
+
+const SLOT_MASK: u64 = 262143
+
+fn Vocabulary.span(v: Vocabulary, i: u64) -> [u8] from { v } { v.bytes[(if i == 0 { 0 } else { v.ends[i - 1].to_u64() })..v.ends[i].to_u64()] }
+
+/// The number of a token, or `NONE`.
+fn Vocabulary.id(v: Vocabulary, token: [u8]) -> u32 {
+    let slot = openez.tokens.hash(token) & SLOT_MASK
+    while v.slots[slot] != 0 {
+        let i = v.slots[slot].to_u64() - 1
+        if std.bytes.eq(v.span(i), token) { return v.ids[i] }
+        slot = (slot + 1) & SLOT_MASK
+    }
+    NONE
+}
+
+/// Tokenizer files write each byte as a printable character: itself where it is one, else one from U+0100 on.
+fn byte_of(c: u32) -> u8 {
+    if c < 256 { return c.to_u8() }
+    let n = c - 256
+    (if n < 33 { n } else if n < 67 { n + 94 } else { 173 }).to_u8()
+}
+
+fn read_vocabulary(text: str) -> Vocabulary fails { std.json.Bad } {
+    let v = Vocabulary { bytes: [], ends: [], ids: [], slots: Vec.filled(SLOT_MASK + 1, 0) }
+    let words = std.json.Cursor.new(text).field("model")?.field("vocab")?
+    while words.next_field()? is .Some(w) {
+        let from = v.bytes.len()
+        let word = w.key_str()?
+        let at: u64 = 0
+        while at < word.len() {
+            let d = std.text.decode_char(word, at)
+            v.bytes.push(byte_of(d.c))
+            at = at + d.len
+        }
+        let slot = openez.tokens.hash(v.bytes[from..]) & SLOT_MASK
+        while v.slots[slot] != 0 { slot = (slot + 1) & SLOT_MASK }
+        v.ends.push(v.bytes.len().to_u32())
+        v.ids.push(w.value.as_u64()?.to_u32())
+        v.slots[slot] = v.ids.len().to_u32()
+    }
+    v
+}
+
+/// The numbers of a text's tokens.
+fn Vocabulary.encode(v: Vocabulary, text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let at: u64 = 0
+    while true {
+        // `<pad>` and `<unk>` in a text are those tokens, without the space around them.
+        let pad = text[at..].find("<pad>") ?? text.len() - at
+        let unk = text[at..].find("<unk>") ?? text.len() - at
+        let end = at + std.num.min(pad, unk)
+        let part = text[at..end]
+        let from = if at > 0 { openez.text.skip_space(part, 0) } else { 0 }
+        v.add(part[from..if end < text.len() { from + openez.text.trim_end(part[from..]).len() } else { part.len() }], mut out)
+        if end == text.len() { return out }
+        out.push(if pad < unk { 0 } else { 1 })
+        at = end + 5
+    }
+    out
+}
+
+fn Vocabulary.add(v: Vocabulary, part: str, mut out: Vec<u32>) {
+    if part.is_empty() { return }
+    let text = if part.starts_with(" ") { part.clone() } else { " $part" }
+    let bytes = openez.text.as_bytes(text)
+    let at: u64 = 0
+    while at < text.len() {
+        let end = openez.tokens.gpt2_piece_end(text, at)
+        let piece = bytes[at..end]
+        let whole = v.id(piece)
+        if whole != NONE { out.push(whole) } else {
+            let next: Vec<u64> = []
+            let _ = openez.tokens.merge(piece, mut next, { b => v.id(b) })
+            let i: u64 = 0
+            while i < piece.len() { out.push(v.id(piece[i..next[i]])); i = next[i] }
+        }
+        at = end
+    }
+}
+
+// ── Vectors ──
+
+/// Empty until `load`.
+pub struct Model { words: Vocabulary = Vocabulary { bytes: [], ends: [], ids: [], slots: [] }, table: Vec<u8> = [], start: u64 = 0 }
+
+pub fn Model.is_loaded(m: Model) -> bool { !m.table.is_empty() }
+
+/// Reads the model from disk; `fetch` puts it there.
+pub fn load() -> Model needs { std.sys.Env, std.sys.Fs } fails { openez.Fail } {
+    let dir = folder()
+    try {
+        let words = read_vocabulary(std.sys.Fs.read_text(std.path.join(dir, "tokenizer.json"))?)?
+        let table = std.sys.Fs.read(std.path.join(dir, "model.safetensors"))?
+        // Eight bytes with the length of a JSON header, the header, then the rows.
+        let length: u64 = 0
+        for i in 0..std.num.min(table.len(), 8) { length = length | (table[i].to_u64() << (8 * i)) }
+        if table.len() < 8 || length > table.len() - 8 || (table.len() - 8 - length) != words.ids.len() * WIDTH * 2 { fail wrong("The embedding model in $dir is damaged; run 'openez embed' to download it again.") }
+        Model { words, table, start: 8 + length }
+    } catch {
+        std.sys.IoError { path, kind } => fail wrong("Could not read $path: ${kind.message()}. Run 'openez embed' to download the embedding model.")
+        std.Malformed { .. } => fail wrong("The embedding model in $dir is damaged.")
+        std.json.Bad { .. } => fail wrong("The embedding model in $dir is damaged.")
+        openez.Fail { message } => fail wrong(message)
+    }
+}
+
+/// A 16-bit float as a 32-bit one.
+fn wide(h: u32) -> f32 {
+    let sign = (h & 0x8000) << 16
+    let rest = h & 0x7fff
+    if rest < 0x400 {
+        let small = rest.to_f32() / 16777216.0
+        return if sign == 0 { small } else { -small }
+    }
+    std.f32.from_bits(sign | ((rest << 13) + (if rest < 0x7c00 { 0x38000000 } else { 0x70000000 })))
+}
+
+pub fn Model.embed(m: Model, text: str) -> Vec<f64> fails { openez.Fail } {
+    let sum: Vec<f32> = Vec.filled(WIDTH, 0.0)
+    for id in m.words.encode(text) {
+        let at = m.start + id.to_u64() * WIDTH * 2
+        let row = m.table[at..at + WIDTH * 2]
+        for i in 0..WIDTH { sum[i] = sum[i] + wide(row[i * 2].to_u32() | (row[i * 2 + 1].to_u32() << 8)) }
+    }
+    let square: f64 = 0.0
+    for x in sum { square = square + x.to_f64() * x.to_f64() }
+    if !(square > 0.0) || !std.f64.is_finite(square) { fail wrong("Local embedding produced an all-zero or non-finite vector") }
+    let length = std.f64.sqrt(square)
+    [x.to_f64() / length for x in sum]
+}
+
+test "bytes of a tokenizer file" {
+    assert byte_of('a') == 'a' && byte_of(0x120) == ' ' && byte_of(0x10a) == '\n' && byte_of(0x121) == 127 && byte_of(0x142) == 160 && byte_of(0x143) == 173
+}
+
+test "16-bit floats" {
+    assert wide(0x3c00) == 1.0 && wide(0xc000) == -2.0 && wide(0x0001) == 0.000000059604645 && wide(0x3555) == 0.33325195
+}

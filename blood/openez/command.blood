@@ -1,0 +1,281 @@
+/// What the shell commands share: reading arguments, finding the workspace, printing the answer.
+/// Exit status: 0 answered, 1 error, 2 nothing found, 3 a name matched several symbols.
+namespace openez.command
+
+pub struct Args {
+    /// Arguments that are not options.
+    pub words: Vec<str>,
+    priv given: Map<str, str>,
+}
+
+pub fn Args.has(a: Args, option: str) -> bool { a.given.contains_str(option) }
+
+/// The value given for a long option, or "".
+pub fn Args.text(a: Args, option: str) -> str { a.given.lookup_str(option) ?? "" }
+
+/// What ends a command early. `--json` also prints the code and the field `key`, whose `value` is JSON.
+pub struct Stop { pub code: str = "error", pub message: str, pub key: str = "", pub value: str = "" }
+
+/// Bad arguments, which are reported as plain text even with `--json`.
+struct Misuse { message: str }
+
+struct Flag { long: str, written: str, takes_value: bool, usual: str }
+
+/// The options a help text lists, by their long name, with the value each has when not given.
+fn flags(help: str) -> Vec<Flag> {
+    let out: Vec<Flag> = []
+    let about: str = ""
+    for line in help.split("\n") {
+        if line.starts_with("  -") && !line.contains("--help") {
+            let rest: view str = line[2..]
+            let written: view str = rest[..rest.find("  ") ?? rest.len()]
+            let long: view str = written[written.find("--") ?? 0..]
+            out.push(Flag { long: long[..long.find(" ") ?? long.len()].clone(), written: written.to_owned(), takes_value: written.contains("<"), usual: "" })
+            about = ""
+        }
+        // The text of an option can go on over several lines.
+        about.push(" ${openez.text.trim(line)}")
+        let mark = "(default: \""
+        let at = about.find(mark) ?? continue
+        if out.is_empty() || !about.ends_with("\")") { continue }
+        let n = out.len() - 1
+        out[n].usual = about[at + mark.len()..about.len() - 2].clone()
+        about = ""
+    }
+    out
+}
+
+/// `name` is the long or the short name of an option.
+fn flag_of(list: Vec<Flag>, name: str) -> Option<u64> {
+    for i in 0..list.len() { if list[i].long == name || list[i].written.starts_with("$name, ") { return .Some(i) } }
+    .None
+}
+
+/// "(Did you mean --json?)" under an unknown option or command, when a known one is close.
+fn similar(name: str, move known: Vec<str>) -> str {
+    let dashes = if name.starts_with("--") { "--" } else { "" }
+    let best: u64 = 3
+    let close: Vec<str> = []
+    for k in known {
+        let .Some(far) = std.text.damerau_levenshtein(name[dashes.len()..], k, 3) else { continue }
+        let longest = std.num.max(name.len() - dashes.len(), k.len())
+        if k.len() < 2 || far > best || (longest - far) * 10 <= longest * 4 { continue }
+        if far < best { best = far; close.clear() }
+        close.push("$dashes$k")
+    }
+    close.sort_by { (a: str, b: str) -> Ordering => openez.text.locale_cmp(a, b) }
+    match close.len() { 0 => "", 1 => "\n(Did you mean ${close[0]}?)", _ => "\n(Did you mean one of ${std.text.join(close, ", ")}?)" }
+}
+
+fn unknown_option(name: str, list: Vec<Flag>) -> Misuse {
+    let known = list.map { f => f.long[2..].clone() }
+    known.append_move(["help"])
+    openez.text.push_new(mut known, "version")
+    Misuse { message: "error: unknown option '$name'${if name.starts_with("--") { similar(name, known) } else { "" }}" }
+}
+
+/// Where the short option at the start of `arg` ends: `-p` of `-px`.
+fn short_len(arg: str) -> u64 { 1 + std.text.decode_char(arg, 1).len }
+
+const NEGATIVE: openez.re.Regex = openez.re.compile(r#"^-(\d+|\d*\.\d+)(e[+-]?\d+)?$"#)
+
+/// Reads arguments by the options and words the help text names, as `-p x`, `-px`, `--path x` or
+/// `--path=x`, anywhere. `.None` asks for the help text.
+fn parse(help: str, args: [str]) -> Option<Args> fails { Misuse } {
+    let list = flags(help)
+    let a = Args { words: [], given: Map.new() }
+    let unknown: str = ""
+    let wants_help = false
+    let started = false
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i = i + 1
+        if arg == "--" && started { for word in args[i..] { a.words.push(word.clone()) }; break }
+        let is_option = arg.len() > 1 && arg.starts_with("-")
+        started = started || is_option
+        // The TypeScript command drops a `--` that comes before every option.
+        if arg == "--" { continue }
+        // `-jv` is `-j -v`.
+        while !arg.starts_with("--") && is_option && arg.len() > 2 {
+            let .Some(f) = flag_of(list, arg[..short_len(arg)]) else { break }
+            if list[f].takes_value { break }
+            a.given.insert(list[f].long.clone(), "")
+            arg = "-${arg[2..]}"
+        }
+        if arg == "-h" || arg == "--help" { wants_help = true; continue }
+        if !is_option || NEGATIVE.matches(arg) { a.words.push(arg); continue }
+
+        let cut = if arg.starts_with("--") { arg.find("=") ?? arg.len() } else { short_len(arg) }
+        let joined = cut < arg.len()
+        let known = flag_of(list, arg[..cut])
+        if known is .Some(f) && list[f].takes_value {
+            if !joined && i == args.len() { fail Misuse { message: "error: option '${list[f].written}' argument missing" } }
+            if !joined { i = i + 1 }
+            a.given.insert(list[f].long.clone(), if !joined { args[i - 1].clone() } else { arg[if arg.starts_with("--") { cut + 1 } else { cut }..].clone() })
+        } else if known is .Some(f) && !joined { a.given.insert(list[f].long.clone(), "") }
+        else if unknown.is_empty() { unknown = arg }
+    }
+    if wants_help { return .None }
+    for f in list { if !f.usual.is_empty() && !a.has(f.long) { a.given.insert(f.long.clone(), f.usual.clone()) } }
+    if !unknown.is_empty() { fail unknown_option(unknown, list) }
+
+    // "Usage: openez path [options] <from> <to>"
+    let top = help[..help.find("\n") ?? help.len()].clone()
+    let usage = top.split(" ")
+    let first = (usage.find_index({ w => w == "[options]" }) ?? 0) + 1
+    let wanted = usage.len() - first
+    if wanted > a.words.len() && usage[first + a.words.len()].starts_with("<") {
+        let word = usage[first + a.words.len()].replace("...", "")
+        fail Misuse { message: "error: missing required argument '${word[1..word.len() - 1]}'" }
+    }
+    if a.words.len() > wanted && !(usage.view_of().any { w => w.contains("...") }) {
+        let name: view str = usage[first - 2]
+        fail Misuse { message: "error: too many arguments for '${name[..name.find("|") ?? name.len()]}'. Expected $wanted argument${if wanted == 1 { "" } else { "s" }} but got ${a.words.len()}." }
+    }
+    .Some(a)
+}
+
+/// A reader that closed the pipe early (`| head`) is not an error.
+pub fn print(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$text\n") }
+
+/// A help text, with the current folder filled in and its line broken at 80 columns like the rest.
+fn help_text(command: str) -> str needs { std.sys.Fs } {
+    let out: str = ""
+    for line in openez.help.of(command).split("\n") {
+        let l = line.replace("{cwd}", openez.workspace.absolute("."))
+        if l != line && l.len() > 80 {
+            // "  path    path to the project directory (default: ..": the text goes on under its start.
+            let start = openez.text.skip_space(l, std.text.skip_bytes(l, 2, { b => b != ' ' }))
+            let indent = std.text.repeat(" ", start)
+            let rows: Vec<str> = [l[..start].clone()]
+            let used: u64 = 0
+            let about = l[start..].clone()
+            for word in about.split(" ") {
+                let size = openez.text.js_len(word)
+                if used > 0 && start + used + 1 + size > 80 { rows.push(indent.clone()); used = 0 }
+                let n = rows.len() - 1
+                if used > 0 { rows[n].push(" "); used = used + 1 }
+                rows[n].push(word)
+                used = used + size
+            }
+            l = std.text.join(rows, "\n")
+        }
+        out.push("$l\n")
+    }
+    out[..out.len() - 1].clone()
+}
+
+pub fn show_help(command: str) needs { std.sys.Fs, std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(help_text(command)) }
+
+/// The commands a help text lists, each with its alias.
+fn commands(group: str) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    let listed = false
+    for line in openez.help.of(group).split("\n") {
+        if line == "Commands:" { listed = true }
+        if !listed || line.len() < 3 || !line.starts_with("  ") || line.byte(2) == ' ' { continue }
+        let names = line[2..std.text.skip_bytes(line, 2, { b => b != ' ' })].clone()
+        out.push([n.clone() for n in names.split("|")])
+    }
+    out
+}
+
+fn named(list: Vec<Vec<str>>, group: str, word: str) -> Option<str> {
+    for c in list { if c.contains(word) { return .Some(if group.is_empty() { c[0].clone() } else { "$group ${c[0]}" }) } }
+    .None
+}
+
+/// The full name of the command `args` starts with, inside `group` ("" for the program itself), or
+/// the exit status when help or an error was printed instead.
+pub fn pick(group: str, args: [str]) -> Result<str, u8> needs { std.sys.Fs, std.sys.Stdio } {
+    let list = commands(group)
+    let first = if args.is_empty() { "" } else { args[0].clone() }
+    if first == "help" && args.len() == 1 { show_help(group); return .Err(0) }
+    if first == "help" { if named(list, group, args[1]) is .Some(name) { show_help(name); return .Err(0) } }
+    if first.is_empty() || first == "help" { let _ = try std.sys.Stdio.write_err_bytes(help_text(group)); return .Err(1) }
+    if first.len() > 1 && first.starts_with("-") {
+        for a in args { if a == "-h" || a == "--help" { show_help(group); return .Err(0) } }
+        std.sys.Stdio.eprintln(unknown_option(first, flags(openez.help.of(group))).message)
+        return .Err(1)
+    }
+    if named(list, group, first) is .Some(name) { return .Ok(name.clone()) }
+    let known: Vec<str> = []
+    for c in list { known.append_move(c.clone()) }
+    std.sys.Stdio.eprintln("error: unknown command '$first'${similar(first, known)}")
+    .Err(1)
+}
+
+/// Asks a yes or no question at a terminal. Without one, the command must be given `--yes`.
+pub fn confirm(question: str) -> bool needs { std.sys.Stdio } fails { openez.Fail } {
+    if !std.sys.Stdio.is_tty(0) { fail openez.Fail { message: "Confirmation required; rerun with --yes." } }
+    let _ = try std.sys.Stdio.write_out("$question [y/N] ")
+    let answer = std.bytes.Bytes.new()
+    let _ = try std.sys.Stdio.read_in(mut answer)
+    let a = openez.text.lower(openez.text.trim(std.text.from_utf8_lossy(answer)))
+    a == "y" || a == "yes"
+}
+
+/// The arguments of `command`, or the exit status when there is nothing left to do.
+pub fn read(command: str, args: [str]) -> Result<Args, u8> needs { std.sys.Fs, std.sys.Stdio } {
+    let parsed = try { parse(openez.help.of(command), args)? } catch { Misuse { message } => { std.sys.Stdio.eprintln(message); return .Err(1) } }
+    if parsed is .Some(a) { return .Ok(a.clone()) }
+    show_help(command)
+    .Err(0)
+}
+
+/// Prints why a command stopped, as JSON on stdout or as text on stderr, and returns the exit status.
+pub fn refuse(json: bool, code: str, message: str, key: str = "", value: str = "") -> u8 needs { std.sys.Stdio } {
+    if json {
+        let w = std.json.Writer.new()
+        w.begin_object()
+        w.key("error")
+        w.begin_object()
+        w.field_str("code", code)
+        w.field_str("message", message)
+        if !key.is_empty() { let _ = try w.field_raw(key, value) }
+        w.end_object()
+        w.end_object()
+        print(openez.json.pretty(w))
+    } else { std.sys.Stdio.eprintln(if code == "not_found" { message.clone() } else { "Error: $message" }) }
+    if code == "not_found" { 2 } else { 1 }
+}
+
+/// A whole number above 0 as JavaScript reads one (`5`, ` 5 `, `5.0`, `5e1`), at most `most`.
+pub fn positive(value: str, option: str, most: u64) -> u64 fails { Stop } {
+    let n = std.num.parse_f64(openez.text.trim(value)) ?? 0.0
+    if n < 1.0 || n != n.floor() || n > 1e300 { fail Stop { message: "$option must be a positive integer, got '$value'" } }
+    std.num.min(n.to_u64(), most)
+}
+
+/// The project a command reads, with its index open.
+pub struct Project { pub workspace: openez.workspace.Workspace, pub registry: openez.workspace.Registry, pub db: openez.db.Db }
+
+pub fn Project.close(p: Project) needs { openez.db.Sqlite } { openez.db.close(p.db); openez.db.close(p.registry.db) }
+
+/// Opens the workspace that holds `path` with its index up to date, or gives nothing when none does.
+/// `graph` brings the call graph up to date too.
+pub fn open(path: str, graph: bool = true) -> Option<Project>
+    needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { openez.Fail } {
+    if openez.workspace.open_registry()? is .Some(there) { openez.db.close(there.db) } else { return .None }
+    let registry = openez.workspace.open_registry_write()?
+    let .Some(workspace) = openez.workspace.find(registry, path)? else { openez.db.close(registry.db); return .None }
+    // An answer from the last index is better than none, when another process is indexing right now for instance.
+    try {
+        let _ = openez.index.run(registry, workspace, false)?
+        if graph { openez.build.ensure(registry, workspace.id)? }
+    } catch { openez.Fail { message } => std.sys.Stdio.eprintln("Note: the index could not be updated, so this answer comes from the last one: $message") }
+    .Some(Project { db: openez.db.open(std.path.join(workspace.root, ".openez/index.sqlite"))?, workspace, registry })
+}
+
+/// Opens the workspace a query command reads: the folder given with `--path`, or the current one.
+pub fn open_for(a: Args, graph: bool = true) -> Project
+    needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { openez.Fail, Stop } {
+    let start = openez.workspace.absolute(a.given.lookup_str("--path") ?? ".")
+    if open(start, graph)? is .Some(p) { return p.clone() }
+    fail no_workspace(start)
+}
+
+pub fn no_workspace(start: str) -> Stop {
+    Stop { code: "no_workspace", key: "path", value: openez.chunks.quoted(start), message: "$start is not in an OpenEZ workspace. Run 'openez init' there, or use grep instead." }
+}

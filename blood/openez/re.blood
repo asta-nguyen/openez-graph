@@ -1,0 +1,588 @@
+/// JavaScript regular expressions over UTF-8 text, for the language rules openez writes that way.
+/// Blood's own `regex` package follows other rules and cannot compile a pattern at build time.
+/// Offsets are bytes. Two differences from JavaScript: a character outside the basic plane counts as
+/// one, as with the `u` flag, and a group inside a repeated group keeps its value from an earlier round.
+namespace openez.re
+
+const NONE: u64 = std.u64.MAX
+
+/// Which characters one step accepts.
+struct Set1 { low: u64, high: u64, ranges: Vec<(u32, u32)>, spaces: bool, not_spaces: bool, negated: bool }
+
+/// Jumps are relative, so a piece of code can be moved or repeated.
+@derive(Copy)
+enum Op {
+    Char { c: u32 },
+    One { set: u64 },
+    /// `min` to `max` characters of a set, as many (or, when lazy, as few) as fit.
+    Many { set: u64, min: u64, max: u64, lazy: bool },
+    Split { a: i64, b: i64 },
+    Jump { by: i64 },
+    Save { slot: u64 },
+    Mark { slot: u64 },
+    /// Fails when nothing was read since the mark, so an empty round cannot repeat for ever.
+    Moved { slot: u64 },
+    Edge { inside: bool },
+    Begin { line: bool },
+    End { line: bool },
+    Look { size: i64, behind: bool, negated: bool },
+    Back { group: u64 },
+    Done,
+}
+
+pub struct Regex { ops: Vec<Op>, sets: Vec<Set1>, slots: u64, groups: u64, ignore_case: bool, first_low: u64, first_high: u64, first_other: bool, anchored: bool, needed: str }
+
+pub struct Match { pub start: u64, pub end: u64, slots: Vec<u64> }
+
+/// Where group `i` starts and ends.
+pub fn Match.span(m: Match, i: u64) -> Option<(u64, u64)> {
+    let a = m.slots[i * 2]
+    let b = m.slots[i * 2 + 1]
+    if a == NONE || b == NONE { .None } else { .Some((a, b)) }
+}
+
+/// The text of group `i`, or nothing when it took no part.
+pub fn Match.get(m: Match, text: str, i: u64) -> view str from { text } {
+    let a = m.slots[i * 2]
+    let b = m.slots[i * 2 + 1]
+    if a == NONE || b == NONE { text[0..0] } else { text[a..b] }
+}
+
+pub fn Match.has(m: Match, i: u64) -> bool { m.slots[i * 2] != NONE && m.slots[i * 2 + 1] != NONE }
+
+// ── Reading a pattern ──
+
+struct Parser { text: str, at: u64, sets: Vec<Set1>, slots: u64, groups: u64, ignore_case: bool, multiline: bool, dot_all: bool }
+
+/// `flags` may hold `i`, `m` and `s`. The pattern comes from this program, so a bad one traps.
+pub fn compile(pattern: str, flags: str = "") -> Regex {
+    let groups: u64 = 1
+    let b = openez.text.as_bytes(pattern)
+    let in_set = false
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '\\' { i = i + 2; continue }
+        if b[i] == '[' { in_set = true }
+        if b[i] == ']' { in_set = false }
+        if b[i] == '(' && !in_set && (i + 1 >= b.len() || b[i + 1] != '?' || (b[i + 2] == '<' && b[i + 3] != '=' && b[i + 3] != '!')) { groups = groups + 1 }
+        i = i + 1
+    }
+    let p = Parser { text: pattern.clone(), at: 0, sets: [], slots: groups * 2, groups: 1, ignore_case: flags.contains("i"), multiline: flags.contains("m"), dot_all: flags.contains("s") }
+    let ops: Vec<Op> = [.Save(0)]
+    ops.append_move(either(mut p))
+    assert p.at == pattern.len()
+    ops.push(.Save(1))
+    ops.push(.Done)
+    let r = Regex { ops, sets: p.sets, slots: p.slots, groups, ignore_case: p.ignore_case, first_low: 0, first_high: 0, first_other: false, anchored: false, needed: "" }
+    r.anchored = r.ops[1] is .Begin(false)
+    first(mut r, 0, 0)
+    if !r.ignore_case { r.needed = needed(r.ops) }
+    r
+}
+
+/// The longest plain text that is part of every match, or "".
+fn needed(ops: Vec<Op>) -> str {
+    let best = ""
+    let part = ""
+    let pc: u64 = 0
+    while pc < ops.len() {
+        let next = pc + 1
+        match ops[pc] {
+            .Char(c) => { if c < 128 { part.push(std.text.from_utf8_lossy([c.to_u8()])) } else { part = "" } }
+            .Save(_) | .Edge(_) | .Begin(_) | .End(_) => {}
+            .Look { size, .. } => next = (pc.to_i64() + size).to_u64(),
+            .Split { a, b } => {
+                // What an alternative or a repeat holds is not in every match: go on after it.
+                next = (pc.to_i64() + (if a > b { a } else { b })).to_u64()
+                if ops[next - 1] is .Jump(by) { if by > 0 { next = next - 1 + by.to_u64() } }
+                part = ""
+            }
+            _ => part = "",
+        }
+        if part.len() > best.len() { best = part.clone() }
+        pc = next
+    }
+    best
+}
+
+fn either(mut p: Parser) -> Vec<Op> {
+    let left = sequence(mut p)
+    if !eat(mut p, '|') { return left }
+    let right = either(mut p)
+    let out: Vec<Op> = [.Split { a: 1, b: left.len().to_i64() + 2 }]
+    out.append_move(move left)
+    out.push(.Jump(right.len().to_i64() + 1))
+    out.append_move(move right)
+    out
+}
+
+fn eat(mut p: Parser, b: u8) -> bool {
+    if p.at < p.text.len() && p.text.byte(p.at) == b { p.at = p.at + 1; true } else { false }
+}
+
+fn eats(mut p: Parser, s: str) -> bool {
+    if p.text[p.at..].starts_with(s) { p.at = p.at + s.len(); true } else { false }
+}
+
+fn sequence(mut p: Parser) -> Vec<Op> {
+    let out: Vec<Op> = []
+    while p.at < p.text.len() && p.text.byte(p.at) != '|' && p.text.byte(p.at) != ')' {
+        let part = atom(mut p)
+        out.append_move(repeated(mut p, move part))
+    }
+    out
+}
+
+fn one(mut p: Parser, move set: Set1) -> Vec<Op> {
+    p.sets.push(set)
+    [Op.One(p.sets.len() - 1)]
+}
+
+fn literal(mut p: Parser, c: u32) -> Vec<Op> {
+    if p.ignore_case && letter(c) {
+        let set = empty_set()
+        include(mut set, c | 32, c | 32)
+        include(mut set, c & 95, c & 95)
+        return one(mut p, move set)
+    }
+    [Op.Char(c)]
+}
+
+fn atom(mut p: Parser) -> Vec<Op> {
+    let d = std.text.decode_char(p.text, p.at)
+    p.at = p.at + d.len
+    let c: u32 = d.c
+    match std.num.min(c, 128u32).to_u8() {
+        '^' => [Op.Begin(p.multiline)],
+        '$' => [Op.End(p.multiline)],
+        '.' => {
+            let set = empty_set()
+            if !p.dot_all { include(mut set, 10, 10); include(mut set, 13, 13); include(mut set, 0x2028, 0x2029) }
+            set.negated = true
+            one(mut p, move set)
+        }
+        '[' => { let set = class(mut p); one(mut p, move set) }
+        '(' => group(mut p),
+        '\\' => escape(mut p),
+        _ => literal(mut p, d.c),
+    }
+}
+
+fn group(mut p: Parser) -> Vec<Op> {
+    if eats(mut p, "?:") { let body = either(mut p); assert eat(mut p, ')'); return body }
+    if eats(mut p, "?=") { return look(mut p, false, false) }
+    if eats(mut p, "?!") { return look(mut p, false, true) }
+    if eats(mut p, "?<=") { return look(mut p, true, false) }
+    if eats(mut p, "?<!") { return look(mut p, true, true) }
+    if eats(mut p, "?<") { while !eat(mut p, '>') { p.at = p.at + 1 } }
+    let index = p.groups
+    p.groups = index + 1
+    let out: Vec<Op> = [.Save(index * 2)]
+    out.append_move(either(mut p))
+    assert eat(mut p, ')')
+    out.push(.Save(index * 2 + 1))
+    out
+}
+
+fn look(mut p: Parser, behind: bool, negated: bool) -> Vec<Op> {
+    let body = either(mut p)
+    assert eat(mut p, ')')
+    let out: Vec<Op> = [.Look { size: body.len().to_i64() + 2, behind, negated }]
+    out.append_move(move body)
+    out.push(.Done)
+    out
+}
+
+fn escape(mut p: Parser) -> Vec<Op> {
+    let b = p.text.byte(p.at)
+    if b == 'b' || b == 'B' { p.at = p.at + 1; return [Op.Edge(b == 'B')] }
+    if b >= '1' && b <= '9' { p.at = p.at + 1; return [Op.Back((b - '0').to_u64())] }
+    let set = empty_set()
+    if escaped_class(mut p, mut set) { return one(mut p, move set) }
+    let c = escaped_char(mut p)
+    literal(mut p, c)
+}
+
+fn letter(c: u32) -> bool { (c | 32) >= 97 && (c | 32) <= 122 }
+
+fn empty_set() -> Set1 { Set1 { low: 0, high: 0, ranges: [], spaces: false, not_spaces: false, negated: false } }
+
+fn include(mut s: Set1, from: u32, to: u32) {
+    let c = from
+    while c <= to && c < 128 {
+        if c < 64 { s.low = s.low | (1u64 << c) } else { s.high = s.high | (1u64 << (c - 64)) }
+        c = c + 1
+    }
+    if to >= 128 { s.ranges.push((std.num.max(from, 128u32), to)) }
+}
+
+/// `\d`, `\w`, `\s` and their opposites.
+fn escaped_class(mut p: Parser, mut s: Set1) -> bool {
+    let b = p.text.byte(p.at)
+    let part = empty_set()
+    match b | 32 {
+        'd' => include(mut part, 48, 57),
+        'w' => { include(mut part, 48, 57); include(mut part, 65, 90); include(mut part, 95, 95); include(mut part, 97, 122) }
+        's' => { include(mut part, 9, 13); include(mut part, 32, 32) }
+        _ => return false,
+    }
+    p.at = p.at + 1
+    let opposite = b < 'a'
+    s.low = s.low | (if opposite { ~part.low } else { part.low })
+    s.high = s.high | (if opposite { ~part.high } else { part.high })
+    if b == 's' { s.spaces = true }
+    if b == 'S' { s.not_spaces = true }
+    if b == 'D' || b == 'W' { s.ranges.push((128, 0x10FFFF)) }
+    true
+}
+
+fn escaped_char(mut p: Parser) -> u32 {
+    let d = std.text.decode_char(p.text, p.at)
+    p.at = p.at + d.len
+    let c: u32 = d.c
+    match std.num.min(c, 128u32).to_u8() {
+        'n' => 10, 'r' => 13, 't' => 9, 'f' => 12, 'v' => 11, '0' => 0,
+        'x' => hex(mut p, 2),
+        'u' => {
+            if !eat(mut p, '{') { return hex(mut p, 4) }
+            let end = p.at
+            while p.text.byte(end) != '}' { end = end + 1 }
+            let c = hex(mut p, end - p.at)
+            p.at = end + 1
+            c
+        }
+        _ => d.c,
+    }
+}
+
+fn hex(mut p: Parser, n: u64) -> u32 {
+    let value: u32 = 0
+    for i in 0..n {
+        let b = p.text.byte(p.at + i)
+        value = value * 16 + (if b <= '9' { b - '0' } else { (b | 32) - 'a' + 10 }).to_u32()
+    }
+    p.at = p.at + n
+    value
+}
+
+fn class(mut p: Parser) -> Set1 {
+    let set = empty_set()
+    set.negated = eat(mut p, '^')
+    while !eat(mut p, ']') {
+        if eat(mut p, '\\') {
+            if escaped_class(mut p, mut set) { continue }
+            p.at = p.at - 1
+        }
+        let from = class_char(mut p)
+        let to = from
+        if p.text.byte(p.at) == '-' && p.text.byte(p.at + 1) != ']' {
+            p.at = p.at + 1
+            to = class_char(mut p)
+        }
+        include(mut set, from, to)
+        if p.ignore_case {
+            for c in from..=to { if letter(c) { include(mut set, c ^ 32, c ^ 32) } }
+        }
+    }
+    set
+}
+
+fn class_char(mut p: Parser) -> u32 {
+    if eat(mut p, '\\') { if eat(mut p, 'b') { return 8 }; return escaped_char(mut p) }
+    let d = std.text.decode_char(p.text, p.at)
+    p.at = p.at + d.len
+    d.c
+}
+
+fn number(mut p: Parser) -> u64 {
+    let n: u64 = 0
+    while p.at < p.text.len() && p.text.byte(p.at) >= '0' && p.text.byte(p.at) <= '9' { n = n * 10 + (p.text.byte(p.at) - '0').to_u64(); p.at = p.at + 1 }
+    n
+}
+
+fn repeated(mut p: Parser, move part: Vec<Op>) -> Vec<Op> {
+    let min: u64 = 0
+    let max: u64 = NONE
+    let from = p.at
+    if eat(mut p, '*') {}
+    else if eat(mut p, '+') { min = 1 }
+    else if eat(mut p, '?') { max = 1 }
+    else if eat(mut p, '{') {
+        // `{` that starts no count stands for itself.
+        if p.at >= p.text.len() || p.text.byte(p.at) < '0' || p.text.byte(p.at) > '9' { p.at = from; return part }
+        min = number(mut p)
+        max = min
+        if eat(mut p, ',') { max = if p.text.byte(p.at) == '}' { NONE } else { number(mut p) } }
+        assert eat(mut p, '}')
+    } else { return part }
+    let lazy = eat(mut p, '?')
+    if part.len() == 1 {
+        let set: Option<u64> = match part[0] {
+            .One(s) => .Some(s),
+            .Char(c) => { let s = empty_set(); include(mut s, c, c); p.sets.push(s); .Some(p.sets.len() - 1) }
+            _ => .None,
+        }
+        if set is .Some(s) { return [Op.Many { set: s, min, max, lazy }] }
+    }
+    let out: Vec<Op> = []
+    for _ in 0..min { out.append_cloned(part) }
+    if max == NONE {
+        let slot = p.slots
+        p.slots = slot + 1
+        let size = part.len().to_i64()
+        out.push(if lazy { Op.Split { a: size + 4, b: 1 } } else { Op.Split { a: 1, b: size + 4 } })
+        out.push(.Mark(slot))
+        out.append_cloned(part)
+        out.push(.Moved(slot))
+        out.push(.Jump(-size - 3))
+        return out
+    }
+    let left = max - min
+    let step = part.len() + 1
+    while left > 0 {
+        let away = (left * step).to_i64()
+        out.push(if lazy { Op.Split { a: away, b: 1 } } else { Op.Split { a: 1, b: away } })
+        out.append_cloned(part)
+        left = left - 1
+    }
+    out
+}
+
+/// Collects the bytes a match can start with, to skip places where none can.
+fn first(mut r: Regex, pc: u64, depth: u64) {
+    if depth > 200 { r.first_low = ~0u64; r.first_high = ~0u64; r.first_other = true; return }
+    match r.ops[pc] {
+        .Char(c) => {
+            if c < 64 { r.first_low = r.first_low | (1u64 << c) } else if c < 128 { r.first_high = r.first_high | (1u64 << (c - 64)) } else { r.first_other = true }
+        }
+        .One(set) => first_set(mut r, set),
+        .Many { set, min, .. } => { first_set(mut r, set); if min == 0 { first(mut r, pc + 1, depth + 1) } }
+        .Split { a, b } => { first(mut r, (pc.to_i64() + a).to_u64(), depth + 1); first(mut r, (pc.to_i64() + b).to_u64(), depth + 1) }
+        .Jump(by) => { if by > 0 { first(mut r, (pc.to_i64() + by).to_u64(), depth + 1) } }
+        .Look { size, .. } => first(mut r, (pc.to_i64() + size).to_u64(), depth + 1),
+        .Back(_) | .Done => { r.first_low = ~0u64; r.first_high = ~0u64; r.first_other = true }
+        _ => first(mut r, pc + 1, depth + 1),
+    }
+}
+
+fn first_set(mut r: Regex, set: u64) {
+    let low = r.sets[set].low
+    let high = r.sets[set].high
+    let negated = r.sets[set].negated
+    r.first_low = r.first_low | (if negated { ~low } else { low })
+    r.first_high = r.first_high | (if negated { ~high } else { high })
+    r.first_other = true
+}
+
+// ── Matching ──
+
+fn bit(low: u64, high: u64, b: u8) -> bool { ((if b < 64 { low >> b } else { high >> (b - 64) }) & 1) == 1 }
+
+fn Set1.holds_wide(s: Set1, c: u32) -> bool {
+    let space = openez.text.is_js_space(c)
+    if (s.spaces && space) || (s.not_spaces && !space) { return !s.negated }
+    for r in s.ranges { if c >= r.0 && c <= r.1 { return !s.negated } }
+    s.negated
+}
+
+/// Length of the character at `at` when the set accepts it, or 0.
+@inline
+fn step(s: Set1, text: str, b: [u8], at: u64) -> u64 {
+    if at >= b.len() { return 0 }
+    if b[at] < 128 { return if bit(s.low, s.high, b[at]) != s.negated { 1 } else { 0 } }
+    let d = std.text.decode_char(text, at)
+    if s.holds_wide(d.c) { d.len } else { 0 }
+}
+
+/// What to do when the current path fails.
+@derive(Copy)
+enum Undo {
+    Try { pc: u64, at: u64 },
+    /// A greedy run that can give characters back, down to `low`.
+    Less { pc: u64, low: u64, at: u64 },
+    /// A lazy run that can take more.
+    More { pc: u64, at: u64, left: u64 },
+    Slot { slot: u64, old: u64 },
+}
+
+fn edge(b: [u8], at: u64) -> bool {
+    let before = at > 0 && openez.text.is_word(b[at - 1])
+    let after = at < b.len() && openez.text.is_word(b[at])
+    before != after
+}
+
+/// Runs the code at `pc` from `at`. `want` is where it must end, or NONE. Returns the end.
+fn run(r: Regex, text: str, start: u64, from: u64, want: u64, mut slots: Vec<u64>, mut undo: Vec<Undo>) -> u64 {
+    let b = openez.text.as_bytes(text)
+    let base = undo.len()
+    let pc = start
+    let at = from
+    while true {
+        let ok = true
+        match r.ops[pc] {
+            .Char(c) => {
+                if at < b.len() && b[at] < 128 { ok = b[at].to_u32() == c; at = at + 1 }
+                else if at < b.len() { let d = std.text.decode_char(text, at); ok = d.c == c; at = at + d.len }
+                else { ok = false }
+                pc = pc + 1
+            }
+            .One(set) => { let n = step(r.sets[set], text, b, at); ok = n > 0; at = at + n; pc = pc + 1 }
+            .Many { set, min, max, lazy } => {
+                let count: u64 = 0
+                let low = at
+                let limit = if lazy { min } else { max }
+                while count < limit {
+                    let n = step(r.sets[set], text, b, at)
+                    if n == 0 { break }
+                    at = at + n
+                    count = count + 1
+                    if count == min { low = at }
+                }
+                ok = count >= min
+                if ok && lazy { if max > min { undo.push(.More { pc, at, left: max - min }) } }
+                else if ok && at > low { undo.push(.Less { pc: pc + 1, low, at }) }
+                pc = pc + 1
+            }
+            .Split { a, b: other } => { undo.push(.Try { pc: (pc.to_i64() + other).to_u64(), at }); pc = (pc.to_i64() + a).to_u64() }
+            .Jump(by) => pc = (pc.to_i64() + by).to_u64(),
+            .Save(slot) | .Mark(slot) => { undo.push(.Slot { slot, old: slots[slot] }); slots[slot] = at; pc = pc + 1 }
+            .Moved(slot) => { ok = slots[slot] != at; pc = pc + 1 }
+            .Edge(inside) => { ok = edge(b, at) != inside; pc = pc + 1 }
+            .Begin(line) => { ok = at == 0 || (line && (b[at - 1] == '\n' || b[at - 1] == '\r')); pc = pc + 1 }
+            .End(line) => { ok = at == b.len() || (line && (b[at] == '\n' || b[at] == '\r')); pc = pc + 1 }
+            .Look { size, behind, negated } => {
+                let found = false
+                if behind {
+                    let tries = at + 1
+                    while tries > 0 && !found { tries = tries - 1; if text.is_char_boundary(tries) { found = run(r, text, pc + 1, tries, at, mut slots, mut undo) != NONE } }
+                } else { found = run(r, text, pc + 1, at, NONE, mut slots, mut undo) != NONE }
+                ok = found != negated
+                pc = (pc.to_i64() + size).to_u64()
+            }
+            .Back(group) => {
+                let from = slots[group * 2]
+                let to = slots[group * 2 + 1]
+                if from != NONE && to != NONE {
+                    ok = at + to - from <= b.len() && b[from..to] == b[at..at + to - from]
+                    at = if ok { at + to - from } else { at }
+                }
+                pc = pc + 1
+            }
+            .Done => {
+                if want == NONE || want == at { drop_tries(mut undo, base); return at }
+                ok = false
+            }
+        }
+        if ok { continue }
+        // Go back to the last place with another way on.
+        while true {
+            if undo.len() == base { return NONE }
+            let last = undo.pop() ?? Undo.Slot { slot: 0, old: 0 }
+            match last {
+                .Slot { slot, old } => { slots[slot] = old; continue }
+                .Try { pc: p, at: a } => { pc = p; at = a }
+                .Less { pc: p, low, at: a } => {
+                    let to = a - 1
+                    while !text.is_char_boundary(to) { to = to - 1 }
+                    if to > low { undo.push(.Less { pc: p, low, at: to }) }
+                    pc = p
+                    at = to
+                }
+                .More { pc: p, at: a, left } => {
+                    let .Many { set, .. } = r.ops[p] else { continue }
+                    let n = step(r.sets[set], text, b, a)
+                    if n == 0 { continue }
+                    if left > 1 { undo.push(.More { pc: p, at: a + n, left: if left == NONE { left } else { left - 1 } }) }
+                    pc = p + 1
+                    at = a + n
+                }
+            }
+            break
+        }
+    }
+    NONE
+}
+
+/// Forgets the other ways through a finished lookaround and keeps how to restore its groups.
+fn drop_tries(mut undo: Vec<Undo>, base: u64) {
+    let kept = base
+    for i in base..undo.len() {
+        if undo[i] is .Slot { .. } { undo[kept] = undo[i]; kept = kept + 1 }
+    }
+    undo.truncate(kept)
+}
+
+/// The first match at or after `from`.
+pub fn Regex.exec(r: Regex, text: str, from: u64) -> Option<Match> { search(r, text, from, false) }
+
+/// A match that starts exactly at `at`.
+pub fn Regex.here(r: Regex, text: str, at: u64) -> Option<Match> { search(r, text, at, true) }
+
+fn search(r: Regex, text: str, from: u64, only_here: bool) -> Option<Match> {
+    let b = openez.text.as_bytes(text)
+    let slots: Vec<u64> = []
+    let undo: Vec<Undo> = []
+    let at = from
+    // Where the text every match holds comes next; behind the last one there is nothing to find.
+    let near: u64 = if only_here || r.needed.is_empty() { NONE } else { from }
+    while at <= b.len() {
+        if at >= near {
+            near = std.bytes.find(b, at, b.len(), r.needed)
+            if near + r.needed.len() > b.len() { return .None }
+        }
+        let possible = if at == b.len() { r.first_other } else if b[at] < 128 { bit(r.first_low, r.first_high, b[at]) } else { r.first_other && (b[at] & 0xC0) != 0x80 }
+        if possible {
+            if slots.is_empty() { slots = Vec.filled(r.slots, NONE) }
+            let end = run(r, text, 0, at, NONE, mut slots, mut undo)
+            if end != NONE { return .Some(Match { start: slots[0], end, slots }) }
+            undo.clear()
+        }
+        if only_here || r.anchored { break }
+        at = at + 1
+    }
+    .None
+}
+
+/// Groups, the whole match included.
+pub fn Regex.group_count(r: Regex) -> u64 { r.groups }
+
+pub fn Regex.matches(r: Regex, text: str) -> bool { r.exec(text, 0) is .Some(_) }
+
+/// Every match, as `matchAll` finds them.
+pub fn Regex.all(r: Regex, text: str) -> Vec<Match> {
+    let out: Vec<Match> = []
+    let from: u64 = 0
+    while true {
+        let .Some(m) = r.exec(text, from) else { break }
+        from = if m.end > m.start { m.end } else { m.end + 1 }
+        while from < text.len() && !text.is_char_boundary(from) { from = from + 1 }
+        out.push(m)
+        if from > text.len() { break }
+    }
+    out
+}
+
+/// `text.replace(/r/g, ...)`.
+pub fn Regex.replace(r: Regex, text: str, by: Match -> str from {}) -> str {
+    let out: str = ""
+    let from: u64 = 0
+    for m in r.all(text) {
+        out.push(text[from..m.start])
+        out.push(by(m))
+        from = m.end
+    }
+    out.push(text[from..])
+    out
+}
+
+/// `text` with every match blanked.
+pub fn Regex.blank(r: Regex, text: str) -> str { r.replace(text) { m => openez.text.blank(m.get(text, 0)) } }
+
+/// `text.split(/r/)`, for patterns without groups that never match nothing.
+pub fn Regex.split(r: Regex, text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for m in r.all(text) { out.push(text[from..m.start].clone()); from = m.end }
+    out.push(text[from..].clone())
+    out
+}

@@ -1,0 +1,192 @@
+/// Python calls and imports: names are followed through scopes, imports and re-exports, never
+/// guessed. A name with two meanings in one file reaches nothing.
+namespace openez.resolve_python
+
+pub struct Resolver {
+    /// By folder and module path.
+    modules: Map<str, Option<u64>>,
+    members: Map<str, Option<Thing>>,
+}
+
+/// A top-level function or class of `file`, or the module itself when `name` is empty.
+@derive(Eq)
+struct Thing { file: u64, name: str, class: bool }
+
+/// What a file's imports make of a name.
+enum Bound { No, Unclear, To { module: str, name: str } }
+
+pub fn new(files: openez.resolve.Files) -> Resolver needs { std.sys.Fs } { Resolver { modules: Map.new(), members: Map.new() } }
+
+// ── Modules ──
+
+/// The module `path` (`a.b`) in folder `dir`. Both `b.py` and `b/__init__.py` give `Err`.
+fn inside(files: openez.resolve.Files, dir: str, path: str) -> Result<Option<u64>, bool> {
+    let place = std.path.join(dir, path.replace(".", "/"))
+    let file = files.find("$place.py")
+    let package = files.find("$place/__init__.py")
+    if file is .None { return .Ok(package) }
+    if package is .None { .Ok(file) } else { .Err(true) }
+}
+
+fn package_file(files: openez.resolve.Files, dir: str) -> Option<u64> { files.find(std.path.join(dir, "__init__.py")) }
+
+/// The workspace file module `path`, imported in file `from`, stands for.
+pub fn Resolver.import(mut r: Resolver, files: openez.resolve.Files, from: u64, path: str) -> Option<u64> needs { std.sys.Fs } {
+    let dir = openez.resolve.before(files.list[from].path, "/")
+    let key = "$dir $path"
+    if r.modules.lookup_str(key) is .Some(known) { return known }
+    let found = module(files, dir, path)
+    r.modules.insert(key, found)
+    found
+}
+
+fn module(files: openez.resolve.Files, from: str, path: str) -> Option<u64> {
+    let dir = from.clone()
+    if path.starts_with(".") {
+        let dots = std.text.skip_bytes(path, 0, { c => c == '.' })
+        for _ in 1..dots {
+            if dir.is_empty() { return .None }
+            dir = openez.resolve.before(dir, "/")
+        }
+        if dots == path.len() { return package_file(files, dir) }
+        return match inside(files, dir, path[dots..]) { .Ok(found) => found, .Err(_) => .None }
+    }
+    if path.is_empty() { return .None }
+    // Every folder above that is not itself a package may be where modules are looked up.
+    while true {
+        if dir.is_empty() || package_file(files, dir) is .None {
+            let .Ok(found) = inside(files, dir, path) else { return .None }
+            if found is .Some(_) || dir.is_empty() { return found }
+        }
+        dir = openez.resolve.before(dir, "/")
+    }
+    .None
+}
+
+/// What `name` is in the module `file`: its own function or class, a name it imports, else a module
+/// of the package. Re-exports are followed through three more modules.
+fn Resolver.member(mut r: Resolver, files: openez.resolve.Files, file: u64, name: str) -> Option<Thing> needs { std.sys.Fs } {
+    let key = "$file $name"
+    if r.members.lookup_str(key) is .Some(known) { return known }
+    let seen = Set.new<str>()
+    let found = r.find_member(files, file, name, mut seen, 0)
+    r.members.insert(key, found.clone())
+    found
+}
+
+fn Resolver.find_member(mut r: Resolver, files: openez.resolve.Files, file: u64, name: str, mut seen: Set<str>, depth: u64) -> Option<Thing> needs { std.sys.Fs } {
+    if depth > 3 || !seen.insert("$file $name") { return .None }
+    let own = files.all(file, name)
+    if own.len() > 1 { return .None }
+    if own.len() == 1 { return .Some(Thing { file, name: name.clone(), class: files.list[file].code.symbols[own[0]].kind == "class" }) }
+    let found: Option<Thing> = .None
+    for b in files.list[file].code.bindings {
+        if b.local != name || b.imported == "*" || b.scope is .Some(_) { continue }
+        let .Some(module) = r.import(files, file, b.module) else { continue }
+        let .Some(thing) = r.find_member(files, module, b.imported, mut seen, depth + 1) else { continue }
+        if found is .Some(other) { if other != thing { return .None } }
+        found = .Some(thing)
+    }
+    if found is .Some(_) { return found }
+    let path = files.list[file].path
+    if openez.resolve.after(path, "/") != "__init__.py" { return .None }
+    match inside(files, openez.resolve.before(path, "/"), name) {
+        .Ok(.Some(module)) => .Some(Thing { file: module, name: "", class: false }),
+        _ => .None,
+    }
+}
+
+// ── Calls ──
+
+/// What `name` is bound to by the imports a caller sees. An import inside a function counts for
+/// that function only, one in a class body for the body itself.
+fn bound(files: openez.resolve.Files, from: u64, name: str, caller: str) -> Bound {
+    let code = files.list[from].code
+    let first: Option<u64> = .None
+    let seen = false
+    for i in 0..code.bindings.len() {
+        let b = code.bindings[i]
+        if b.local != name { continue }
+        if first is .Some(k) {
+            if code.bindings[k].module != b.module || code.bindings[k].imported != b.imported { return .Unclear }
+        } else { first = .Some(i) }
+        seen = seen || applies(files, from, b.scope, caller)
+    }
+    let .Some(i) = first else { return .No }
+    if seen { .To { module: code.bindings[i].module.clone(), name: code.bindings[i].imported.clone() } } else { .No }
+}
+
+fn applies(files: openez.resolve.Files, from: u64, scope: Option<(u64, u64)>, caller: str) -> bool {
+    let .Some(range) = scope else { return true }
+    let symbols = files.list[from].code.symbols
+    let own = files.all(from, caller)
+    if own.is_empty() || symbols[own[0]].first < range.0 || symbols[own[0]].last > range.1 { return false }
+    for s in symbols { if s.first == range.0 && s.last == range.1 { return s.kind != "class" || s.name == caller } }
+    true
+}
+
+/// The kind of the first symbol called `name`.
+fn kind(files: openez.resolve.Files, file: u64, name: str) -> str {
+    let list = files.all(file, name)
+    if list.is_empty() { "" } else { files.list[file].code.symbols[list[0]].kind.clone() }
+}
+
+/// `name` when the file has exactly one symbol of that name.
+fn only(files: openez.resolve.Files, file: u64, name: str) -> Vec<openez.resolve.Target> {
+    if files.all(file, name).len() == 1 { [openez.resolve.Target { file, name: name.clone() }] } else { [] }
+}
+
+/// The symbols `call`, made in file `from`, may reach; none when that is not certain.
+pub fn Resolver.targets(mut r: Resolver, files: openez.resolve.Files, from: u64, call: openez.code.Call) -> Vec<openez.resolve.Target> needs { std.sys.Fs } {
+    let root = openez.text.root(call.callee)
+    if !openez.text.is_identifier(root) { return [] }
+    let own = files.all(from, root)
+    if root == call.callee {
+        // The caller's own functions, then those of the functions around it; classes are no scopes.
+        let scope = call.caller.clone()
+        while !scope.is_empty() {
+            let inner = "$scope::$root"
+            if (scope == call.caller || kind(files, from, scope) == "function") && !files.all(from, inner).is_empty() { return only(files, from, inner) }
+            scope = openez.resolve.before(scope, "::")
+        }
+        if own.len() > 1 || call.shadowed { return [] }
+        let to = bound(files, from, root, call.caller)
+        if own.len() == 1 { return if to is .No { only(files, from, root) } else { [] } }
+        let .To { module, name } = to else { return [] }
+        if name == "*" { return [] }
+        let .Some(file) = r.import(files, from, module) else { return [] }
+        let .Some(thing) = r.member(files, file, name) else { return [] }
+        return if thing.name.is_empty() { [] } else { [openez.resolve.Target { file: thing.file, name: thing.name.clone() }] }
+    }
+    let rest = call.callee[root.len() + 1..].clone()
+    if root == "self" || root == "cls" {
+        let scope = openez.resolve.before(call.caller, "::")
+        while !scope.is_empty() && kind(files, from, scope) != "class" { scope = openez.resolve.before(scope, "::") }
+        return if scope.is_empty() || rest.contains(".") { [] } else { only(files, from, "$scope::$rest") }
+    }
+    if call.shadowed { return [] }
+    let to = bound(files, from, root, call.caller)
+    let thing: Option<Thing> = .None
+    if to is .To { module, name } {
+        // `import a.b` binds `a`, and the rest of the call walks down from there.
+        let path = if name == "*" && !module.starts_with(".") && openez.text.root(module) == root { root.clone() } else { module.clone() }
+        if r.import(files, from, path) is .Some(file) { thing = if name == "*" { .Some(Thing { file, name: "", class: false }) } else { r.member(files, file, name) } }
+    }
+    let classes: u64 = 0
+    for i in own { if files.list[from].code.symbols[i].kind == "class" { classes = classes + 1 } }
+    if classes > 0 {
+        // Defined here and imported too: which one is meant depends on the order they run in.
+        if classes > 1 || rest.contains(".") { return [] }
+        if thing is .Some(t) { if t.class { return [] } }
+        return only(files, from, "$root::$rest")
+    }
+    for part in rest.split(".") {
+        let .Some(t) = thing else { return [] }
+        if t.name.is_empty() { thing = r.member(files, t.file, part); continue }
+        // A class takes one more name, a method of its own; base classes are not searched.
+        if !t.class || files.all(t.file, "${t.name}::$part").len() != 1 { return [] }
+        thing = .Some(Thing { file: t.file, name: "${t.name}::$part", class: false })
+    }
+    let .Some(t) = thing else { return [] }
+    if t.name.is_empty() { [] } else { [openez.resolve.Target { file: t.file, name: t.name.clone() }] }
+}

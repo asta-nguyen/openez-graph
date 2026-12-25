@@ -1,0 +1,452 @@
+/// The symbol card: where a symbol is defined, who calls it and from which lines, what it calls,
+/// what it extends, and its numbered source.
+namespace openez.graph
+
+/// How many callers, callees and subtypes a card shows.
+pub const LIST_LIMIT: u64 = 60
+const MAX_OTHERS: u64 = 20
+
+pub struct Symbol { pub label: str, pub path: str, pub start: Option<i64>, pub end: Option<i64> }
+
+pub struct Caller {
+    pub symbol: Symbol,
+    /// Top-level code of a file rather than a function.
+    pub module: bool,
+    pub line: Option<i64>,
+    pub lines: Vec<i64>,
+    /// How many overloads the call fits, or 0 when only one.
+    pub overloads: i64,
+}
+
+pub struct Related { pub symbol: Symbol, pub relation: str }
+
+pub struct Card {
+    pub symbol: Symbol,
+    /// The symbol's text in the index.
+    pub snippet: str,
+    pub callers: Vec<Caller>,
+    pub callees: Vec<Symbol>,
+    pub total_callers: u64,
+    pub total_callees: u64,
+    pub supertypes: Vec<Related>,
+    pub subtypes: Vec<Related>,
+    /// Other symbols the reference names, at most 20; `definitions` counts all, the shown one too.
+    pub others: Vec<Symbol>,
+    pub definitions: u64,
+}
+
+pub struct Node { pub id: str, pub kind: str, pub is_symbol: bool, pub is_file: bool, pub label: str, pub ref_id: str, pub meta: str }
+
+pub struct Edge { pub node: Node, pub meta: str }
+
+/// The integer at `key` of a JSON object, or `.None`.
+pub fn meta_int(meta: str, key: str) -> Option<i64> {
+    try { std.json.Cursor.new(meta).opt_i64(key)? } catch { std.json.Bad { .. } => .None }
+}
+
+pub fn meta_str(meta: str, key: str) -> Option<str> {
+    try { std.json.Cursor.new(meta).opt_str(key)? } catch { std.json.Bad { .. } => .None }
+}
+
+const NODE: str = "graph_nodes.id, graph_nodes.type, graph_nodes.label, graph_nodes.ref_id, graph_nodes.metadata"
+const BY_PATH: str = "ORDER BY json_extract(metadata, '$$.filePath'), label, id"
+
+fn node_of(r: openez.db.Row) -> Node {
+    let kind = r.text(1)
+    Node { id: r.text(0), is_symbol: kind == "symbol", is_file: kind == "file", kind, label: r.text(2), ref_id: r.text(3), meta: r.text(4) }
+}
+
+fn nodes(db: openez.db.Db, sql: str, args: [openez.db.Arg]) -> Vec<Node> needs { openez.db.Sqlite } fails { openez.Fail } {
+    let out: Vec<Node> = []
+    for r in openez.db.rows(db, "SELECT $NODE FROM graph_nodes $sql", args)? { out.push(node_of(r)) }
+    out
+}
+
+/// The nodes with these ids, in this order.
+pub fn by_ids(db: openez.db.Db, ids: Vec<str>) -> Vec<Node> needs { openez.db.Sqlite } fails { openez.Fail } {
+    let found = Map.new<str, Node>()
+    for n in nodes(db, "WHERE id IN (${openez.db.marks(ids.len())})", openez.db.texts(ids))? { found.insert(n.id.clone(), n.clone()) }
+    let out: Vec<Node> = []
+    for id in ids { if found.lookup_str(id) is .Some(n) { out.push(n) } }
+    out
+}
+
+/// `label` with `.` and `::` swapped each way: the spellings that name the same member.
+pub fn label_forms(label: str) -> Vec<str> {
+    let out: Vec<str> = [label.clone()]
+    openez.text.push_new(mut out, label.replace("::", "."))
+    openez.text.push_new(mut out, label.replace(".", "::"))
+    out
+}
+
+/// Symbols labelled `label`, or, for a bare name, members with that name (`A::label`, `A.label`).
+fn by_name(db: openez.db.Db, label: str, path: Option<str>, limit: i64) -> Vec<Node> needs { openez.db.Sqlite } fails { openez.Fail } {
+    let forms = label_forms(label)
+    let args = openez.db.texts(forms)
+    let filter = if path is .Some(_) { " AND json_extract(metadata, '$$.filePath') = ?" } else { "" }
+    if path is .Some(p) { args.push(.Text(p.clone())) }
+    args.push(.Int(limit))
+    let exact = nodes(db, "WHERE type = 'symbol' AND label IN (${openez.db.marks(forms.len())})$filter $BY_PATH LIMIT ?", args)?
+    if !exact.is_empty() || label.contains(".") || label.contains("::") { return exact }
+    // Ruby method names may end in `?`, `!` or `=`.
+    let last = if label.is_empty() { 0u8 } else { label.byte(label.len() - 1) }
+    let stem = if last == '?' || last == '!' || last == '=' { label[..label.len() - 1].clone() } else { label.clone() }
+    if stem.is_empty() || !openez.text.is_name_start(stem.byte(0)) || !(openez.text.all_bytes(stem) { b => openez.text.is_name(b) }) { return exact }
+    let name = label.replace("?", "[?]")
+    let members: Vec<openez.db.Arg> = [.Text("*::$name"), .Text("*.$name")]
+    if path is .Some(p) { members.push(.Text(p.clone())) }
+    members.push(.Int(limit))
+    nodes(db, "WHERE type = 'symbol' AND (label GLOB ? OR label GLOB ?)$filter $BY_PATH LIMIT ?", members)?
+}
+
+/// The innermost symbol of a file whose indexed range holds `line`.
+fn at_line(db: openez.db.Db, path: str, line: i64) -> Vec<Node> needs { openez.db.Sqlite } fails { openez.Fail } {
+    let first = "coalesce(json_extract(chunks.metadata, '$$.symbolStartLine'), json_extract(chunks.metadata, '$$.startLine'))"
+    let last = "coalesce(json_extract(chunks.metadata, '$$.symbolEndLine'), json_extract(chunks.metadata, '$$.endLine'))"
+    nodes(db, "JOIN chunks ON chunks.id = graph_nodes.ref_id WHERE graph_nodes.type = 'symbol' AND json_extract(graph_nodes.metadata, '$$.filePath') = ? AND $first <= ? AND $last >= ? ORDER BY $last - $first, graph_nodes.id LIMIT 1",
+        [.Text(path.clone()), .Int(line), .Int(line)])?
+}
+
+/// `path` ends in a file extension.
+fn has_extension(path: str) -> bool {
+    let dot = path.rfind(".") ?? return false
+    dot > 0 && openez.text.all_bytes(path[dot + 1..]) { b => b == '+' || (openez.text.is_word(b) && b != '_') }
+}
+
+/// Nodes a reference names: an id, a label, `path#label`, `path:label` or `path:line`.
+pub fn find(db: openez.db.Db, reference: str, limit: i64) -> Vec<Node> needs { openez.db.Sqlite } fails { openez.Fail } {
+    let by_id = nodes(db, "WHERE id = ?", [.Text(reference.clone())])?
+    if !by_id.is_empty() { return by_id }
+    let exact = nodes(db, "WHERE label = ? ORDER BY type = 'symbol' DESC, json_extract(metadata, '$$.filePath'), id LIMIT ?",
+        [.Text(reference.clone()), .Int(limit)])?
+    let hash = reference.contains("#")
+    if !exact.is_empty() {
+        // `Type.member` may be indexed in both spellings; a hit on one must not hide the other.
+        let all_symbols = exact.view_of().all { n => n.is_symbol }
+        if (reference.contains(".") || reference.contains("::")) && !hash && all_symbols {
+            return by_name(db, reference, .None, limit)?
+        }
+        return exact
+    }
+    let path: Option<str> = .None
+    let label = reference.clone()
+    let colon = false
+    let at = if hash { reference.rfind("#") ?? 0 } else { reference.find(":") ?? 0 }
+    if at > 0 && at + 1 < reference.len() {
+        let head = reference[..at].clone()
+        if hash || (reference.byte(at + 1) != ':' && has_extension(head)) {
+            label = reference[at + 1..].clone()
+            let clean = head.replace("\\", "/")
+            path = .Some(if clean.starts_with("./") { clean[2..].clone() } else { clean })
+            colon = !hash
+        }
+    }
+    if colon && openez.text.is_digits(label) && path is .Some(p) {
+        return at_line(db, p, std.num.parse_i64(label) ?? 0)?
+    }
+    by_name(db, label, path, limit)?
+}
+
+pub fn count(db: openez.db.Db, id: str, column: str, types: str) -> u64 needs { openez.db.Sqlite } fails { openez.Fail } {
+    let found = openez.db.rows(db, "SELECT count(*) FROM graph_edges WHERE $column = ? AND type IN ($types)", [.Text(id.clone())])?
+    (found[0].int(0) ?? 0).to_u64()
+}
+
+/// Edges of one type into (`incoming`) or out of a node, with the node at the other end.
+fn edges(db: openez.db.Db, id: str, kind: str, incoming: bool, limit: u64) -> Vec<Edge> needs { openez.db.Sqlite } fails { openez.Fail } {
+    let near = if incoming { "to_node_id" } else { "from_node_id" }
+    let far = if incoming { "from_node_id" } else { "to_node_id" }
+    let sql = "SELECT $NODE, e.metadata FROM graph_edges e JOIN graph_nodes ON graph_nodes.id = e.$far WHERE e.$near IN (?) AND e.type = ? ORDER BY graph_nodes.type = 'file', coalesce(json_extract(graph_nodes.metadata, '$$.filePath'), json_extract(graph_nodes.metadata, '$$.path')), graph_nodes.label LIMIT ?"
+    let out: Vec<Edge> = []
+    for r in openez.db.rows(db, sql, [.Text(id.clone()), .Text(kind.clone()), .Int(limit.to_i64())])? {
+        out.push(Edge { node: node_of(r), meta: r.text(5) })
+    }
+    out
+}
+
+/// A symbol split over several chunks keeps its whole range in `symbolStartLine`/`symbolEndLine`.
+pub fn describe(db: openez.db.Db, n: Node) -> Symbol needs { openez.db.Sqlite } fails { openez.Fail } {
+    let found = openez.db.rows(db, "SELECT chunks.metadata, documents.path FROM chunks INNER JOIN documents ON documents.id = chunks.document_id WHERE chunks.id = ?", [.Text(n.ref_id.clone())])?
+    let chunk = if found.is_empty() { "{}" } else { found[0].text(0) }
+    let path = if found.is_empty() { "?" } else { found[0].text(1) }
+    Symbol {
+        label: n.label.clone(),
+        path: meta_str(n.meta, "filePath") ?? path,
+        start: first_some(meta_int(chunk, "symbolStartLine"), meta_int(chunk, "startLine"), meta_int(n.meta, "startLine")),
+        end: first_some(meta_int(chunk, "symbolEndLine"), meta_int(chunk, "endLine"), meta_int(n.meta, "endLine")),
+    }
+}
+
+fn first_some(a: Option<i64>, b: Option<i64>, c: Option<i64>) -> Option<i64> {
+    if a is .Some(_) { a } else if b is .Some(_) { b } else { c }
+}
+
+/// `(^|\/)(__tests__|tests?|spec|__mocks__)\/|\.(test|spec)\.[^/]+$|(^|\/)test_[^/]+\.py$|_test\.(go|py)$`
+fn is_test_path(path: str) -> bool {
+    let parts = path.split("/")
+    let last = parts.len() - 1
+    for i in 0..last {
+        for d in ["__tests__", "test", "tests", "spec", "__mocks__"] { if parts[i] == d { return true } }
+    }
+    let name: view str = parts[last]
+    for mark in [".test.", ".spec."] {
+        let at = name.find(mark) ?? continue
+        if at + mark.len() < name.len() { return true }
+    }
+    (name.starts_with("test_") && name.ends_with(".py") && name.len() > 8)
+        || path.ends_with("_test.go") || path.ends_with("_test.py")
+}
+
+/// Languages whose calls the indexer links to every overload that fits the argument count.
+fn links_by_arity(path: str) -> bool {
+    let ext = path[(path.rfind(".") ?? return false)..].clone()
+    if ext == ".C" { return true }
+    let low = std.text.lower(ext)
+    for e in [".java", ".cs", ".csx", ".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".h"] {
+        if low == e { return true }
+    }
+    false
+}
+
+/// Last segment of a qualified label: `Scene.render` -> `render`.
+fn short_name(label: str) -> str {
+    let parts = label.replace("::", ".").replace("#", ".").split(".")
+    let last = parts[parts.len() - 1].clone()
+    if last.is_empty() { label.clone() } else { last }
+}
+
+fn show(n: Option<i64>) -> str { match n { .Some(v) => "$v", .None => "?" } }
+
+pub fn span(s: Symbol) -> str {
+    if s.start is .Some(a) && s.end is .Some(b) && a != b { return "$a-$b" }
+    show(s.start)
+}
+
+const FIND_LIMIT: u64 = 200
+
+pub struct Ranked { pub node: Node, lowered: bool, is_test: bool, callers: u64, path: str }
+
+/// Symbols a reference names, best first: not lowered, not a test, most used, then by path.
+pub fn ranked(db: openez.db.Db, reference: str, rules: openez.rank.Rules, mut matched: u64) -> Vec<Ranked> needs { openez.db.Sqlite } fails { openez.Fail } {
+    let found = find(db, reference, FIND_LIMIT.to_i64())?
+    matched = found.len()
+    let out: Vec<Ranked> = []
+    for n in move found {
+        if !n.is_symbol { continue }
+        let path = meta_str(n.meta, "filePath") ?? ""
+        out.push(Ranked {
+            lowered: rules.is_lowered(if path.is_empty() { meta_str(n.meta, "path") ?? "" } else { path.clone() }),
+            is_test: is_test_path(path),
+            callers: count(db, n.id, "to_node_id", "'calls','extends','implements'")?,
+            path,
+            node: n,
+        })
+    }
+    out.sort_by { (a: Ranked, b: Ranked) -> Ordering =>
+        if a.lowered != b.lowered { if b.lowered { .Less } else { .Greater } }
+        else if a.is_test != b.is_test { if b.is_test { .Less } else { .Greater } }
+        else if a.callers != b.callers { b.callers.cmp(a.callers) }
+        else { openez.text.locale_cmp(a.path, b.path) }
+    }
+    out
+}
+
+/// Moves edges whose node is on a lowered path to the end.
+fn sink(db: openez.db.Db, move list: Vec<Edge>, rules: openez.rank.Rules) -> Vec<Edge> {
+    if rules.is_empty() { return list }
+    let keep: Vec<Edge> = []
+    let low: Vec<Edge> = []
+    for e in move list {
+        let path = if e.node.is_file { meta_str(e.node.meta, "path") ?? e.node.label.clone() } else { meta_str(e.node.meta, "filePath") ?? "" }
+        if rules.is_lowered(path) { low.push(e) } else { keep.push(e) }
+    }
+    keep.append_move(move low)
+    keep
+}
+
+/// Edges with those on lowered paths last. Then more are read, so lowered ones leave room for the others.
+pub fn edges_ranked(db: openez.db.Db, id: str, kind: str, incoming: bool, limit: u64, rules: openez.rank.Rules) -> Vec<Edge> needs { openez.db.Sqlite } fails { openez.Fail } {
+    sink(db, edges(db, id, kind, incoming, if rules.is_empty() { limit } else { std.num.min(limit * 4, 1000) })?, rules)
+}
+
+pub fn related(db: openez.db.Db, id: str, incoming: bool, limit: u64) -> Vec<Related> needs { openez.db.Sqlite } fails { openez.Fail } {
+    let out: Vec<Related> = []
+    for relation in ["extends", "implements"] {
+        for e in edges(db, id, relation, incoming, limit)? {
+            if e.node.is_symbol { out.push(Related { symbol: describe(db, e.node)?, relation: relation.clone() }) }
+        }
+    }
+    out
+}
+
+/// A caller from the edge it calls through.
+pub fn caller(db: openez.db.Db, e: Edge) -> Caller needs { openez.db.Sqlite } fails { openez.Fail } {
+    let n: view Node = e.node
+    let symbol = if n.is_file { Symbol { label: "top-level code", path: meta_str(n.meta, "path") ?? n.label.clone(), start: .None, end: .None } } else { describe(db, n)? }
+    let overloads = meta_int(e.meta, "overloads") ?? 0
+    Caller { symbol, module: n.is_file, line: .None, lines: [], overloads: if overloads > 1 { overloads } else { 0 } }
+}
+
+/// The text of a symbol, or of one part of it when it was split.
+pub fn snippet(db: openez.db.Db, n: Node) -> str needs { openez.db.Sqlite } fails { openez.Fail } {
+    let found = openez.db.rows(db, "SELECT content FROM chunks WHERE id = ?", [.Text(n.ref_id.clone())])?
+    if found.is_empty() { "" } else { found[0].text(0) }
+}
+
+/// Symbols besides the best one that a reference names, and how many it names in all.
+pub fn others(db: openez.db.Db, reference: str, found: Vec<Ranked>, matched: u64) -> (Vec<Symbol>, u64) needs { openez.db.Sqlite } fails { openez.Fail } {
+    let out: Vec<Symbol> = []
+    for i in 1..std.num.max(1, std.num.min(found.len(), MAX_OTHERS + 1)) { out.push(describe(db, found[i].node)?) }
+    let all = found.len()
+    if matched >= FIND_LIMIT {
+        all = 0
+        for n in find(db, reference, 100000)? { if n.is_symbol { all = all + 1 } }
+    }
+    (out, all)
+}
+
+fn heading(title: str, shown: u64, total: u64) -> str {
+    if shown < total { "$title ($shown of $total):" } else { "$title ($total):" }
+}
+
+/// The card for the symbol `reference` names, with at most `list` entries a list, or `.None` when
+/// nothing matches or a bare word matches more than `max_members` members.
+pub fn card(db: openez.db.Db, reference: str, rules: openez.rank.Rules, mut files: openez.source.Reader, list: u64, max_members: u64) -> Option<Card> needs { openez.db.Sqlite, std.sys.Fs } fails { openez.Fail } {
+    let limit = list * 2 + 1
+    let matched: u64 = 0
+    let found = ranked(db, reference, rules, mut matched)?
+    if found.is_empty() { return .None }
+    let rest = others(db, reference, found, matched)?
+    let id = found[0].node.id.clone()
+    let symbol = describe(db, found[0].node)?
+    let bare = !reference.is_empty() && openez.text.is_name_start(reference.byte(0)) && openez.text.all_bytes(reference) { b => openez.text.is_name(b) }
+    if bare && symbol.label != reference && rest.1 > max_members { return .None }
+
+    let into = edges_ranked(db, id, "calls", true, limit, rules)?
+    let from = edges_ranked(db, id, "calls", false, limit, rules)?
+    into.retain { e => e.node.is_symbol || e.node.is_file }
+    from.retain { e => e.node.is_symbol }
+    let total_callers = count(db, id, "to_node_id", "'calls'")?
+    let total_callees = count(db, id, "from_node_id", "'calls'")?
+
+    // Callers and callees take turns until `limit` records, the symbol itself included.
+    let callers: Vec<Caller> = []
+    let callees: Vec<Symbol> = []
+    let used: u64 = 1
+    for i in 0..std.num.max(into.len(), from.len()) {
+        if i < into.len() && used < limit {
+            callers.push(caller(db, into[i])?)
+            used = used + 1
+        }
+        if i < from.len() && used < limit {
+            callees.push(describe(db, from[i].node)?)
+            used = used + 1
+        }
+    }
+
+    // Lines come from the files on disk, so an agent can open them.
+    let name = short_name(symbol.label)
+    for i in 0..std.num.min(callers.len(), list) {
+        let path = callers[i].symbol.path.clone()
+        let .Some(slot) = files.load(path) else { continue }
+        if callers[i].module {
+            let ranges: Vec<(i64, i64)> = []
+            for c in callers {
+                if c.symbol.path == path && c.symbol.start is .Some(a) && c.symbol.end is .Some(b) { ranges.push((a, b)) }
+            }
+            if symbol.path == path && symbol.start is .Some(a) && symbol.end is .Some(b) { ranges.push((a, b)) }
+            let lines = openez.calls.module_calls(files.file(slot), name, ranges)
+            callers[i].line = lines.get_cloned(0)
+            callers[i].lines = lines
+        } else if callers[i].symbol.start is .Some(a) {
+            callers[i].line = openez.calls.first_call(files.file(slot), name, a, callers[i].symbol.end ?? a)
+        }
+    }
+    callers.truncate(list)
+    callees.truncate(list)
+    let supertypes = related(db, id, false, limit)?
+    let subtypes = related(db, id, true, limit)?
+    subtypes.truncate(list)
+
+    .Some(Card { snippet: snippet(db, found[0].node)?, symbol, callers, callees, total_callers, total_callees, supertypes, subtypes, others: rest.0, definitions: rest.1 })
+}
+
+/// The card as text of about `max_tokens`.
+pub fn Card.text(k: Card, reference: str, mut files: openez.source.Reader, max_tokens: u64, with_source: bool = true) -> str needs { std.sys.Fs } {
+    let symbol: view Symbol = k.symbol
+    let head: Vec<str> = ["[symbol: ${symbol.label} | ${symbol.path}:${span(symbol)}]"]
+    if !k.others.is_empty() {
+        head.push("Ambiguous: ${k.definitions} symbols match \"$reference\". Shown: the first by file not lowered in .openezignore, non-test file, most callers, then path. Others (ask for path:line):")
+        let overloaded = false
+        for o in k.others {
+            let same = o.label == symbol.label && o.path == symbol.path
+            if same { overloaded = true }
+            head.push("- ${o.path}:${span(o)} ${o.label}${if same { " (overload)" } else { "" }}")
+        }
+        if k.definitions > k.others.len() + 1 { head.push("- … ${k.definitions - k.others.len() - 1} more") }
+        if overloaded {
+            head.push(if links_by_arity(symbol.path) {
+                "Calls are linked to every overload whose parameter count fits; a caller marked (fits N overloads) may call another of them."
+            } else {
+                "Calls to an overloaded name are not linked to one overload, so callers can be missing."
+            })
+        }
+    }
+    if k.total_callers > 0 {
+        head.push(heading("Callers", k.callers.len(), k.total_callers))
+        for c in k.callers {
+            let at = if c.lines.len() > 1 { std.text.join(c.lines.map { n => "$n" }, ",") }
+                else if c.line is .Some(n) { "$n" } else { show(c.symbol.start) }
+            let fits = if c.overloads > 1 { " (fits ${c.overloads} overloads)" } else { "" }
+            head.push("- ${c.symbol.path}:$at ${c.symbol.label}$fits")
+        }
+    } else {
+        head.push("Callers: none found in the index.")
+    }
+    if k.total_callees > 0 {
+        head.push(heading("Calls", k.callees.len(), k.total_callees))
+        for c in k.callees { head.push("- ${c.path}:${show(c.start)} ${c.label}") }
+    }
+    for relation in ["extends", "implements"] {
+        let named: Vec<str> = []
+        for r in k.supertypes {
+            if r.relation == relation { named.push("${r.symbol.label} (${r.symbol.path}:${show(r.symbol.start)})") }
+        }
+        if !named.is_empty() {
+            head.push("${if relation == "extends" { "Extends" } else { "Implements" }}: ${std.text.join(named, ", ")}")
+        }
+    }
+    if !k.subtypes.is_empty() {
+        head.push("Extended or implemented by (${k.subtypes.len()}):")
+        for r in k.subtypes { head.push("- ${r.symbol.path}:${show(r.symbol.start)} ${r.symbol.label} (${r.relation})") }
+    }
+
+    let text = std.text.join(head, "\n")
+    if with_source && files.load(symbol.path) is .Some(slot) && symbol.start is .Some(start) {
+        text.push(source(files.file(slot), symbol, start, openez.text.trim(k.snippet), openez.tokens.count(text), max_tokens))
+    }
+    text
+}
+
+/// The definition's numbered lines up to the budget, or nothing when the file no longer holds the
+/// indexed text there: the line numbers would be wrong.
+fn source(file: openez.source.Lines, symbol: Symbol, start: i64, indexed: str, before: u64, max_tokens: u64) -> str {
+    let end = std.num.min(file.len(), (symbol.end ?? start).to_u64())
+    let first = start.to_u64()
+    if first == 0 || first > end || indexed.is_empty() { return "" }
+    if !file.span(first - 1, end).contains(indexed) { return "" }
+    let out: str = "\nSource:"
+    let used = before
+    for line in first..=end {
+        let row = "$line\t${file.at(line - 1)}"
+        let tokens = openez.tokens.count(row) + 1
+        if used + tokens + 20 > max_tokens {
+            out.push("\n… ${end + 1 - line} more lines: read ${symbol.path}:$line-$end")
+            break
+        }
+        out.push("\n")
+        out.push(row)
+        used = used + tokens
+    }
+    out
+}

@@ -1,0 +1,59 @@
+/// Swift.
+namespace openez.swift
+
+pub fn rule(kind: str) -> Option<openez.walk.Rule> {
+    match kind {
+        "class_declaration" => openez.walk.Rule.symbol("class", true, .Class),
+        "protocol_declaration" => openez.walk.Rule.symbol("protocol", true, .Class),
+        "function_declaration" => openez.walk.Rule.symbol("function", true),
+        "protocol_function_declaration" => openez.walk.Rule.symbol("method", true),
+        "init_declaration" => openez.walk.Rule.symbol("init", true),
+        _ => .None,
+    }
+}
+
+pub fn name(t: openez.tree.Tree, n: u64) -> Option<str> {
+    if t.kind(n) == "init_declaration" { .Some("init") } else { openez.walk.field_name(t, n, "name") }
+}
+
+/// Structs, enums, actors and extensions are class declarations too.
+pub fn symbol_kind(t: openez.tree.Tree, n: u64, base: str, in_class: bool) -> str {
+    if base == "function" && in_class { return "method" }
+    let word = if base == "class" { openez.fields.text_of(t, t.field(n, "declaration_kind")) } else { "" }
+    if word == "struct" || word == "enum" || word == "extension" { word } else { base.clone() }
+}
+
+pub fn imports(t: openez.tree.Tree, n: u64, mut out: Vec<str>) {
+    let path = t.child(n, "identifier")
+    if path != openez.tree.NONE { out.push(openez.text.squeeze(t.code(path))) }
+}
+
+/// The type written after the colon.
+fn declared(t: openez.tree.Tree, n: u64) -> str {
+    let a = t.child(n, "type_annotation")
+    if a == openez.tree.NONE { "" } else { openez.fields.text_of(t, t.field(a, "name")) }
+}
+
+/// The name and class of `let cart = Cart()` or `let cart: Cart`.
+pub fn local(t: openez.tree.Tree, n: u64) -> (str, str) {
+    let pattern = t.field(n, "name")
+    if pattern == openez.tree.NONE { return ("", "") }
+    let made = openez.fields.made_class(t, t.field(n, "value"))
+    (openez.fields.text_of(t, t.child(pattern, "simple_identifier")), if made.is_empty() { declared(t, n) } else { made })
+}
+
+/// `let store: Store`, `var store = Store()`. With several names on a line none is certain.
+pub fn fields(t: openez.tree.Tree, body: u64, mut out: Map<str, str>) {
+    for p in t.children(body) {
+        if t.kind(p) != "property_declaration" { continue }
+        let names: Vec<str> = []
+        for pattern in t.parts(p) {
+            if t.role(pattern) != "name" { continue }
+            for i in t.parts(pattern) { if t.role(i) == "bound_identifier" { names.push(t.code(i).to_owned()) } }
+        }
+        let class = if names.len() != 1 { "" }
+            else if t.child(p, "type_annotation") != openez.tree.NONE { openez.fields.plain_type(declared(t, p)) }
+            else { openez.fields.made_class(t, t.field(p, "value")) }
+        for name in names { openez.fields.note(mut out, name, class) }
+    }
+}

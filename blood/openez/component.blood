@@ -1,0 +1,194 @@
+/// Vue, Svelte and Astro files. Each script is read from a copy of the file with all else blanked, so lines and
+/// offsets are those of the file. What the markup uses of the script counts as calls of the component.
+namespace openez.component
+
+const COMMENT: openez.re.Regex = openez.re.compile(r#"<!--[\s\S]*?-->"#)
+const STYLE: openez.re.Regex = openez.re.compile(r#"<style\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/style\s*>"#, "i")
+const TAG: openez.re.Regex = openez.re.compile(r#"<([A-Za-z][\w:.-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>"#)
+const SCRIPT_END: openez.re.Regex = openez.re.compile(r#"<\/script\s*>"#, "i")
+const ATTRIBUTE: openez.re.Regex = openez.re.compile(r#"([^\s=/"'>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?"#)
+const FENCE: openez.re.Regex = openez.re.compile(r#"^\s*---[^\S\n]*\n"#)
+const FENCE_END: openez.re.Regex = openez.re.compile(r#"^---[^\S\n]*\r?$"#, "m")
+/// Elements that never have an end tag.
+const VOID: str = " area base br col embed hr img input link meta param source track wbr "
+
+struct Block { from: u64, to: u64, language: str }
+
+/// The language of a `<script>` tag, or nothing when it holds no code: data such as JSON, or a file named by `src`.
+fn script_language(attributes: str, default: str) -> Option<str> {
+    let kind: str = ""
+    let lang: str = ""
+    for m in ATTRIBUTE.all(attributes) {
+        let value = openez.text.lower(openez.text.trim("${m.get(attributes, 2)}${m.get(attributes, 3)}${m.get(attributes, 4)}"))
+        match openez.text.lower(m.get(attributes, 1)) { "src" => return .None, "type" => kind = value, "lang" => lang = value, _ => {} }
+    }
+    let of_type = match kind {
+        "" | "module" => default.clone(), "text/javascript" | "application/javascript" => "javascript",
+        "text/typescript" | "application/typescript" | "text/ts" => "typescript", _ => return .None,
+    }
+    .Some(match lang { "" => of_type, "ts" | "typescript" => "typescript", "tsx" => "tsx", "js" | "javascript" => "javascript", "jsx" => "jsx", _ => return .None })
+}
+
+/// Where the element whose start tag ends at `from` is closed, counting only tags of the same name, so that `{a<b}`
+/// cannot unbalance it. Without an end tag it is `from`: the search goes on inside.
+fn element_end(text: str, name: str, from: u64) -> u64 {
+    let tag = openez.re.compile("<(/?)${name.replace(".", "\\.")}(?=[\\s/>])((?:[^>\"']|\"[^\"]*\"|'[^']*')*)>", "i")
+    let depth: u64 = 1
+    let at = from
+    while tag.exec(text, at) is .Some(m) {
+        at = m.end
+        if m.get(text, 1).is_empty() { if !openez.text.trim(m.get(text, 2)).ends_with("/") { depth = depth + 1 }; continue }
+        depth = depth - 1
+        if depth == 0 { return at }
+    }
+    from
+}
+
+/// The scripts in source order. In Vue and Svelte one inside another element is markup; Astro takes them from anywhere.
+fn blocks(text: str, language: str) -> Vec<Block> {
+    let out: Vec<Block> = []
+    let astro = language == "astro"
+    let body: u64 = 0
+    if astro && FENCE.exec(text, 0) is .Some(open) && FENCE_END.exec(text, open.end) is .Some(close) {
+        out.push(Block { from: open.end, to: close.start, language: "typescript" })
+        body = close.start
+    }
+    let page = openez.text.blank(text[..body])
+    page.push(STYLE.blank(COMMENT.blank(text[body..].clone())))
+    let at = body
+    while TAG.exec(page, at) is .Some(m) {
+        at = m.end
+        let name = openez.text.lower(m.get(page, 1))
+        let closed = openez.text.trim(m.get(page, 2)).ends_with("/")
+        if closed || (name != "script" && (astro || openez.text.listed(VOID, name))) { continue }
+        if name != "script" { at = element_end(page, m.get(page, 1).to_owned(), at); continue }
+        let .Some(end) = SCRIPT_END.exec(page, at) else { break }
+        if script_language(m.get(page, 2).to_owned(), if astro { "typescript" } else { "javascript" }) is .Some(l) { out.push(Block { from: at, to: end.start, language: l }) }
+        at = end.end
+    }
+    out
+}
+
+// ── Markup ──
+
+const COMPONENT: openez.re.Regex = openez.re.compile(r#"<([A-Za-z][\w.-]*)"#)
+const VUE_ATTRIBUTE: openez.re.Regex = openez.re.compile(r#"\s(@[\w:.-]+|v-on:[\w:.-]+|:[\w:.-]+|v-[\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')"#)
+const MUSTACHE: openez.re.Regex = openez.re.compile(r#"\{\{([\s\S]*?)\}\}"#)
+/// `on:click={save}`, `onclick={save}`
+const HANDLER: openez.re.Regex = openez.re.compile(r#"\s(on:[\w-]+|on[a-z]+)\s*=\s*\{([^{}]*)\}"#)
+const BRACES: openez.re.Regex = openez.re.compile(r#"\{([^{}]*)\}"#)
+const CALL: openez.re.Regex = openez.re.compile(r#"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\("#)
+const PATH: openez.re.Regex = openez.re.compile(r#"^\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*$"#)
+const SYNTAX: str = " if for while switch catch function return typeof new await void delete in of "
+
+/// The calls in one expression. After `x?.` or a call's result the name is not one the script binds.
+fn calls(text: str, span: (u64, u64), mut out: Vec<(str, u64)>) {
+    let inside = text[span.0..span.1]
+    for m in CALL.all(inside) {
+        if m.start > 0 && (inside.byte(m.start - 1) == '.' || inside.byte(m.start - 1) == '?') { continue }
+        out.push((m.get(inside, 1).to_owned(), span.0 + m.start))
+    }
+}
+
+/// A handler that is only a name is called with the event.
+fn handler(text: str, span: (u64, u64), mut out: Vec<(str, u64)>) {
+    let inside = text[span.0..span.1]
+    if PATH.exec(inside, 0) is .Some(m) && m.span(1) is .Some(s) { out.push((inside[s.0..s.1].clone(), span.0 + s.0)) } else { calls(text, span, mut out) }
+}
+
+const WORD_START: openez.re.Regex = openez.re.compile("(?:^|-)([a-z0-9])")
+/// `todo-list` → `TodoList`
+fn pascal(name: str) -> str { WORD_START.replace(name) { m => std.text.upper(m.get(name, 1)) } }
+
+/// The names the markup uses: components, event handlers, and calls in expressions, each with its byte.
+fn used(text: str, language: str) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    for m in COMPONENT.all(text) {
+        let name = m.get(text, 1).to_owned()
+        if name.byte(0) >= 'A' && name.byte(0) <= 'Z' { out.push((name, m.start + 1)) } else if language == "vue" && name.contains("-") { out.push((pascal(name), m.start + 1)) }
+    }
+    if language == "vue" {
+        for m in VUE_ATTRIBUTE.all(text) {
+            let span = m.span(2) ?? m.span(3) ?? (m.end, m.end)
+            let of = m.get(text, 1)
+            if of.starts_with("@") || of.starts_with("v-on:") { handler(text, span, mut out) } else { calls(text, span, mut out) }
+        }
+        for m in MUSTACHE.all(text) { calls(text, m.span(1) ?? (m.end, m.end), mut out) }
+        return out
+    }
+    let handled = Set.new<u64>()
+    for m in HANDLER.all(text) { let span = m.span(2) ?? (m.end, m.end); handled.insert(span.0); handler(text, span, mut out) }
+    for m in BRACES.all(text) { if !handled.contains(m.start + 1) { calls(text, (m.start + 1, m.end - 1), mut out) } }
+    out
+}
+
+/// The name by which the script knows what the markup calls `name`, or nothing.
+fn known(c: openez.code.Code, symbols: Set<str>, component: str, name: str) -> Option<str> {
+    let root = openez.text.root(name)
+    if openez.text.listed(SYNTAX, root) { return .None }
+    // Vue's Options API: the template reaches the component's members.
+    let member = "$component.$name"
+    if component != root && symbols.contains(member) { return .Some(member) }
+    if symbols.contains(name) || c.bindings.view_of().any({ b => b.local == root && b.scope is .None }) { .Some(name.clone()) } else { .None }
+}
+
+fn line_of(text: str, at: u64) -> u64 {
+    let line: u64 = 0
+    for b in openez.text.as_bytes(text[..at].clone()) { if b == '\n' { line = line + 1 } }
+    line
+}
+
+/// `path` is relative to the workspace.
+pub fn file(path: str, language: str, text: str) -> openez.parse.Parsed needs { openez.tree.Ts } {
+    let lines = openez.source.Lines.from_text(text.clone())
+    let covered = Vec.filled(lines.len(), false)
+    let c = openez.code.Code {}
+    let chunks: Vec<openez.chunks.Chunk> = []
+    let called = Set.new<str>()
+    let list = blocks(text, language)
+    let markup = text.clone()
+    for b in list {
+        markup = "${markup[..b.from]}${openez.text.blank(text[b.from..b.to])}${markup[b.to..]}"
+        let first = line_of(text, if b.from == 0 { 0 } else { b.from - 1 })
+        let last = line_of(text, b.to)
+        // A minified script stays text.
+        let long = false
+        for i in first..=last { long = long || openez.script.is_long(lines.at(i)) }
+        if long { continue }
+        let source = "${openez.text.blank(text[..b.from])}${text[b.from..b.to]}${openez.text.blank(text[b.to..])}"
+        let .Some(p) = openez.script.parse(b.language, source, language) else { continue }
+        for i in first..=last { covered[i] = true }
+        let openez.parse.Parsed { chunks: found, code, .. } = move p
+        let openez.code.Code { symbols, imports, calls, called: names, bindings, exports } = move code
+        chunks.append_move(move found)
+        c.symbols.append_move(move symbols)
+        c.calls.append_move(move calls)
+        c.bindings.append_move(move bindings)
+        c.exports.append_move(move exports)
+        for i in imports { openez.text.push_new(mut c.imports, i.clone()) }
+        for name in names { called.insert(name.clone()) }
+    }
+    // The component is the script's default export, or a symbol named after the file.
+    let component: str = ""
+    for e in c.exports { if component.is_empty() && e.name == "default" && e.kind == .Local { component = e.local.clone() } }
+    if component.is_empty() {
+        component = std.path.file_name(path) ?? path.clone()
+        let dot = component.rfind(".") ?? component.len()
+        if dot + 1 < component.len() { component = component[..dot].clone() }
+        if !c.symbols.view_of().any({ s => s.name == component }) {
+            let _ = try c.symbols.insert(0, openez.code.Symbol { name: component.clone(), kind: "component", exported: .Some(true), first: 1, last: if text.ends_with("\n") { lines.len() - 1 } else { lines.len() } })
+        }
+        c.exports.push(openez.code.Export { name: "default", kind: .Local, local: component.clone() })
+    }
+    let symbols = Set.new<str>()
+    for s in c.symbols { symbols.insert(s.name.clone()) }
+    for u in used(STYLE.blank(COMMENT.blank(markup)), language) {
+        let .Some(name) = known(c, symbols, component, u.0) else { continue }
+        c.calls.push(openez.code.Call { caller: component.clone(), callee: name.clone(), start: .Some(u.1) })
+        called.insert(name)
+    }
+    c.called = called.items()
+    openez.script.to_utf16(text, mut c)
+    chunks.append_cloned(openez.chunks.gaps(text, covered, "\"fallback\":true,\"language\":${openez.chunks.quoted(language)},"))
+    openez.parse.Parsed { chunks, code: c, version: openez.parse.SCRIPT }
+}

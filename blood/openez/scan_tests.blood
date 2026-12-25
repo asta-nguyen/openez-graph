@@ -1,0 +1,23 @@
+/// Expected answers come from openez 1.11.0.
+namespace openez.scan
+
+test "names that hold secrets" {
+    let t = openez.languages.Table.new()
+    for name in ["db-password.yaml", "apiToken.json", "gcpKey.json", "my.token.json", "API_KEY.toml", "0key.xml.json", "mysecretstuff.toml"] {
+        assert is_secret_config(name) == (name != "0key.xml.json")
+    }
+    for name in ["tokenizer.json", "tokens.json", "keymap.json", "keys.json", "monkey.json", "secrets.ts"] { assert !is_secret_config(name) }
+    assert is_ssh_key(t, "id_rsa") && is_ssh_key(t, "id_ed25519_work.json") && is_ssh_key(t, "id_rsa.backup.sql")
+    assert !is_ssh_key(t, "id_rsa.pub") && !is_ssh_key(t, "id_rsa.ts") && !is_ssh_key(t, "id_rsax.json")
+}
+
+fn skips(rules: str, path: str) -> bool { openez.ignore.last_match(openez.ignore.parse(rules, "", false), path, false) ?? false }
+
+test "ignore patterns" {
+    assert skips("*.{sql,sh}", "a/b.sh") && !skips("*.{sql,sh}", "a/b.ts")
+    assert skips("/a.ts", "a.ts") && !skips("/a.ts", "b/a.ts")
+    assert skips("*.ts\n!keep.ts", "a.ts") && !skips("*.ts\n!keep.ts", "src/keep.ts")
+    assert skips("app/[slug]/x.ts", "app/[slug]/x.ts") && skips("app/[slug]/x.ts", "app/s/x.ts")
+    assert skips("x.[a-c]", "x.b") && !skips("x.[a-c]", "x.[a-c]")
+    assert skips("a/**", "a/b/c.ts") && skips("**/keep/*.ts", "keep/a.ts")
+}

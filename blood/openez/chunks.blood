@@ -1,0 +1,636 @@
+/// How a file is cut into searchable pieces. Sizes and positions follow JavaScript strings
+/// (UTF-16), because the index has to match the one the TypeScript engine writes.
+namespace openez.chunks
+
+const TARGET: u64 = 1024
+const OVERLAP: u64 = 128
+const WINDOW_LINES: u64 = 80
+const MAX_SEARCH_WORDS: u64 = 256
+
+/// The lines of the whole symbol, for one part of a chunk that was split.
+@derive(Copy)
+pub struct Part { index: u64, count: u64, start: u64, end: u64 }
+
+pub struct Chunk {
+    pub heading: Option<str>,
+    pub content: str,
+    kind: str,
+    /// The words of the code split at capitals, searched together with the content.
+    words: Option<str>,
+    /// Metadata JSON before and after the line numbers: `"fallback":true,` and `,"language":"html"`.
+    before: str,
+    after: str,
+    /// First and last line, or 0 when unknown.
+    pub start: u64,
+    pub end: u64,
+    part: Option<Part>,
+}
+
+/// Four characters a token: exact counting is a hundred times slower and only budgets need it.
+pub fn tokens(content: str) -> u64 { (openez.text.js_len(content) + 3) / 4 }
+
+pub fn hash(content: str) -> str { std.text.to_hex(std.crypto.sha256(content).to_vec()) }
+
+pub fn quoted(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str(mut out, s)
+    std.text.from_utf8_lossy(out)
+}
+
+/// What full-text search reads: the split-up words, then the content.
+pub fn Chunk.search_body(c: Chunk) -> str {
+    if c.words is .Some(w) { if !w.is_empty() { return "$w\n${c.content}" } }
+    c.content.clone()
+}
+
+pub fn Chunk.metadata(c: Chunk) -> str {
+    let out: str = "{\"kind\":\"${c.kind}\","
+    if c.words is .Some(w) { out.push("\"searchText\":${quoted(w)},") }
+    out.push(c.before)
+    if c.start > 0 { out.push("\"startLine\":${c.start},\"endLine\":${c.end}") }
+    out.push(c.after)
+    if c.part is .Some(p) {
+        out.push(",\"splitIndex\":${p.index},\"splitCount\":${p.count}")
+        if c.start > 0 { out.push(",\"symbolStartLine\":${p.start},\"symbolEndLine\":${p.end}") }
+    }
+    out.push("}")
+    out
+}
+
+fn newlines(text: str) -> u64 {
+    let n: u64 = 0
+    for b in openez.text.as_bytes(text) { if b == '\n' { n = n + 1 } }
+    n
+}
+
+/// The words of a piece of code, split at capitals, for full-text search: `fooBar` as `foo bar`.
+/// Mirrors `/[A-Z]?[a-z0-9]+|[A-Z]+(?=[A-Z][a-z]|\b)/g`.
+pub fn search_text(text: str) -> str {
+    let b = openez.text.as_bytes(text)
+    let n = b.len()
+    let seen = Set.new<str>()
+    let out: str = ""
+    let i: u64 = 0
+    while i < n && seen.len() < MAX_SEARCH_WORDS {
+        let from = i
+        let j = if upper(b[i]) { i + 1 } else { i }
+        while j < n && lower_or_digit(b[j]) { j = j + 1 }
+        let end = if j > i + 1 || (j == i + 1 && !upper(b[i])) { j } else { i }
+        if end == i && upper(b[i]) {
+            while j < n && upper(b[j]) { j = j + 1 }
+            if j == n || !openez.text.is_word(b[j]) { end = j }
+            else if b[j] >= 'a' && b[j] <= 'z' && j > i + 1 { end = j - 1 }
+        }
+        if end == i { i = i + 1; continue }
+        i = end
+        if end - from < 2 { continue }
+        let word = std.text.lower(text[from..end])
+        if seen.insert(word.clone()) {
+            if !out.is_empty() { out.push(" ") }
+            out.push(word)
+        }
+    }
+    out
+}
+
+fn upper(b: u8) -> bool { b >= 'A' && b <= 'Z' }
+
+fn lower_or_digit(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') }
+
+// ── Limits ──
+
+/// Cuts a long chunk into overlapping parts, each with the lines it covers.
+/// A cut inside a character outside the basic plane leaves half of it on each side, which is
+/// stored as U+FFFD, as SQLite does with JavaScript's half characters.
+pub fn bound(move c: Chunk, mut out: Vec<Chunk>) {
+    let size = TARGET * 4
+    let step = size - OVERLAP * 4
+    let total = openez.text.js_len(c.content)
+    // The step, not the size: text a little shorter than a full part still gets a short second one.
+    if total <= step { out.push(c); return }
+    let count = (total + step - 1) / step
+    let search: u64 = 0
+    // `at` is the byte where UTF-16 position `pos` falls, `half` when it falls inside a character.
+    let start_at = Cut { byte: 0, pos: 0, half: false }
+    for i in 0..count {
+        let end_at = advance(c.content, start_at, std.num.min(total, i * step + size))
+        let piece = cut(c.content, start_at, end_at)
+        let start: u64 = 0
+        let end: u64 = 0
+        if c.start > 0 {
+            // The first place the text occurs from there on, as the TypeScript engine finds it.
+            let whole = openez.text.as_bytes(c.content)
+            let found = if start_at.half || end_at.half { start_at.byte } else { std.bytes.find(whole, search, whole.len(), piece) }
+            search = found + 1
+            start = c.start + newlines(c.content[..c.content.floor_char_boundary(found)])
+            end = start + newlines(piece)
+        }
+        out.push(Chunk {
+            heading: c.heading.clone(), content: piece, kind: c.kind.clone(), words: c.words.clone(), before: c.before.clone(), after: c.after.clone(), start, end,
+            part: .Some(Part { index: i, count, start: c.start, end: c.end }),
+        })
+        if i + 1 < count { start_at = advance(c.content, start_at, (i + 1) * step) }
+    }
+}
+
+@derive(Copy)
+struct Cut { byte: u64, pos: u64, half: bool }
+
+fn advance(text: str, from: Cut, pos: u64) -> Cut {
+    let c = Cut { byte: from.byte, pos: if from.half { from.pos - 1 } else { from.pos }, half: false }
+    while c.pos < pos {
+        let d = std.text.decode_char(text, c.byte)
+        let units: u64 = if d.len == 4 { 2 } else { 1 }
+        if c.pos + units > pos { return Cut { byte: c.byte, pos, half: true } }
+        c.byte = c.byte + d.len
+        c.pos = c.pos + units
+    }
+    c
+}
+
+fn cut(text: str, from: Cut, to: Cut) -> str {
+    let out: str = if from.half { "\u{FFFD}" } else { "" }
+    out.push(text[from.byte + (if from.half { std.text.decode_char(text, from.byte).len } else { 0 })..to.byte])
+    if to.half { out.push("\u{FFFD}") }
+    out
+}
+
+// ── Plain text and unparsed code ──
+
+/// Windows of 80 lines, blank ones left out.
+pub fn windows(content: str, language: str) -> Vec<Chunk> {
+    let file = openez.source.Lines.from_text(content.clone())
+    let out: Vec<Chunk> = []
+    let at: u64 = 0
+    while at < file.len() {
+        let end = std.num.min(at + WINDOW_LINES, file.len())
+        let first = at
+        while first < end && openez.text.trim(file.at(first)).is_empty() { first = first + 1 }
+        let last = end
+        while last > first && openez.text.trim(file.at(last - 1)).is_empty() { last = last - 1 }
+        if first < last {
+            let text = openez.text.trim(file.span(at, end))
+            bound(Chunk {
+                heading: .None, kind: "code", words: .Some(search_text(text)), before: "\"fallback\":true,",
+                after: if language.is_empty() { "" } else { ",\"language\":${quoted(language)}" },
+                start: first + 1, end: last, part: .None, content: text,
+            }, mut out)
+        }
+        at = end
+    }
+    out
+}
+
+/// The lines not `covered` by a symbol or an import, in windows of 80 without blank lines at the ends.
+/// `before` is metadata JSON, such as `"language":"tsx",`.
+pub fn gaps(content: str, covered: Vec<bool>, before: str) -> Vec<Chunk> {
+    let file = openez.source.Lines.from_text(content.clone())
+    let out: Vec<Chunk> = []
+    let at: u64 = 0
+    while at < file.len() {
+        if covered[at] { at = at + 1; continue }
+        let first = at
+        while at < file.len() && !covered[at] && at < first + WINDOW_LINES { at = at + 1 }
+        let last = at
+        while first < last && openez.text.trim(file.at(first)).is_empty() { first = first + 1 }
+        while last > first && openez.text.trim(file.at(last - 1)).is_empty() { last = last - 1 }
+        if first == last { continue }
+        let text = file.span(first, last).to_owned()
+        bound(Chunk { heading: .None, kind: "code", words: .Some(search_text(text)), before: before.clone(), after: "", start: first + 1, end: last, part: .None, content: text }, mut out)
+    }
+    out
+}
+
+/// Pieces of a generated file, cut by length because its lines are too long.
+pub fn pieces(content: str) -> Vec<Chunk> {
+    let out: Vec<Chunk> = []
+    let from = Cut { byte: 0, pos: 0, half: false }
+    let line: u64 = 1
+    let total = openez.text.js_len(content)
+    while from.byte < content.len() {
+        let to = advance(content, from, std.num.min(from.pos + TARGET * 4, total))
+        let text = cut(content, from, to)
+        let last = line + newlines(text)
+        if !openez.text.trim(text).is_empty() {
+            bound(Chunk { heading: .None, kind: "code", words: .Some(search_text(text)), before: "\"fallback\":true,", after: "", start: line, end: last, part: .None, content: text }, mut out)
+        }
+        from = to
+        line = last
+    }
+    out
+}
+
+/// One chunk per symbol: its lines, whole.
+pub fn symbols(content: str, language: str, list: Vec<openez.code.Symbol>) -> Vec<Chunk> {
+    let file = openez.source.Lines.from_text(content.clone())
+    let out: Vec<Chunk> = []
+    for s in list {
+        let text = file.span_or_empty(s.first - 1, std.num.min(s.last, file.len())).to_owned()
+        let kind = match s.kind { "static_method" => "method", "static_function" => "function", _ => s.kind.clone() }
+        let before = "\"language\":${quoted(language)},\"symbolName\":${quoted(s.name)},\"symbolType\":${quoted(kind)},"
+        if s.exported is .Some(b) { before.push("\"exported\":$b,") }
+        let after: str = ""
+        if !s.decorators.is_empty() {
+            let names: Vec<str> = []
+            for d in s.decorators { names.push(quoted(d)) }
+            after = ",\"decorators\":[${std.text.join(names, ",")}]"
+        }
+        bound(Chunk { heading: .Some(s.name.clone()), kind: "code", words: .Some(search_text(text)), before, after, start: s.first, end: s.last, part: .None, content: text }, mut out)
+    }
+    out
+}
+
+/// One chunk for the whole file, for code no parser here reads.
+pub fn whole(content: str, kind: str, language: str) -> Vec<Chunk> {
+    let out: Vec<Chunk> = []
+    let tag = if language.is_empty() { "" } else { "\"language\":${quoted(language)}," }
+    let c = Chunk { heading: .None, content: content.clone(), kind: kind.clone(), words: .None, before: tag, after: "", start: 1, end: newlines(content) + 1, part: .None }
+    // A file of an unknown type stays in one piece, as in the TypeScript engine.
+    if kind == "text" { out.push(c) } else { bound(c, mut out) }
+    out
+}
+
+// ── Markdown ──
+
+/// `/^(#{1,6})\s+(.+?)\s*$/`: the depth and title of a heading line, or `.None`.
+fn heading(line: str) -> Option<(u64, str)> {
+    let depth: u64 = 0
+    while depth < line.len() && depth < 6 && line.byte(depth) == '#' { depth = depth + 1 }
+    let rest = line[depth..].clone()
+    if depth == 0 || rest.is_empty() || !openez.text.is_js_space(std.text.decode_char(rest, 0).c) { return .None }
+    let title = openez.text.trim(rest)
+    if !title.is_empty() { return .Some((depth, title)) }
+    // Only spaces: the last one is the title when another separates it from the `#`.
+    let end = rest.len()
+    while end > 0 && rest.byte(end - 1) == '\r' { end = end - 1 }
+    let spaces = rest[..end].clone()
+    if openez.text.js_len(spaces) < 2 { return .None }
+    .Some((depth, spaces[spaces.floor_char_boundary(spaces.len() - 1)..].clone()))
+}
+
+pub fn markdown(content: str) -> Vec<Chunk> {
+    let file = openez.source.Lines.from_text(content.clone())
+    let out: Vec<Chunk> = []
+    // Headings above the current line; a skipped level is `.None`.
+    let path: Vec<Option<str>> = []
+    let first: u64 = 0
+    let start: u64 = 1
+    for i in 0..file.len() {
+        let .Some(h) = heading(file.at(i)) else { continue }
+        section(mut out, file.span_or_empty(first, i), path, start, i)
+        path.truncate(h.0 - 1)
+        while path.len() < h.0 - 1 { path.push(.None) }
+        path.push(.Some(h.1))
+        first = i + 1
+        start = i + 1
+    }
+    section(mut out, file.span_or_empty(first, file.len()), path, start, file.len())
+    out
+}
+
+fn section(mut out: Vec<Chunk>, raw: str, path: Vec<Option<str>>, start: u64, end: u64) {
+    let text = openez.text.trim(raw)
+    if text.is_empty() { return }
+    let names: Vec<str> = []
+    for p in path { names.push(match p { .Some(s) => quoted(s), .None => "null" }) }
+    let title: Option<str> = if path.is_empty() { .None } else { path[path.len() - 1].clone() }
+    let index: u64 = 0
+    for piece in paragraphs(text) {
+        out.push(Chunk {
+            heading: title.clone(), content: piece.clone(),
+            kind: "markdown", words: .None, before: "\"headingPath\":[${std.text.join(names, ",")}],", after: ",\"splitIndex\":$index",
+            start, end, part: .None,
+        })
+        index = index + 1
+    }
+}
+
+/// `text.split(/\s+/)`, empty words at the ends kept.
+fn words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        if !openez.text.is_js_space(std.text.decode_char(text, at).c) { at = at + std.text.decode_char(text, at).len; continue }
+        out.push(text[from..at].clone())
+        at = openez.text.skip_space(text, at)
+        from = at
+    }
+    out.push(text[from..].clone())
+    out
+}
+
+/// Joins paragraphs up to the target size. One that is too long is cut between words.
+fn paragraphs(text: str) -> Vec<str> {
+    let limit = TARGET * 4
+    let out: Vec<str> = []
+    let current: str = ""
+    let size: u64 = 0
+    for part in blocks(text) {
+        let len = openez.text.js_len(part)
+        if current.is_empty() && len <= limit { current = part.clone(); size = len; continue }
+        if !current.is_empty() && size + 2 + len <= limit { current.push("\n\n"); current.push(part); size = size + 2 + len; continue }
+        if !current.is_empty() { out.push(current) }
+        current = ""
+        size = 0
+        for word in words(part) {
+            let extra = openez.text.js_len(word)
+            let next = if current.is_empty() { extra } else { size + 1 + extra }
+            if next <= limit {
+                if !current.is_empty() { current.push(" ") }
+                current.push(word)
+                size = next
+                continue
+            }
+            let tail = last_words(current)
+            if !current.is_empty() { out.push(current) }
+            current = if tail.is_empty() { word.clone() } else { openez.text.trim("$tail $word") }
+            size = openez.text.js_len(current)
+        }
+    }
+    if !current.is_empty() { out.push(current) }
+    out
+}
+
+fn last_words(text: str) -> str {
+    let all = words(text)
+    let out: str = ""
+    for i in 0..all.len() {
+        if i + OVERLAP < all.len() { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(all[i])
+    }
+    out
+}
+
+/// `text.split(/\n{2,}/)` without empty parts.
+fn blocks(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let end = at
+        while end < text.len() && text.byte(end) == '\n' { end = end + 1 }
+        if end - at < 2 { at = std.num.max(end, at + 1); continue }
+        if at > from { out.push(text[from..at].clone()) }
+        from = end
+        at = end
+    }
+    if from < text.len() { out.push(text[from..].clone()) }
+    out
+}
+
+// ── Config files ──
+
+/// YAML by top-level key, TOML by table, JSON by top-level member.
+pub fn config(content: str, language: str) -> Vec<Chunk> {
+    if language == "yaml" { yaml(content) } else if language == "toml" { toml(content) } else { json(content) }
+}
+
+fn config_section(mut out: Vec<Chunk>, file: openez.source.Lines, key: str, first: u64, end: u64, extra: str, language: str) {
+    let text = openez.text.trim(file.span_or_empty(first, end))
+    if text.is_empty() { return }
+    out.push(Chunk {
+        heading: .Some(key.clone()), content: text, kind: "config", words: .None, before: "\"language\":\"$language\",\"section\":${quoted(key)},$extra",
+        after: "", start: first + 1, end, part: .None,
+    })
+}
+
+/// `/^(\s*)([\w][\w\s.-]*?):(\s|$)/`: the key of a YAML line.
+fn yaml_key(line: str) -> Option<str> {
+    let from = openez.text.skip_space(line, 0)
+    if from == line.len() || !openez.text.is_word(line.byte(from)) { return .None }
+    let at = from
+    while at < line.len() {
+        let c = std.text.decode_char(line, at)
+        if c.c == ':' {
+            if at + 1 < line.len() && !openez.text.is_js_space(std.text.decode_char(line, at + 1).c) { return .None }
+            return .Some(openez.text.trim(line[from..at]))
+        }
+        let b = line.byte(at)
+        if !(openez.text.is_word(b) || b == '.' || b == '-' || openez.text.is_js_space(c.c)) { return .None }
+        at = at + c.len
+    }
+    .None
+}
+
+fn yaml(content: str) -> Vec<Chunk> {
+    let file = openez.source.Lines.from_text(content.clone())
+    let out: Vec<Chunk> = []
+    let key: str = "root"
+    let first: u64 = 0
+    let level: u64 = 0
+    for i in 0..file.len() {
+        let line = file.at(i)
+        let from = openez.text.skip_space(line, 0)
+        if from == line.len() || line.byte(from) == '#' { continue }
+        let indent = openez.text.js_len(line[..from])
+        let name = yaml_key(line)
+        let item = line.byte(from) == '-' && from + 1 < line.len() && openez.text.is_js_space(std.text.decode_char(line, from + 1).c)
+        if !((name is .Some(_) && (indent == 0 || indent < level)) || (item && indent < level)) { continue }
+        config_section(mut out, file, key, first, i, "", "yaml")
+        key = name ?? "list-item-${i + 1}"
+        first = i
+        level = indent
+    }
+    config_section(mut out, file, key, first, file.len(), "", "yaml")
+    out
+}
+
+/// The name between `open` and `close` at the start of a TOML line.
+fn table_name(line: str, open: str, close: str) -> Option<str> {
+    if !line.starts_with(open) { return .None }
+    let end = line[open.len()..].find("]") ?? return .None
+    if end == 0 || !line[open.len() + end..].starts_with(close) { return .None }
+    .Some(line[open.len()..open.len() + end].clone())
+}
+
+fn toml(content: str) -> Vec<Chunk> {
+    let file = openez.source.Lines.from_text(content.clone())
+    let out: Vec<Chunk> = []
+    let key: str = "root"
+    let first: u64 = 0
+    let many = false
+    for i in 0..file.len() {
+        let line = openez.text.trim(file.at(i))
+        let array = table_name(line, "[[", "]]")
+        let table = if array is .Some(_) { array.clone() } else { table_name(line, "[", "]") }
+        let .Some(name) = table else { continue }
+        config_section(mut out, file, key, first, i, "\"arrayTable\":$many,", "toml")
+        key = name
+        first = i
+        many = array is .Some(_)
+    }
+    config_section(mut out, file, key, first, file.len(), "\"arrayTable\":$many,", "toml")
+    out
+}
+
+fn json(content: str) -> Vec<Chunk> {
+    let out: Vec<Chunk> = []
+    let whole: Vec<Chunk> = [Chunk {
+        heading: .None, content: content.clone(), kind: "config", words: .None, before: "\"language\":\"json\",", after: "",
+        start: 1, end: newlines(content) + 1, part: .None,
+    }]
+    let root = try { std.json.decode_value_bytes(content, std.json.MAX_VALUE_DEPTH)? } catch { std.json.Bad { .. } => return whole }
+    let lines = member_lines(content)
+    match root {
+        .Object { keys, values } => {
+            for i in js_order(keys.slice(0, keys.len())) { member(mut out, keys[i], values[i], lines) }
+        }
+        .List { items } => {
+            for i in 0..items.len() { member(mut out, "$i", items[i], lines) }
+        }
+        _ => {}
+    }
+    if out.is_empty() { whole } else { out }
+}
+
+fn member(mut out: Vec<Chunk>, key: str, v: std.json.Value, lines: Map<str, (u64, u64)>) {
+    let kind = match v { .List { .. } => "array", .Str { .. } => "string", .Number { .. } => "number", .Bool { .. } => "boolean", _ => "object" }
+    let text: str = ""
+    pretty(mut text, v, "\n")
+    let span = lines.lookup_str(key) ?? (0u64, 0u64)
+    let tail = if span.0 > 0 { "," } else { "" }
+    out.push(Chunk {
+        heading: .Some(key.clone()), content: text,
+        kind: "config", words: .None, before: "\"language\":\"json\",\"section\":${quoted(key)},\"valueType\":\"$kind\"$tail",
+        after: "", start: span.0, end: span.1, part: .None,
+    })
+}
+
+/// Positions of an object's members as JavaScript lists them: whole-number keys first, by value,
+/// then the rest as written. A repeated key keeps its first place and its last value.
+fn js_order(keys: [str]) -> Vec<u64> {
+    let last = Map.new<str, u64>()
+    let order: Vec<str> = []
+    for i in 0..keys.len() {
+        if !last.contains_str(keys[i]) { order.push(keys[i].clone()) }
+        last.insert(keys[i].clone(), i)
+    }
+    let numbers: Vec<(u64, u64)> = []
+    let rest: Vec<u64> = []
+    for k in order {
+        let at = last.lookup_str(k) ?? 0
+        let n = if openez.text.is_digits(k) && k.len() <= 10 && (k == "0" || k.byte(0) != '0') { std.num.parse_u64(k) ?? std.u64.MAX } else { std.u64.MAX }
+        if n < 4294967295 { numbers.push((n, at)) } else { rest.push(at) }
+    }
+    numbers.sort_by { (a: (u64, u64), b: (u64, u64)) -> Ordering => a.0.cmp(b.0) }
+    let out: Vec<u64> = []
+    for n in numbers { out.push(n.1) }
+    out.append_move(move rest)
+    out
+}
+
+/// `JSON.stringify(value, null, 2)`. `line` is a newline and the current indent.
+fn pretty(mut out: str, v: std.json.Value, line: str) {
+    match v {
+        .Null => out.push("null"),
+        .Bool { value } => out.push(if value { "true" } else { "false" }),
+        .Number { value } => out.push(js_number(value.text)),
+        .Str { value } => out.push(quoted(value)),
+        .List { items } => {
+            if items.len() == 0 { out.push("[]"); return }
+            let inner = "$line  "
+            for i in 0..items.len() { out.push(if i == 0 { "[" } else { "," }); out.push(inner); pretty(mut out, items[i], inner) }
+            out.push(line)
+            out.push("]")
+        }
+        .Object { keys, values } => {
+            if keys.len() == 0 { out.push("{}"); return }
+            let inner = "$line  "
+            let first = true
+            for i in js_order(keys.slice(0, keys.len())) {
+                out.push(if first { "{" } else { "," })
+                first = false
+                out.push(inner)
+                out.push(quoted(keys[i]))
+                out.push(": ")
+                pretty(mut out, values[i], inner)
+            }
+            out.push(line)
+            out.push("}")
+        }
+    }
+}
+
+/// A JSON number as JavaScript prints it: `1.0` as `1`, `1e3` as `1000`, `1e21` as `1e+21`.
+pub fn js_number(text: str) -> str {
+    let x = std.num.parse_f64(text) ?? return "null"
+    if x == 0.0 { return "0" }
+    if x == std.f64.INFINITY || x == std.f64.NEG_INFINITY { return "null" }
+    let raw: str = ""
+    std.text.push_f64_shortest(mut raw, x)
+    // Digits without a point, and where the point goes.
+    let digits: str = ""
+    let point: i64 = 0
+    let seen_point = false
+    let exponent: i64 = 0
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b == 'e' || b == 'E' {
+            let from = if raw.byte(i + 1) == '+' { i + 2 } else { i + 1 }
+            exponent = std.num.parse_i64(raw[from..]) ?? 0
+            break
+        }
+        if b == '.' { seen_point = true; continue }
+        if b == '-' { continue }
+        if b == '0' && digits.is_empty() { if seen_point { point = point - 1 }; continue }
+        digits.push(raw[i..i + 1])
+        if !seen_point { point = point + 1 }
+    }
+    let n = point + exponent
+    while digits.ends_with("0") { digits = digits[..digits.len() - 1].clone() }
+    let k = digits.len().to_i64()
+    let sign = if x < 0.0 { "-" } else { "" }
+    if n >= k && n <= 21 { return "$sign$digits${"0".repeat((n - k).to_u64())}" }
+    if n > 0 && n <= 21 { return "$sign${digits[..n.to_u64()]}.${digits[n.to_u64()..]}" }
+    if n > -6 && n <= 0 { return "${sign}0.${"0".repeat((-n).to_u64())}$digits" }
+    let e = n - 1
+    let fraction = if k > 1 { ".${digits[1..]}" } else { "" }
+    "$sign${digits[..1]}${fraction}e${if e < 0 { "-" } else { "+" }}${if e < 0 { -e } else { e }}"
+}
+
+/// First and last line of each top-level member, by key (or position, in an array). The text is
+/// valid JSON.
+fn member_lines(content: str) -> Map<str, (u64, u64)> {
+    let out = Map.new<str, (u64, u64)>()
+    let b = openez.text.as_bytes(content)
+    let line: u64 = 1
+    let depth: i64 = 0
+    let in_array = false
+    let count: u64 = 0
+    let key: Option<str> = .None
+    let first: u64 = 1
+    let last: u64 = 1
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        i = i + 1
+        if c == '\n' { line = line + 1; continue }
+        if c == ' ' || c == '\t' || c == '\r' { continue }
+        let opens = c == '{' || c == '['
+        if c == '}' || c == ']' { depth = depth - 1 }
+        if !opens && c != '"' && (depth == 0 || (c == ',' && depth == 1)) {
+            // The comma after a member, or the bracket that closes the top level, ends it.
+            if key is .Some(k) { out.insert(k.clone(), (first, last)) }
+            key = .None
+            continue
+        }
+        if c == ':' || c == ',' { continue }
+        let from = i - 1
+        if c == '"' {
+            while b[i] != '"' { i = i + (if b[i] == '\\' { 2u64 } else { 1u64 }) }
+            i = i + 1
+        }
+        if opens && depth == 0 { in_array = c == '[' }
+        else if depth == 1 && key is .None {
+            // An array element has no key, so it is named when its value starts.
+            key = .Some(if in_array { "$count" } else { std.json.Cursor.new(content[from..i]).as_str() ?? "" })
+            if in_array { count = count + 1 }
+            first = line
+        }
+        if opens { depth = depth + 1 }
+        last = line
+    }
+    out
+}

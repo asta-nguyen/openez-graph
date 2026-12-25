@@ -1,0 +1,151 @@
+/// What the call resolvers of all languages share. Each language has its own `openez.resolve_*`
+/// namespace that says which symbols a call reaches.
+namespace openez.resolve
+
+pub struct File { pub path: str, pub language: str, pub document: str, pub code: openez.code.Code }
+
+/// Every parsed file of a workspace, in index order.
+pub struct Files {
+    pub root: str,
+    pub list: Vec<File>,
+    priv by_path: Map<str, u64>,
+    /// Per file, where in `groups` the symbols of a name are; the first group is empty.
+    priv names: Vec<Map<str, u64>>,
+    priv groups: Vec<Vec<u64>>,
+}
+
+pub fn Files.new(root: str) -> Files { Files { root: root.clone(), list: [], by_path: Map.new(), names: [], groups: [[]] } }
+
+pub fn Files.add(mut f: Files, move file: File) {
+    f.by_path.insert(file.path.clone(), f.list.len())
+    let names = Map.new<str, u64>()
+    for i in 0..file.code.symbols.len() {
+        let at = names.ensure_str(file.code.symbols[i].name, f.groups.len())
+        let group = names.values_view()[at]
+        if group == f.groups.len() { f.groups.push([]) }
+        f.groups[group].push(i)
+    }
+    f.names.push(names)
+    f.list.push(file)
+}
+
+/// Where `path` is in `list`.
+pub fn Files.find(f: Files, path: str) -> Option<u64> { f.by_path.lookup_str(path) }
+
+/// The symbols of `file` called `name`, in order: more than one for overloads.
+pub fn Files.all(f: Files, file: u64, name: str) -> [u64] from { f } { f.groups[f.names[file].lookup_str(name) ?? 0].view_of() }
+
+/// The last symbol of `file` called `name`.
+pub fn Files.symbol(f: Files, file: u64, name: str) -> Option<u64> {
+    let list = f.all(file, name)
+    if list.is_empty() { .None } else { .Some(list[list.len() - 1]) }
+}
+
+/// The symbol a call is made in. Of overloads it is the smallest one around the call's line.
+pub fn Files.caller(f: Files, file: u64, call: openez.code.Call) -> Option<u64> {
+    let list = f.all(file, call.caller)
+    if list.len() < 2 { return f.symbol(file, call.caller) }
+    let best: Option<u64> = .None
+    let size: u64 = 0
+    for i in list {
+        let s = f.list[file].code.symbols[i]
+        if call.line < s.first || call.line > s.last || (best is .Some(_) && s.last - s.first >= size) { continue }
+        best = .Some(i)
+        size = s.last - s.first
+    }
+    best
+}
+
+/// Of several methods, those that take as many arguments as the call passes. Argument types are
+/// not known, so all that fit stay; a single method is taken as it is.
+pub fn Files.fitting(f: Files, move methods: Vec<Target>, args: Option<u64>) -> Vec<Target> {
+    if methods.len() < 2 { return methods }
+    let .Some(n) = args else { return [] }
+    let out: Vec<Target> = []
+    for m in methods {
+        let .Some(range) = f.list[m.file].code.symbols[m.index ?? 0].params else { out.push(m.clone()); continue }
+        if n.to_i64() >= range.0 && (range.1 < 0 || n.to_i64() <= range.1) { out.push(m.clone()) }
+    }
+    out
+}
+
+// ── Names and paths ──
+
+/// What stands before the last `mark`, "" without one: a symbol's scope, or a path's folder.
+pub fn before(name: str, mark: str) -> str { name[..name.rfind(mark) ?? 0].clone() }
+
+/// What stands after the last `mark`, everything without one.
+pub fn after(name: str, mark: str) -> str {
+    let at = name.rfind(mark) ?? name.len()
+    if at == name.len() { name.clone() } else { name[at + mark.len()..].clone() }
+}
+
+/// Where `path` leads from folder `dir`, relative to the workspace: "" is the workspace itself,
+/// `.None` a place outside it. Both may be absolute.
+pub fn Files.place(f: Files, dir: str, path: str) -> Option<str> {
+    let full = std.path.normalize(std.path.join(std.path.join(f.root, dir), path))
+    if full == f.root { return .Some("") }
+    if full.starts_with(f.root) && full.byte(f.root.len()) == '/' { .Some(full[f.root.len() + 1..].clone()) } else { .None }
+}
+
+/// The file `place` names: itself, else with one of `endings` added, else an `index` file in it.
+pub fn Files.with_ending(f: Files, place: str, endings: [str]) -> Option<u64> {
+    if f.find(place) is .Some(i) { return .Some(i) }
+    if !place.is_empty() { for e in endings { if f.find("$place$e") is .Some(i) { return .Some(i) } } }
+    let index = if place.is_empty() { "index" } else { "$place/index" }
+    for e in endings { if f.find("$index$e") is .Some(i) { return .Some(i) } }
+    .None
+}
+
+/// The file a path relative to file `from` names.
+pub fn Files.near(f: Files, from: u64, path: str) -> Option<u64> {
+    let .Some(place) = f.place(before(f.list[from].path, "/"), path) else { return .None }
+    f.with_ending(place, [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".md", ".mdx", ".py", ".rb"])
+}
+
+/// The text of a workspace file on disk.
+pub fn Files.read(f: Files, path: str) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.text.from_utf8_lossy(std.sys.Fs.read("${f.root}/$path")?)) } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Keeps what `name` stands for; a second thing of that name leaves `.None`.
+pub fn add_unique<V>(mut m: Map<str, Option<V>>, move name: str, move v: V) {
+    let only: Option<V> = if m.contains_str(name) { .None } else { .Some(v) }
+    m.insert(name, only)
+}
+
+/// Where the bracket that starts at `open` ends. `->` holds no angle bracket.
+pub fn close_of(text: str, open: u64) -> Option<u64> {
+    let b = openez.text.as_bytes(text)
+    let from = b[open]
+    let to = match from { '<' => '>', '{' => '}', '[' => ']', _ => ')' }
+    let depth: u64 = 0
+    for i in open..b.len() {
+        if b[i] == from { depth = depth + 1 } else if b[i] == to && !(to == '>' && b[i - 1] == '-') {
+            depth = depth - 1
+            if depth == 0 { return .Some(i) }
+        }
+    }
+    .None
+}
+
+/// The parts of `text` between `sep`s that no bracket holds. `angles` counts `<` and `>` as brackets.
+pub fn split_top(text: str, sep: u8, angles: bool) -> Vec<str> {
+    let b = openez.text.as_bytes(text)
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let depth: i64 = 0
+    for i in 0..b.len() {
+        let c = b[i]
+        if c == '(' || c == '[' || c == '{' || (angles && c == '<') { depth = depth + 1 }
+        else if c == ')' || c == ']' || c == '}' || (angles && c == '>' && (i == 0 || b[i - 1] != '-')) { depth = depth - 1 }
+        else if c == sep && depth == 0 { out.push(text[from..i].clone()); from = i + 1 }
+    }
+    out.push(text[from..].clone())
+    out
+}
+
+/// A symbol a call reaches. `index` is its place in the file's symbols, which tells apart symbols
+/// of one name; without it the last symbol of that name is meant, as in the TypeScript engine.
+@derive(Eq)
+pub struct Target { pub file: u64, pub name: str, pub index: Option<u64> = .None }

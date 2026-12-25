@@ -1,0 +1,107 @@
+/// Finding call sites in source lines. Each function mirrors one regular expression of the
+/// TypeScript engine (`packages/core/src/graph.ts`), named above it.
+namespace openez.calls
+
+fn at_byte(b: [u8], i: u64) -> u8 { if i < b.len() { b[i] } else { 0 } }
+
+/// Where the whitespace before `end` starts.
+fn skip_space_back(line: str, end: u64) -> u64 {
+    let i = end
+    while i > 0 {
+        let from = line.floor_char_boundary(i - 1)
+        if !openez.text.is_js_space(std.text.decode_char(line, from).c) { break }
+        i = from
+    }
+    i
+}
+
+/// `(^|[^\w$])name\s*(<[^>()]*>\s*)?\(`
+fn has_call(line: str, name: str) -> bool {
+    let b = openez.text.as_bytes(line)
+    let i: u64 = 0
+    while true {
+        i = std.bytes.find(b, i, b.len(), name)
+        if i == b.len() { return false }
+        if i == 0 || !openez.text.is_name(b[i - 1]) {
+            let j = openez.text.skip_space(line, i + name.len())
+            if at_byte(b, j) == '<' {
+                let k = j + 1
+                while k < b.len() && b[k] != '>' && b[k] != '(' && b[k] != ')' { k = k + 1 }
+                if at_byte(b, k) == '>' { j = openez.text.skip_space(line, k + 1) }
+            }
+            if at_byte(b, j) == '(' { return true }
+        }
+        i = i + 1
+    }
+    false
+}
+
+/// `line[..end]` ends with `word`, which starts at a word boundary.
+fn ends_with_word(line: str, end: u64, word: str) -> bool {
+    line[..end].ends_with(word)
+        && (end == word.len() || !openez.text.is_word(line.byte(end - word.len() - 1)))
+}
+
+/// `line[..end]` ends with `func (receiver)`.
+fn ends_with_receiver(line: str, end: u64) -> bool {
+    if end == 0 || line.byte(end - 1) != ')' { return false }
+    let q = end - 1
+    while q > 0 {
+        q = q - 1
+        if line.byte(q) == ')' { return false }
+        if line.byte(q) == '(' && ends_with_word(line, skip_space_back(line, q), "func") { return true }
+    }
+    false
+}
+
+/// `\b(def|fn|func(\s*\([^)]*\))?|function\*?|fun|sub)\s+name\s*[<([]`
+fn is_definition(line: str, name: str) -> bool {
+    let b = openez.text.as_bytes(line)
+    let i: u64 = 0
+    while true {
+        i = std.bytes.find(b, i, b.len(), name)
+        if i == b.len() { return false }
+        let next = at_byte(b, openez.text.skip_space(line, i + name.len()))
+        let end = skip_space_back(line, i)
+        if (next == '<' || next == '(' || next == '[') && end < i {
+            for word in ["def", "fn", "func", "function", "function*", "fun", "sub"] {
+                if ends_with_word(line, end, word) { return true }
+            }
+            if ends_with_receiver(line, end) { return true }
+        }
+        i = i + 1
+    }
+    false
+}
+
+/// `^\s*(\/\/|\/\*|\*|#(?!\[))`: a whole-line comment can name a function without calling it.
+fn is_comment(line: str) -> bool {
+    let rest = line[openez.text.skip_space(line, 0)..]
+    rest.starts_with("//") || rest.starts_with("/*") || rest.starts_with("*")
+        || (rest.starts_with("#") && !rest.starts_with("#["))
+}
+
+/// The first line in `start..=end` that calls `name`, skipping the line that declares it.
+pub fn first_call(file: openez.source.Lines, name: str, start: i64, end: i64) -> Option<i64> {
+    if start < 1 { return .None }
+    let last = std.num.min(file.len().to_i64(), std.num.max(start, end))
+    for line in start..=last {
+        let text = file.at(line.to_u64() - 1)
+        if has_call(text, name) && !is_definition(text, name) && !is_comment(text) { return .Some(line) }
+    }
+    .None
+}
+
+/// Every line that calls `name` outside `ranges`, whose calls belong to the symbols there.
+pub fn module_calls(file: openez.source.Lines, name: str, ranges: [(i64, i64)]) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in 0..file.len() {
+        let text = file.at(i)
+        let line = i.to_i64() + 1
+        if !has_call(text, name) || is_comment(text) { continue }
+        let owned = false
+        for r in ranges { if line >= r.0 && line <= r.1 { owned = true } }
+        if !owned { out.push(line) }
+    }
+    out
+}
