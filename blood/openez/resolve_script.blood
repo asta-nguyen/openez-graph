@@ -1,0 +1,487 @@
+/// JavaScript, TypeScript, Vue, Svelte and Astro: names are followed through imports, re-exports,
+/// `tsconfig.json` paths and workspace packages to the one symbol they stand for.
+namespace openez.resolve_script
+
+pub struct Resolver {
+    modules: Modules,
+    /// Per file, the scopes that hold members: a bare name in a method never means a sibling member.
+    members: Map<u64, Set<str>>,
+    /// The method a name belongs to, or nothing when several classes have one.
+    methods: Map<str, Option<openez.resolve.Target>>,
+    exports: Map<str, Option<openez.resolve.Target>>,
+    /// Angular components by element name, and the components that use a template file.
+    tags: Map<str, Option<openez.resolve.Target>>,
+    templates: Map<u64, Vec<openez.resolve.Target>>,
+}
+
+fn is_js(language: str) -> bool { language == "javascript" || language == "jsx" }
+
+pub fn is_script(language: str) -> bool { is_js(language) || language == "typescript" || language == "tsx" || openez.parse.reads_components(language) }
+
+/// A JavaScript file links only to JavaScript and components, not to TypeScript.
+fn may_reach(files: openez.resolve.Files, from: u64, to: u64) -> bool {
+    let target = files.list[to].language
+    !is_js(files.list[from].language) || is_js(target) || openez.parse.reads_components(target)
+}
+
+/// Methods of built-in objects, and names too general to say which class they belong to.
+const COMMON: str = " add addEventListener all apply at bind call catch clear clone close concat connect constructor create delete destroy dispatch dispatchEvent emit end entries every execute fill filter finally find findIndex findLast findLastIndex flat flatMap focus forEach from get getAttribute getItem has includes indexOf init insert join keys lastIndexOf load log map match next normalize off on once open parse pipe pop push query read reduce reduceRight remove removeEventListener render replace replaceAll reset resolve reverse run save search send set setAttribute setItem shift slice some sort splice split start startsWith endsWith stop subscribe substring test then toJSON toLowerCase toString toUpperCase trim unshift unsubscribe update valueOf values write append appendChild prepend removeChild replaceChild insertBefore blur click scrollTo scrollIntoView postMessage abort play pause observe disconnect "
+
+/// Names that hold objects of the browser or runtime, never of a workspace class.
+const PLATFORM: str = " ctx context canvas document window globalThis navigator console Math JSON Object Array Promise Reflect Number String Date localStorage sessionStorage location history performance crypto process Buffer body head documentElement style classList dataset "
+const DRAWING: openez.re.Regex = openez.re.compile("(?:^|[a-z])(?:Context|Ctx|Canvas)$$")
+const TAG: openez.re.Regex = openez.re.compile("^[a-z][a-z0-9]*-[a-z0-9-]*$$")
+
+pub fn new(files: openez.resolve.Files) -> Resolver needs { std.sys.Fs } {
+    let r = Resolver { modules: Modules { configs: [], config_of: Map.new(), packages: .None, found: Map.new() }, members: Map.new(), methods: Map.new(), exports: Map.new(), tags: Map.new(), templates: Map.new() }
+    for i in 0..files.list.len() {
+        if !is_script(files.list[i].language) { continue }
+        let members = Set.new<str>()
+        for s in files.list[i].code.symbols {
+            let here = openez.resolve.Target { file: i, name: s.name.clone() }
+            if s.kind == "class" { let _ = members.insert(s.name.clone()) }
+            if s.kind == "method" { add_method(mut r.methods, mut members, here.clone()) }
+            let .Some(c) = s.component else { continue }
+            for tag in (c.selector ?? "").split(",") {
+                let tag = openez.text.trim(tag)
+                if TAG.matches(tag) { r.tags.insert(tag.clone(), if r.tags.contains_str(tag) { .None } else { .Some(here.clone()) }) }
+            }
+            let .Some(path) = c.template else { continue }
+            if r.modules.find(files, i, if path.starts_with(".") { path } else { "./$path" }) is .Some(t) { r.templates.push_entry(t, here) }
+        }
+        r.members.insert(i, members)
+    }
+    r
+}
+
+fn add_method(mut methods: Map<str, Option<openez.resolve.Target>>, mut members: Set<str>, move m: openez.resolve.Target) {
+    // The owner, and its owner for `Class.static.x`, `Class.get.x` and Vue's `default.watch.x`.
+    let owner = openez.resolve.before(m.name, ".")
+    if !owner.is_empty() {
+        let _ = members.insert(owner.clone())
+        if openez.text.listed(" static get set watch ", openez.resolve.after(owner, ".")) { let _ = members.insert(openez.resolve.before(owner, ".")) }
+    }
+    // The key of a watcher may hold dots: `default.watch.user.name`.
+    let watch = m.name.find(".watch.") ?? 0
+    if watch > 0 { let _ = members.insert(m.name[..watch].clone()); let _ = members.insert(m.name[..watch + 6].clone()) }
+    let name = openez.resolve.after(m.name, ".")
+    if name.is_empty() || openez.text.listed(COMMON, name) { return }
+    let only: Option<openez.resolve.Target> = match methods.lookup_str(name) {
+        .Some(.Some(other)) if other.file != m.file || other.name != m.name => .None,
+        .Some(.None) => .None,
+        _ => .Some(m),
+    }
+    methods.insert(name, only)
+}
+
+/// The component whose template a file is, when there is exactly one.
+pub fn Resolver.owner(r: Resolver, file: u64) -> Option<openez.resolve.Target> {
+    let .Some(list) = r.templates.get_view(file) else { return .None }
+    if list.len() == 1 { .Some(list[0].clone()) } else { .None }
+}
+
+// ── Names ──
+
+/// The import that binds `name` where a call starts: the innermost function's, else the file's.
+fn binding(files: openez.resolve.Files, from: u64, name: str, at: Option<u64>) -> Option<u64> {
+    let list = files.list[from].code.bindings
+    let whole_file: Option<u64> = .None
+    let best: Option<u64> = .None
+    let size: u64 = 0
+    for i in 0..list.len() {
+        if list[i].local != name { continue }
+        let .Some(scope) = list[i].scope else { if whole_file is .None { whole_file = .Some(i) }; continue }
+        let .Some(start) = at else { continue }
+        if scope.0 <= start && start <= scope.1 && (best is .None || scope.1 - scope.0 < size) { best = .Some(i); size = scope.1 - scope.0 }
+    }
+    if best is .Some(_) { best } else { whole_file }
+}
+
+/// What an imported name, or `module.name` of a module imported whole, stands for.
+fn Resolver.imported(mut r: Resolver, files: openez.resolve.Files, from: u64, name: str, at: Option<u64>, types: bool) -> Option<openez.resolve.Target> needs { std.sys.Fs } {
+    let dot = name.find(".") ?? 0
+    let .Some(i) = binding(files, from, if dot == 0 { name } else { name[..dot] }, at) else { return .None }
+    let b = files.list[from].code.bindings[i]
+    if (b.imported == "*") != (dot > 0) || (b.type_only && !types) { return .None }
+    let .Some(module) = r.modules.find(files, from, b.module) else { return .None }
+    if dot == 0 { return r.export(files, module, b.imported) }
+    if name[dot + 1..].contains(".") { .None } else { r.export(files, module, name[dot + 1..]) }
+}
+
+/// The one symbol a file exports as `name`.
+pub fn Resolver.export(mut r: Resolver, files: openez.resolve.Files, file: u64, name: str) -> Option<openez.resolve.Target> needs { std.sys.Fs } {
+    let key = "$file $name"
+    if r.exports.lookup_str(key) is .Some(known) { return known }
+    let seen = Set.new<str>()
+    let all = r.exported(files, file, name, mut seen)
+    let found: Option<openez.resolve.Target> = .None
+    for t in all {
+        if found is .Some(f) { if f.file != t.file || f.name != t.name { found = .None; break } }
+        found = .Some(t.clone())
+    }
+    r.exports.insert(key, found.clone())
+    found
+}
+
+/// Follows re-exports. A name exported twice in one file is ambiguous; `export *` counts only when
+/// the file does not export the name itself, and never carries `default`.
+fn Resolver.exported(mut r: Resolver, files: openez.resolve.Files, file: u64, name: str, mut seen: Set<str>) -> Vec<openez.resolve.Target> needs { std.sys.Fs } {
+    if !seen.insert("$file $name") { return [] }
+    let code = files.list[file].code
+    let match_at: Option<u64> = .None
+    for i in 0..code.exports.len() {
+        let e = code.exports[i]
+        if e.type_only || e.kind == .Star || e.name != name { continue }
+        if match_at is .Some(k) {
+            let o = code.exports[k]
+            if o.kind != e.kind || o.local != e.local || o.module != e.module || o.imported != e.imported { return [] }
+        } else { match_at = .Some(i) }
+    }
+    if match_at is .Some(i) {
+        let e = code.exports[i]
+        let module = e.module.clone()
+        let imported = e.imported.clone()
+        if e.kind == .Local {
+            if files.symbol(file, e.local) is .Some(_) { return [openez.resolve.Target { file, name: e.local.clone() }] }
+            // `import { x } from "./m"; export { x }`
+            let .Some(k) = binding(files, file, e.local, .None) else { return [] }
+            let b = code.bindings[k]
+            if b.type_only || b.imported == "*" { return [] }
+            module = b.module.clone()
+            imported = b.imported.clone()
+        }
+        if module.is_empty() || imported.is_empty() { return [] }
+        return if r.modules.find(files, file, module) is .Some(t) { r.exported(files, t, imported, mut seen) } else { [] }
+    }
+    let out: Vec<openez.resolve.Target> = []
+    if name == "default" { return out }
+    for e in code.exports {
+        if e.kind != .Star || e.type_only { continue }
+        if r.modules.find(files, file, e.module) is .Some(t) { for x in r.exported(files, t, name, mut seen) { out.push(x.clone()) } }
+    }
+    out
+}
+
+/// The class or interface named after `extends` or `implements`. A type-only import will do.
+pub fn Resolver.base(mut r: Resolver, files: openez.resolve.Files, from: u64, name: str) -> Option<openez.resolve.Target> needs { std.sys.Fs } {
+    if !name.contains(".") && files.symbol(from, name) is .Some(_) { return .Some(openez.resolve.Target { file: from, name: name.clone() }) }
+    r.imported(files, from, name, .None, true)
+}
+
+// ── Calls ──
+
+/// The symbols `call`, made in file `from`, may reach; none when that is not certain.
+pub fn Resolver.targets(mut r: Resolver, files: openez.resolve.Files, from: u64, call: openez.code.Call) -> Vec<openez.resolve.Target> needs { std.sys.Fs } {
+    if r.target(files, from, call) is .Some(t) { [t] } else { [] }
+}
+
+fn Resolver.target(mut r: Resolver, files: openez.resolve.Files, from: u64, call: openez.code.Call) -> Option<openez.resolve.Target> needs { std.sys.Fs } {
+    let callee = call.callee
+    if callee.starts_with("<") { return r.tags.lookup_str(openez.resolve.before(callee[1..], ">")) ?? .None }
+    if callee.starts_with("ng:") { return r.template_call(files, from, call.caller, callee[3..]) }
+    if !callee.contains(".") {
+        let scope = call.caller.clone()
+        while !scope.is_empty() {
+            let name = "$scope.$callee"
+            let .Some(members) = r.members.get_view(from) else { break }
+            if !members.contains_str(scope) && files.symbol(from, name) is .Some(_) { return .Some(openez.resolve.Target { file: from, name }) }
+            scope = openez.resolve.before(scope, ".")
+        }
+    }
+    if files.symbol(from, callee) is .Some(_) { return .Some(openez.resolve.Target { file: from, name: callee.clone() }) }
+    if r.typed(files, from, call.receiver_type, openez.resolve.after(callee, "."), call.start) is .Some(t) { return .Some(t) }
+    if !call.shadowed {
+        let own = if callee.starts_with("module.exports.") { 15 } else if callee.starts_with("exports.") { 8 } else { 0 }
+        let found = if own == 0 { r.imported(files, from, callee, call.start, false) } else { r.export(files, from, callee[own..]) }
+        if found is .Some(t) { if may_reach(files, from, t.file) { return .Some(t) } }
+    }
+    r.only_method(files, from, call)
+}
+
+/// A call in an Angular template: `save` is a member of the component, `cart.total` a method of
+/// the class its field `cart` holds.
+fn Resolver.template_call(mut r: Resolver, files: openez.resolve.Files, from: u64, component: str, callee: str) -> Option<openez.resolve.Target> needs { std.sys.Fs } {
+    let parts = callee.split(".")
+    if parts.len() == 1 {
+        let name = "$component.$callee"
+        return if files.symbol(from, name) is .Some(_) { .Some(openez.resolve.Target { file: from, name }) } else { .None }
+    }
+    if parts.len() != 2 || parts[1].is_empty() { return .None }
+    let .Some(i) = files.symbol(from, component) else { return .None }
+    let .Some(c) = files.list[from].code.symbols[i].component else { return .None }
+    for f in c.fields { if f.0 == parts[0] { return r.typed(files, from, f.1, parts[1], .None) } }
+    .None
+}
+
+/// Method `name` of class `type`, which is declared in or imported by file `from`.
+fn Resolver.typed(mut r: Resolver, files: openez.resolve.Files, from: u64, type: str, name: str, at: Option<u64>) -> Option<openez.resolve.Target> needs { std.sys.Fs } {
+    if type.is_empty() { return .None }
+    let owner = openez.resolve.Target { file: from, name: type.clone() }
+    if !is_class(files, owner) {
+        if type.contains(".") { return .None }
+        let .Some(t) = r.imported(files, from, type, at, true) else { return .None }
+        if !is_class(files, t) || !may_reach(files, from, t.file) { return .None }
+        owner = t
+    }
+    let full = "${owner.name}.$name"
+    if files.symbol(owner.file, full) is .Some(_) { .Some(openez.resolve.Target { file: owner.file, name: full }) } else { .None }
+}
+
+fn is_class(files: openez.resolve.Files, t: openez.resolve.Target) -> bool {
+    for i in files.all(t.file, t.name) { if files.list[t.file].code.symbols[i].kind == "class" { return true } }
+    false
+}
+
+/// `scene.replaceAll()` on a value of unknown class: the only method of that name in the workspace.
+fn Resolver.only_method(mut r: Resolver, files: openez.resolve.Files, from: u64, call: openez.code.Call) -> Option<openez.resolve.Target> needs { std.sys.Fs } {
+    let receiver = openez.resolve.before(call.callee, ".")
+    if receiver.is_empty() { return .None }
+    let .Some(.Some(target)) = r.methods.lookup_str(openez.resolve.after(call.callee, ".")) else { return .None }
+    let root = receiver[..receiver.find(".") ?? receiver.len()].clone()
+    let last = openez.resolve.after(receiver, ".")
+    if openez.text.listed(PLATFORM, root) || openez.text.listed(PLATFORM, last) || DRAWING.matches(last) { return .None }
+    // What a package from outside the workspace gives is an object of that package.
+    if binding(files, from, root, call.start) is .Some(i) {
+        if r.modules.find(files, from, files.list[from].code.bindings[i].module) is .None { return .None }
+    }
+    if may_reach(files, from, target.file) { .Some(target) } else { .None }
+}
+
+/// The workspace file `path`, imported in file `from`, stands for.
+pub fn Resolver.import(mut r: Resolver, files: openez.resolve.Files, from: u64, path: str) -> Option<u64> needs { std.sys.Fs } { r.modules.find(files, from, path) }
+
+// ── Modules ──
+
+struct Modules {
+    configs: Vec<Config>,
+    /// The config that applies in a folder.
+    config_of: Map<str, Option<u64>>,
+    /// Packages of the workspace by name, `.None` for a name two folders use.
+    packages: Option<Map<str, Option<Package>>>,
+    found: Map<str, Option<u64>>,
+}
+
+/// What a `tsconfig.json` says about imports. Folders are absolute.
+struct Config { base: str, paths: Vec<(str, Vec<str>)>, paths_from: str }
+
+struct Package { dir: str, manifest: std.json.Value }
+
+const Null: std.json.Value = std.json.Value.Null
+
+fn Modules.find(mut m: Modules, files: openez.resolve.Files, from: u64, path: str) -> Option<u64> needs { std.sys.Fs } {
+    let key = "$from $path"
+    if m.found.lookup_str(key) is .Some(known) { return known }
+    let dir = openez.resolve.before(files.list[from].path, "/")
+    let js = is_js(files.list[from].language)
+    let found: Option<u64> = if path.starts_with(".") { if js { files.near(from, path) } else { source_file(files, dir, path) } }
+        else if js { .None } else { m.by_name(files, dir, path) }
+    m.found.insert(key, found)
+    found
+}
+
+/// The file a TypeScript import of `path` from folder `dir` means: `./a.js` may be `a.ts`.
+fn source_file(files: openez.resolve.Files, dir: str, path: str) -> Option<u64> {
+    let .Some(place) = files.place(dir, path) else { return .None }
+    if place.ends_with(".js") {
+        for e in [".ts", ".tsx", ".d.ts", ".js", ".jsx"] { if files.find("${place[..place.len() - 3]}$e") is .Some(i) { return .Some(i) } }
+        return .None
+    }
+    files.with_ending(place, [".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs", ".md", ".mdx", ".py", ".rb"])
+}
+
+/// An import that is no path: through the nearest `tsconfig.json`, else a package of the workspace.
+fn Modules.by_name(mut m: Modules, files: openez.resolve.Files, dir: str, path: str) -> Option<u64> needs { std.sys.Fs } {
+    if m.config(files, dir) is .Some(i) { if m.configs[i].find(files, path) is .Some(f) { return .Some(f) } }
+    let parts = path.split("/")
+    let words: u64 = if path.starts_with("@") { 2 } else { 1 }
+    if parts.len() < words || parts[0].is_empty() || parts[words - 1].is_empty() { return .None }
+    let name = if words == 1 { parts[0].clone() } else { "${parts[0]}/${parts[1]}" }
+    let rest = path[std.num.min(name.len() + 1, path.len())..].clone()
+    if m.packages is .None { m.packages = .Some(packages(files)) }
+    let .Some(known) = m.packages else { return .None }
+    let .Some(.Some(p)) = known.lookup_str(name) else { return .None }
+    let wanted = sources_first(exported_paths(p.manifest.get("exports") ?? Null, if rest.is_empty() { "." } else { "./$rest" }))
+    if rest.is_empty() {
+        let main: Vec<str> = []
+        let types = p.manifest.get("types") ?? Null
+        if types is .Null { types = p.manifest.get("typings") ?? Null }
+        for v in [p.manifest.get("source") ?? Null, p.manifest.get("module") ?? Null, p.manifest.get("main") ?? Null, types] { if v is .Str { value } { main.push(value.clone()) } }
+        for t in sources_first(main) { wanted.push(t.clone()) }
+        wanted.push("src/index")
+        wanted.push("index")
+    } else {
+        wanted.push(rest.clone())
+        wanted.push("src/$rest")
+    }
+    for t in wanted { if source_file(files, p.dir, t) is .Some(f) { return .Some(f) } }
+    .None
+}
+
+/// The nearest config counts even when it cannot be read; then it says nothing.
+fn Modules.config(mut m: Modules, files: openez.resolve.Files, dir: str) -> Option<u64> needs { std.sys.Fs } {
+    if m.config_of.lookup_str(dir) is .Some(known) { return known }
+    let here = try { std.sys.Fs.exists("${files.root}/$dir/tsconfig.json")? } catch { std.sys.IoError { .. } => false }
+    let found: Option<u64> = if here { m.configs.push(read_config(files, dir)); .Some(m.configs.len() - 1) }
+        else if dir.is_empty() { .None } else { m.config(files, openez.resolve.before(dir, "/")) }
+    m.config_of.insert(dir.clone(), found)
+    found
+}
+
+/// One `extends` is followed when it is a path inside the workspace.
+fn read_config(files: openez.resolve.Files, dir: str) -> Config needs { std.sys.Fs } {
+    let own = read_json("${files.root}/$dir/tsconfig.json")
+    let out = Config { base: "", paths: [], paths_from: "" }
+    let has_paths = out.take(own, std.path.join(files.root, dir))
+    let .Str { value: parent } = own.get("extends") ?? Null else { return out }
+    if !parent.starts_with(".") { return out }
+    let .Some(place) = files.place(dir, if parent.ends_with(".json") { parent } else { "$parent.json" }) else { return out }
+    let inherited = Config { base: "", paths: [], paths_from: "" }
+    let _ = inherited.take(read_json("${files.root}/$place"), std.path.join(files.root, openez.resolve.before(place, "/")))
+    if out.base.is_empty() { out.base = inherited.base.clone() }
+    if !has_paths { out.paths = inherited.paths.clone(); out.paths_from = inherited.paths_from.clone() }
+    out
+}
+
+/// Reads the settings of one file in `dir`; true when it sets `paths`, if only to nothing.
+fn Config.take(mut c: Config, json: std.json.Value, dir: str) -> bool {
+    let options = json.get("compilerOptions") ?? Null
+    if (options.get("baseUrl") ?? Null) is .Str { value } { c.base = std.path.join(dir, value) }
+    let .Ok(paths) = try options.get("paths") else { return false }
+    c.paths_from = dir.clone()
+    let .Object { keys, values } = paths else { return true }
+    for i in 0..keys.len() {
+        let .List { items } = values[i] else { continue }
+        let targets: Vec<str> = []
+        for k in 0..items.len() { if items[k] is .Str { value } { targets.push(value.clone()) } }
+        if !targets.is_empty() { c.paths.push((keys[i].clone(), targets)) }
+    }
+    true
+}
+
+/// An exact entry of `paths`, else the one `*` entry with the longest start, else below `baseUrl`.
+fn Config.find(c: Config, files: openez.resolve.Files, path: str) -> Option<u64> {
+    let best: Option<u64> = .None
+    let part: str = ""
+    let start: u64 = 0
+    for i in 0..c.paths.len() {
+        let key = c.paths[i].0
+        if key == path { best = .Some(i); part = "*"; break }
+        let .Some(rest) = starred(key, path) else { continue }
+        let at = key.find("*") ?? 0
+        if best is .None || at > start { best = .Some(i); part = rest; start = at }
+    }
+    if best is .Some(i) {
+        for t in c.paths[i].1 {
+            let star = t.find("*") ?? t.len()
+            let target = if star == t.len() { t.clone() } else { "${t[..star]}$part${t[star + 1..]}" }
+            if source_file(files, if c.base.is_empty() { c.paths_from } else { c.base }, target) is .Some(f) { return .Some(f) }
+        }
+    }
+    if c.base.is_empty() { .None } else { source_file(files, c.base, path) }
+}
+
+/// What the only `*` of `pattern` stands for in `path`.
+fn starred(pattern: str, path: str) -> Option<str> {
+    let at = pattern.find("*") ?? pattern.len()
+    if at == pattern.len() || pattern[at + 1..].contains("*") || path.len() + 1 < pattern.len() { return .None }
+    if !path.starts_with(pattern[..at]) || !path.ends_with(pattern[at + 1..]) { return .None }
+    .Some(path[at..path.len() - (pattern.len() - at - 1)].clone())
+}
+
+/// Every `package.json` above an indexed file that has a name.
+fn packages(files: openez.resolve.Files) -> Map<str, Option<Package>> needs { std.sys.Fs } {
+    let out = Map.new<str, Option<Package>>()
+    let seen = Set.new<str>()
+    for f in files.list {
+        let dir = f.path.clone()
+        while !dir.is_empty() {
+            dir = openez.resolve.before(dir, "/")
+            if !seen.insert(dir.clone()) { break }
+            if "/$dir/".contains("/node_modules/") { continue }
+            let path = "${files.root}/$dir/package.json"
+            let manifest = try { std.json.decode_value_bytes(std.sys.Fs.read(path)?, 64)? } catch { std.sys.IoError { .. } | std.json.Bad { .. } => continue }
+            let .Str { value: name } = manifest.get("name") ?? Null else { continue }
+            if name.is_empty() { continue }
+            let p: Option<Package> = if out.contains_str(name) { .None } else { .Some(Package { dir: std.path.join(files.root, dir), manifest: manifest.clone() }) }
+            out.insert(name.clone(), p)
+        }
+    }
+    out
+}
+
+/// Every path the `exports` of a package gives for `key`, under any condition.
+fn exported_paths(exports: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Object { keys, values } = exports else { if key == "." { collect(exports, "*", mut out) }; return out }
+    let paths = false
+    let best: Option<u64> = .None
+    for i in 0..keys.len() {
+        if keys[i] == key { collect(values[i], "*", mut out); return out }
+        if keys[i].starts_with(".") { paths = true }
+        if starred(keys[i], key) is .Some(_) {
+            if best is .Some(b) { if (keys[i].find("*") ?? 0) <= (keys[b].find("*") ?? 0) { continue } }
+            best = .Some(i)
+        }
+    }
+    // Conditions without a path in front are about the package itself.
+    if !paths && key == "." { collect(exports, "*", mut out) }
+    if best is .Some(i) { collect(values[i], starred(keys[i], key) ?? "", mut out) }
+    out
+}
+
+fn collect(v: std.json.Value, star: str, mut out: Vec<str>) {
+    match v {
+        .Str { value } => out.push(value.replace("*", star)),
+        .List { items } => for i in 0..items.len() { collect(items[i], star, mut out) },
+        .Object { values, .. } => for i in 0..values.len() { collect(values[i], star, mut out) },
+        _ => {}
+    }
+}
+
+/// Source files before what a build writes and before declaration files.
+fn sources_first(paths: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for rank in 0..3 {
+        for p in paths {
+            let built: u64 = 0
+            let dirs = p.split("/")
+            for i in 0..dirs.len() - 1 { if openez.text.listed(" dist build lib out esm cjs types ", dirs[i]) { built = 1 } }
+            if p.ends_with(".d.ts") { built = built + 1 }
+            if built == rank { openez.text.push_new(mut out, p.clone()) }
+        }
+    }
+    out
+}
+
+/// A config file, which may hold comments and trailing commas; `Null` when it cannot be read.
+fn read_json(path: str) -> std.json.Value needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return Null }
+    std.json.decode_value_bytes(without_comments(raw), 64) ?? Null
+}
+
+fn without_comments(b: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    // Where in `out` a comma stands that nothing but space has followed yet.
+    let comma: Option<u64> = .None
+    let i: u64 = 0
+    while i < b.len {
+        let from = i
+        let next = if i + 1 < b.len { b[i + 1] } else { 0 }
+        i = i + 1
+        if b[from] == '/' && next == '/' { while i < b.len && b[i] != '\n' { i = i + 1 }; continue }
+        if b[from] == '/' && next == '*' {
+            i = i + 1
+            while i < b.len && !(b[i] == '*' && i + 1 < b.len && b[i + 1] == '/') { i = i + 1 }
+            i = std.num.min(i + 2, b.len)
+            continue
+        }
+        if b[from] == '"' {
+            while i < b.len && b[i] != '"' { i = i + (if b[i] == '\\' { 2 } else { 1 }) }
+            i = std.num.min(i + 1, b.len)
+        }
+        if b[from] == '}' || b[from] == ']' { if comma is .Some(at) { out.truncate(at) } }
+        if b[from] == ',' { comma = .Some(out.len()) } else if b[from] > ' ' { comma = .None }
+        out.push_bytes(b[from..i])
+    }
+    out
+}

@@ -1,0 +1,318 @@
+/// The symbols of a JavaScript or TypeScript file: functions, classes and their methods, types, Vue component members.
+namespace openez.script_symbols
+
+const NONE: u64 = openez.tree.NONE
+
+/// An Angular component's files, as written, and its inline template with the byte its text starts at.
+pub struct Angular { pub files: Vec<str> = [], pub template: Option<(str, u64)> = .None }
+
+/// A symbol and the part of the tree it owns: calls in there are its calls.
+pub struct Owner {
+    pub symbol: openez.code.Symbol,
+    /// Its function, class or value.
+    pub node: u64,
+    /// `export default`: the module exports it, but not by its own name.
+    pub default: bool = false,
+    /// An arrow function inside a method: `this` is the method's.
+    pub keeps_this: bool = false,
+    pub angular: Option<Angular> = .None,
+}
+
+fn symbol(t: openez.tree.Tree, name: str, kind: str, exported: Option<bool>, from: u64, to: u64) -> openez.code.Symbol {
+    openez.code.Symbol { name: name.clone(), kind: kind.clone(), exported, first: t.line(from), last: t.line(to) }
+}
+
+/// The function a variable is set to: a function itself, or one passed to a call as in
+/// `memo(function Row() {})`, `memo(forwardRef(() => {}))` or `create(() => {})`.
+fn made_function(t: openez.tree.Tree, value: u64) -> u64 {
+    let open: Vec<u64> = [value]
+    while !open.is_empty() {
+        let n = open.pop() ?? NONE
+        if n == NONE { continue }
+        if openez.script_tree.is_function_value(t.kind(n)) { return n }
+        if !openez.script_tree.is_plain_call(t, n) { continue }
+        let list = openez.script_tree.arguments(t, n)
+        for i in 0..list.len() { open.push(list[list.len() - 1 - i]) }
+    }
+    NONE
+}
+
+/// `Base` or `ns.Base` as written; "" for a call such as `extends mix(A)`.
+fn base_name(t: openez.tree.Tree, n: u64) -> str {
+    let at = if t.kind(n) == "generic_type" { t.field(n, "name") } else { n }
+    if at == NONE { return "" }
+    match t.kind(at) {
+        "identifier" | "type_identifier" => t.code(at).to_owned(), "nested_type_identifier" => openez.text.squeeze(t.code(at)),
+        "member_expression" => { let p = openez.script_tree.path(t, at) ?? ""; if p.starts_with("this.") { "" } else { p } }
+        _ => "",
+    }
+}
+
+/// What a class extends and implements, or what an interface extends.
+fn bases(t: openez.tree.Tree, n: u64) -> Vec<openez.code.Base> {
+    let out: Vec<openez.code.Base> = []
+    let heritage = if openez.script_tree.is_class(t.kind(n)) { t.child(n, "class_heritage") } else { n }
+    if heritage == NONE { return out }
+    for c in openez.script_tree.kids(t, heritage) {
+        let implements = t.kind(c) == "implements_clause"
+        // JavaScript writes the base class right after `extends`; TypeScript wraps it.
+        let named: Vec<u64> = match t.kind(c) { "implements_clause" | "extends_type_clause" => openez.script_tree.kids(t, c), "extends_clause" => [t.field(c, "value")], _ => if heritage == n { [] } else { [c] } }
+        for b in named {
+            let target = if b == NONE { "" } else { base_name(t, b) }
+            if !target.is_empty() { out.push(openez.code.Base { implements, target }) }
+        }
+    }
+    out
+}
+
+fn decorator_names(t: openez.tree.Tree, list: Vec<u64>) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in list {
+        let name = openez.script_tree.decorator_name(t, d)
+        if !name.is_empty() { out.push(name) }
+    }
+    out
+}
+
+/// The decorators of a class, those before `export` included.
+pub fn class_decorators(t: openez.tree.Tree, class: u64) -> Vec<u64> {
+    let out = if t.is(t.parent(class), "export_statement") { openez.script_tree.decorators(t, t.parent(class)) } else { [] }
+    out.append_copy(openez.script_tree.decorators(t, class))
+    out
+}
+
+fn class(t: openez.tree.Tree, n: u64, name: str, mut out: Vec<Owner>) {
+    let list = class_decorators(t, n)
+    let from = if list.is_empty() { t.from(n) } else { std.num.min(t.from(n), t.from(list[0])) }
+    let s = symbol(t, name, "class", .Some(false), from, t.to(n))
+    s.bases = bases(t, n)
+    s.decorators = decorator_names(t, list)
+    let owner = Owner { symbol: s, node: n }
+    if t.kind(n) != "class" { angular(t, list, mut owner) }
+    out.push(owner)
+    methods(t, n, name, mut out)
+}
+
+/// Methods and function-valued fields, named `Class.method`. Of an overloaded method the first signature counts.
+fn methods(t: openez.tree.Tree, n: u64, class: str, mut out: Vec<Owner>) {
+    let body = t.field(n, "body")
+    if body == NONE { return }
+    let seen = Set.new<str>()
+    // TypeScript's grammar puts a method's decorators before it.
+    let before: Vec<u64> = []
+    for m in openez.script_tree.kids(t, body) {
+        if t.kind(m) == "decorator" { before.push(m); continue }
+        let list = before
+        before = []
+        list.append_copy(openez.script_tree.decorators(t, m))
+        let value = match t.kind(m) {
+            "method_definition" | "method_signature" => m,
+            "public_field_definition" | "field_definition" => if openez.script_tree.marked(t, m, "accessor") { continue } else { t.field(m, "value") },
+            _ => continue,
+        }
+        let key = openez.script_tree.member_name(t, m)
+        if key.is_empty() || value == NONE || (value != m && !openez.script_tree.is_function_value(t.kind(value))) { continue }
+        let name = "$class."
+        if openez.script_tree.marked(t, m, "static") { name.push("static.") }
+        if value == m { for word in ["get", "set"] { if openez.script_tree.marked(t, m, word) { name.push("$word.") } } }
+        name.push(key)
+        if !seen.insert(name.clone()) { continue }
+        let decorators = decorator_names(t, list)
+        let from = t.from(openez.script_tree.head(t, value))
+        if !decorators.is_empty() { from = std.num.min(t.from(m), t.from(list[0])) }
+        let s = symbol(t, name, "method", .Some(false), from, t.to(value))
+        s.decorators = decorators
+        out.push(Owner { symbol: s, node: value })
+    }
+}
+
+/// The symbols of a top-level statement.
+fn declared(t: openez.tree.Tree, n: u64, mut out: Vec<Owner>) {
+    let kind = match t.kind(n) {
+        "export_statement" => return exported(t, n, mut out),
+        "ambient_declaration" => { let inner = openez.script_tree.first(t, n); if inner != NONE { declared(t, inner, mut out) }; return }
+        "lexical_declaration" | "variable_declaration" => { for d in t.children(n) { if t.kind(d) == "variable_declarator" { variable(t, d, mut out) } }; return }
+        "class_declaration" | "abstract_class_declaration" => { let name = openez.script_tree.name(t, n, "name"); if !name.is_empty() { class(t, n, name, mut out) }; return }
+        "function_declaration" | "generator_function_declaration" => "function", "interface_declaration" => "interface",
+        "type_alias_declaration" => "type", "enum_declaration" => "enum", _ => return,
+    }
+    let name = openez.script_tree.name(t, n, "name")
+    if name.is_empty() { return }
+    let s = symbol(t, name, kind, .Some(false), t.from(n), t.to(n))
+    if kind == "interface" { s.bases = bases(t, n) }
+    out.push(Owner { symbol: s, node: n })
+}
+
+/// What `export` stands before: a declaration, or the value of `export default`.
+pub fn exported_node(t: openez.tree.Tree, n: u64) -> u64 {
+    let d = t.field(n, "declaration")
+    if d == NONE { t.field(n, "value") } else { d }
+}
+
+fn exported(t: openez.tree.Tree, n: u64, mut out: Vec<Owner>) {
+    let inner = exported_node(t, n)
+    if inner == NONE { return }
+    let default = openez.script_tree.marked(t, n, "default")
+    let from = out.len()
+    declared(t, inner, mut out)
+    if default && out.len() == from && t.kind(inner) != "identifier" && t.kind(inner) != "undefined" { anonymous(t, inner, mut out) }
+    for i in from..out.len() { out[i].symbol.exported = .Some(true); out[i].default = default }
+}
+
+/// `export default <value>` gets the name `default`, which no other symbol can have.
+fn anonymous(t: openez.tree.Tree, n: u64, mut out: Vec<Owner>) {
+    if openez.script_tree.is_class(t.kind(n)) { return class(t, n, "default", mut out) }
+    let kind = if openez.script_tree.is_function(t.kind(n)) { "function" } else { "variable" }
+    out.push(Owner { symbol: symbol(t, "default", kind, .Some(false), t.from(n), t.to(n)), node: n })
+    vue_members(t, vue_options(t, n), "default", mut out)
+}
+
+fn variable(t: openez.tree.Tree, d: u64, mut out: Vec<Owner>) {
+    let id = t.field(d, "name")
+    if !t.is(id, "identifier") { return }
+    let name = t.code(id).to_owned()
+    let value = t.field(d, "value")
+    let f = made_function(t, value)
+    if f != NONE { out.push(Owner { symbol: symbol(t, name, "function", .None, t.from(d), t.to(d)), node: f }); return }
+    let options = vue_options(t, value)
+    if options == NONE { return }
+    out.push(Owner { symbol: symbol(t, name, "variable", .None, t.from(d), t.to(d)), node: value })
+    vue_members(t, options, name, mut out)
+}
+
+/// The symbol of a function or class assigned to an export, as in `exports.run = () => {}`.
+pub fn assigned(t: openez.tree.Tree, name: str, value: u64) -> Option<Owner> {
+    let kind = if t.kind(value) == "class" { "class" } else if openez.script_tree.is_function(t.kind(value)) { "function" } else { return .None }
+    .Some(Owner { symbol: symbol(t, name, kind, .Some(true), t.from(openez.script_tree.head(t, value)), t.to(value)), node: value })
+}
+
+// ── Vue Options API ──
+
+/// Keys that mark a plain object as the options of a Vue component.
+const VUE_KEYS: str = " methods computed watch data props emits setup components directives mixins extends provide inject render template beforeCreate created beforeMount mounted beforeUpdate updated beforeUnmount unmounted beforeDestroy destroyed activated deactivated errorCaptured renderTracked renderTriggered serverPrefetch "
+
+/// The options object of `defineComponent({..})`, `Vue.extend({..})` or a plain object with a Vue key; else `NONE`.
+fn vue_options(t: openez.tree.Tree, n: u64) -> u64 {
+    if t.is(n, "object") {
+        for p in openez.script_tree.properties(t, n) { if openez.text.listed(VUE_KEYS, p.key) { return n } }
+    } else if openez.script_tree.is_plain_call(t, n) && openez.text.listed(" defineComponent defineNuxtComponent Vue.extend ", openez.script_tree.path(t, t.field(n, "function")) ?? "") {
+        let list = openez.script_tree.arguments(t, n)
+        if !list.is_empty() && t.kind(list[0]) == "object" { return list[0] }
+    }
+    NONE
+}
+
+/// Methods, computed properties, watchers and hooks of a Vue component, named like the methods of a class;
+/// watchers are `Component.watch.key`.
+fn vue_members(t: openez.tree.Tree, options: u64, component: str, mut out: Vec<Owner>) {
+    if options == NONE { return }
+    let seen = Set.new<str>()
+    for p in openez.script_tree.properties(t, options) {
+        if p.key.is_empty() { continue }
+        if openez.script_tree.is_function(t.kind(p.value)) { vue_member(t, "$component.${p.key}", p.node, p.value, mut seen, mut out); continue }
+        if t.kind(p.value) != "object" || !openez.text.listed(" methods computed watch ", p.key) { continue }
+        for m in openez.script_tree.properties(t, p.value) {
+            if m.key.is_empty() { continue }
+            let name = if p.key == "watch" { "$component.watch.${m.key}" } else { "$component.${m.key}" }
+            if openez.script_tree.is_function(t.kind(m.value)) { vue_member(t, name, m.node, m.value, mut seen, mut out); continue }
+            if t.kind(m.value) != "object" || p.key == "methods" { continue }
+            // `{ get() {}, set(v) {} }` of a computed property, `{ handler() {}, deep: true }` of a watcher.
+            let get = NONE
+            let set = NONE
+            for part in openez.script_tree.properties(t, m.value) {
+                if !openez.script_tree.is_function(t.kind(part.value)) { continue }
+                if part.key == (if p.key == "watch" { "handler" } else { "get" }) { get = part.value }
+                if part.key == "set" && p.key == "computed" { set = part.value }
+            }
+            if get == NONE { get = set }
+            if get != NONE { vue_member(t, name, m.node, get, mut seen, mut out) }
+        }
+    }
+}
+
+fn vue_member(t: openez.tree.Tree, name: str, property: u64, function: u64, mut seen: Set<str>, mut out: Vec<Owner>) {
+    if seen.insert(name.clone()) { out.push(Owner { symbol: symbol(t, name, "method", .Some(false), t.from(property), t.to(property)), node: function }) }
+}
+
+// ── Angular ──
+
+/// Adds what `@Component({ .. })` says about a class.
+fn angular(t: openez.tree.Tree, decorators: Vec<u64>, mut o: Owner) {
+    for d in decorators {
+        let call = openez.script_tree.first(t, d)
+        let name = openez.script_tree.decorator_name(t, d)
+        if !openez.script_tree.is_call(t, call) || (name != "Component" && !name.ends_with(".Component")) { continue }
+        let list = openez.script_tree.arguments(t, call)
+        if list.is_empty() || t.kind(list[0]) != "object" { return }
+        let a = Angular {}
+        let c = openez.code.Component { fields: template_fields(t, o.node) }
+        for p in openez.script_tree.properties(t, list[0]) {
+            let text = openez.script_tree.static_string(t, p.value) ?? ""
+            match p.key {
+                "selector" => c.selector = if text.is_empty() { .None } else { .Some(text) },
+                "templateUrl" | "styleUrl" => if !text.is_empty() {
+                    if p.key == "templateUrl" { c.template = .Some(text.clone()) }
+                    a.files.push(text)
+                },
+                "styleUrls" => if t.kind(p.value) == "array" {
+                    for e in openez.script_tree.kids(t, p.value) { if openez.script_tree.static_string(t, e) is .Some(file) && !file.is_empty() { a.files.push(file) } }
+                },
+                "template" => a.template = if text.is_empty() { .None } else { .Some((text, t.from(p.value) + 1)) },
+                _ => {}
+            }
+        }
+        if c.selector is .Some(_) || c.template is .Some(_) || !c.fields.is_empty() { o.symbol.component = .Some(c) }
+        o.angular = .Some(a)
+        return
+    }
+}
+
+/// The class of each field, for calls such as `cart.total()` in a template.
+fn template_fields(t: openez.tree.Tree, class: u64) -> Vec<(str, str)> {
+    let known = openez.script_tree.fields(t, class)
+    let types = Map.new<str, str>()
+    for e in known.stored.entries() { if !e.1.is_empty() { types.insert(e.0.clone(), e.1.clone()) } }
+    for e in known.declared.entries() { types.insert(e.0.clone(), e.1.clone()) }
+    let out: Vec<(str, str)> = []
+    for e in types.entries() { if !e.1.is_empty() { out.push(e.clone()) } }
+    out
+}
+
+// ── All of a file ──
+
+/// The symbols of the top-level statements. Functions inside them come later, with `nested`.
+pub fn top_level(t: openez.tree.Tree) -> Vec<Owner> {
+    let out: Vec<Owner> = []
+    for n in openez.script_tree.kids(t, 0) { declared(t, n, mut out) }
+    out
+}
+
+/// The name a function inside another one goes by, or "".
+fn nested_name(t: openez.tree.Tree, n: u64) -> str {
+    let p = t.parent(n)
+    if t.role(n) == "value" && t.is(p, "variable_declarator") {
+        let name = openez.script_tree.name(t, p, "name")
+        if !name.is_empty() { return name }
+    }
+    if t.kind(n) == "arrow_function" || t.kind(n) == "method_definition" { "" } else { openez.script_tree.name(t, n, "name") }
+}
+
+/// Adds the named functions inside functions and methods, called `outer.inner`, so that they own their calls.
+pub fn nested(t: openez.tree.Tree, mut out: Vec<Owner>) {
+    for k in 0..out.len() {
+        if out[k].symbol.kind != "function" && out[k].symbol.kind != "method" { continue }
+        let root = out[k].node
+        let around: Vec<u64> = [k]
+        for i in openez.script_tree.head(t, root)..t.end(root) {
+            if i == root || !openez.script_tree.is_function(t.kind(i)) { continue }
+            let name = nested_name(t, i)
+            if name.is_empty() { continue }
+            while t.end(out[around[around.len() - 1]].node) <= i { around.truncate(around.len() - 1) }
+            let outer = out[around[around.len() - 1]]
+            let keeps_this = t.kind(i) == "arrow_function" && (outer.keeps_this || outer.symbol.kind == "method")
+            let s = symbol(t, "${outer.symbol.name}.$name", "function", .Some(false), t.from(i), t.to(i))
+            around.push(out.len())
+            out.push(Owner { symbol: s, node: i, keeps_this })
+        }
+    }
+}

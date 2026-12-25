@@ -1,0 +1,261 @@
+/// Text rules the TypeScript engine gets from JavaScript: regex classes, trimming, word splitting
+/// and `localeCompare`.
+namespace openez.text
+
+/// The UTF-8 bytes of `s`.
+pub fn as_bytes(s: str) -> [u8] { s }
+
+/// `[A-Za-z_$]`
+pub fn is_name_start(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '$'
+}
+
+/// `\w`
+pub fn is_word(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+/// `[\w$]`
+pub fn is_name(b: u8) -> bool { is_word(b) || b == '$' }
+
+pub fn is_digits(s: str) -> bool { all_bytes(s) { b => b >= '0' && b <= '9' } }
+
+/// True when `s` is not empty and `ok` accepts every byte.
+pub fn all_bytes(s: str, ok: u8 -> bool) -> bool {
+    if s.is_empty() { return false }
+    for b in as_bytes(s) { if !ok(b) { return false } }
+    true
+}
+
+/// JavaScript's `\s`: Unicode White_Space without U+0085, with U+FEFF.
+pub fn is_js_space(c: u32) -> bool {
+    c == 0xFEFF || (c != 0x85 && std.text.is_whitespace(std.text.Char(c)))
+}
+
+/// The first offset at or after `at` that is not JavaScript whitespace.
+pub fn skip_space(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if !is_js_space(d.c) { break }
+        i = i + d.len
+    }
+    i
+}
+
+/// JavaScript's `trim()`.
+pub fn trim(s: str) -> str { trim_end(s[skip_space(s, 0)..]).clone() }
+
+/// JavaScript's `trimEnd()`.
+pub fn trim_end(s: str) -> view str from { s } {
+    let end: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        i = i + d.len
+        if !is_js_space(d.c) { end = i }
+    }
+    s[..end]
+}
+
+/// `trim().replace(/\s+/g, " ")`
+pub fn collapse(s: str) -> str {
+    let out: str = ""
+    let gap = false
+    for c in s.chars() {
+        if is_js_space(c) { gap = !out.is_empty(); continue }
+        if gap { out.push(" "); gap = false }
+        out.push_scalar(c)
+    }
+    out
+}
+
+/// `/^[A-Za-z_]\w*$/`
+pub fn is_identifier(s: str) -> bool { all_bytes(s, is_word) && (s.byte(0) < '0' || s.byte(0) > '9') }
+
+/// `name` is one of `words`, which has a space before and after every word.
+pub fn listed(words: str, name: str) -> bool { !name.is_empty() && !name.contains(" ") && words.contains(" $name ") }
+
+/// `replace(/\s+/g, "")`
+pub fn squeeze(s: str) -> str {
+    let out: str = ""
+    for c in s.chars() { if !is_js_space(c) { out.push_scalar(c) } }
+    out
+}
+
+/// JavaScript's `length`: UTF-16 code units.
+pub fn js_len(s: str) -> u64 {
+    let n: u64 = 0
+    for b in as_bytes(s) {
+        if (b & 0xC0) != 0x80 { n = n + (if b >= 0xF0 { 2 } else { 1 }) }
+    }
+    n
+}
+
+/// `s.slice(0, n)`: the first `n` UTF-16 units.
+pub fn js_cut(s: str, n: u64) -> str {
+    let at: u64 = 0
+    let used: u64 = 0
+    while at < s.len() && used < n {
+        let size = std.text.decode_char(s, at).len
+        used = used + (if size == 4 { 2 } else { 1 })
+        // Half of a pair prints as a replacement mark.
+        if used > n { return "${s[..at]}\u{FFFD}" }
+        at = at + size
+    }
+    s[..at].clone()
+}
+
+/// Spaces in place of `s`, byte for byte, so that what follows keeps its offset; line breaks stay.
+pub fn blank(s: str) -> str {
+    let out: Vec<u8> = []
+    for b in as_bytes(s) { out.push(if b == '\n' { b } else { ' ' }) }
+    std.text.from_utf8_lossy(out)
+}
+
+pub fn lower(s: str) -> str {
+    let out: str = ""
+    for c in s.chars() { out.push_scalar(std.text.lower_char(c)) }
+    out
+}
+
+/// `a` of `a.b.c`
+pub fn root(name: str) -> str { name[..name.find(".") ?? name.len()].clone() }
+
+/// Where the dotted name `a.b::c` that starts at `at` ends. `colons` allows `::` as a separator.
+pub fn name_end(s: str, at: u64, colons: bool) -> u64 {
+    let b = as_bytes(s)
+    let i = at
+    while true {
+        while i < b.len() && is_name(b[i]) { i = i + 1 }
+        let next = if i < b.len() && b[i] == '.' { i + 1 }
+            else if colons && i + 1 < b.len() && b[i] == ':' && b[i + 1] == ':' { i + 2 }
+            else { return i }
+        if next >= b.len() || !is_name_start(b[next]) { return i }
+        i = next
+    }
+    i
+}
+
+/// The whole of `s` is a dotted name (`name`, `Type.member`, `Type::member`).
+pub fn is_dotted_name(s: str) -> bool {
+    !s.is_empty() && is_name_start(s.byte(0)) && name_end(s, 0, true) == s.len()
+}
+
+/// Identifiers of a query in order, each once: `/[A-Za-z_$][\w$]*(?:(?:::|\.)[A-Za-z_$][\w$]*)*/g`
+pub fn names(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < s.len() {
+        if is_name_start(s.byte(i)) {
+            let end = name_end(s, i, true)
+            push_new(mut out, s[i..end].clone())
+            i = end
+        } else {
+            i = i + 1
+        }
+    }
+    out
+}
+
+/// Decorator names of a query: `/@([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)/g`
+pub fn decorators(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        if s.byte(i) == '@' && is_name_start(s.byte(i + 1)) {
+            let end = name_end(s, i + 1, false)
+            out.push(s[i + 1..end].clone())
+            i = end
+        } else {
+            i = i + 1
+        }
+    }
+    out
+}
+
+pub fn push_new(mut out: Vec<str>, move s: str) {
+    if !out.contains(s) { out.push(move s) }
+}
+
+/// Words of a path segment: camelCase, snake_case, kebab-case and dots split, lowercased.
+pub fn path_words(segment: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word: str = ""
+    let before = std.text.Char(0)
+    for c in segment.chars() {
+        let small = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        let big = c >= 'A' && c <= 'Z'
+        let was_small = (before >= 'a' && before <= 'z') || (before >= '0' && before <= '9')
+        if (big && was_small) || !(small || big) {
+            if word.len() >= 2 { out.push(word.clone()) }
+            word = ""
+        }
+        if small || big { word.push_scalar(if big { c + 32 } else { c }) }
+        before = c
+    }
+    if word.len() >= 2 { out.push(word) }
+    out
+}
+
+const STOPWORDS: [str; 19] = [
+    "a", "an", "are", "does", "extracted", "how", "implement", "implementation", "implemented",
+    "in", "is", "of", "the", "to", "what", "where", "work", "", "",
+]
+
+/// Plain lowercase words drop a plural/-ed/-ing ending so prefix search reaches the base form.
+fn stem(term: str) -> str {
+    if term == "written" { return "write" }
+    if !(all_bytes(term) { b => b >= 'a' && b <= 'z' }) { return term.clone() }
+    let cut: u64 = if term.ends_with("ing") { 3 }
+        else if term.ends_with("ed") { 2 }
+        else if term.ends_with("s") && !term.ends_with("ss") { 1 }
+        else { 0 }
+    if term.len() >= cut + 4 { term[0..term.len() - cut].clone() } else { term.clone() }
+}
+
+/// Search terms of a question: words and numbers without filler words, stemmed, each once.
+pub fn query_terms(query: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word: str = ""
+    for c in "$query ".chars() {
+        if c == '$' || openez.tokens.is_letter(c) || openez.tokens.is_number(c) {
+            word.push_scalar(c)
+        } else if !word.is_empty() {
+            let low = lower(word)
+            let filler = false
+            for s in STOPWORDS { if s == low { filler = true } }
+            if js_len(word) > 1 && !filler { push_new(mut out, stem(word)) }
+            word = ""
+        }
+    }
+    out
+}
+
+/// Primary order of ASCII in the Unicode root collation, which `localeCompare` uses.
+const COLLATION: str = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$0123456789"
+
+fn primary(b: u8) -> u64 {
+    if b == ' ' { return 1 }
+    if b >= 'a' && b <= 'z' { return 100 + (b - 'a').to_u64() }
+    if b >= 'A' && b <= 'Z' { return 100 + (b - 'A').to_u64() }
+    for i in 0..COLLATION.len() { if COLLATION.byte(i) == b { return 2 + i } }
+    200 + b.to_u64()
+}
+
+/// `a.localeCompare(b)` for ASCII paths: letters first ignore case, then lowercase sorts first.
+/// shortcut: other scripts compare by code point, port the collation table if that ever matters.
+pub fn locale_cmp(a: str, b: str) -> Ordering {
+    let x = as_bytes(a)
+    let y = as_bytes(b)
+    let n = std.num.min(x.len(), y.len())
+    for i in 0..n {
+        let c = primary(x[i]).cmp(primary(y[i]))
+        if c != .Equal { return c }
+    }
+    if x.len() != y.len() { return x.len().cmp(y.len()) }
+    for i in 0..n {
+        if x[i] != y[i] { return y[i].cmp(x[i]) }
+    }
+    .Equal
+}

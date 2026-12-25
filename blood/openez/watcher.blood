@@ -1,0 +1,21 @@
+/// Tells when a file of a workspace changed.
+namespace openez.watcher
+
+fn stopped(root: str, why: str) -> openez.Fail { openez.Fail { message: "Cannot watch $root for changes: $why" } }
+
+/// Changes that come within `quiet_ms` of the first are reported together.
+pub fn open(root: str, quiet_ms: u64) -> watch.Watch needs { std.sys.Fs } fails { openez.Fail } {
+    let ignore: Vec<str> = [d.clone() for d in openez.scan.SKIPPED_DIRS]
+    let w = try { watch.Watch.open(watch.Config { ignore, coalesce_ms: quiet_ms, gitignore: false })? } catch { std.sys.IoError { kind, .. } => fail stopped(root, kind.message()) }
+    if w.attach(root) is .None { w.close(); fail stopped(root, "the system refused it") }
+    w
+}
+
+/// Waits up to `wait_ms` for a change; `true` also when the system dropped some, as any file may have changed then.
+pub fn changed(mut w: watch.Watch, wait_ms: u64) -> bool needs { std.os.Libc, std.sys.Clock, std.sys.Fs } fails { openez.Fail } {
+    let events: Vec<watch.Event> = []
+    let lost: Vec<watch.Overflow> = []
+    let _ = try { w.next_batch(mut events, wait_ms)? } catch { std.sys.IoError { kind, .. } => fail openez.Fail { message: "Watching for changes failed: ${kind.message()}" } }
+    let _ = w.take_overflow(mut lost)
+    !events.is_empty() || !lost.is_empty()
+}

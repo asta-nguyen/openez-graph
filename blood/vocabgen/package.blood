@@ -1,0 +1,2 @@
+/// Turns the cl100k_base vocabulary into a constant hash table compiled into openez.
+Package { name: "vocabgen", entry: "vocabgen.main", caps: [.Fs, .Env, .Stdio] }

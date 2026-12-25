@@ -1,0 +1,3 @@
+/// Its own workspace: Blood loads every member before it builds one, and openez needs the file
+/// this program writes.
+Workspace { members: ["."], toolchain: "0.0.22" }

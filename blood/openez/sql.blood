@@ -1,0 +1,198 @@
+/// SQL: each CREATE statement is a symbol with its own chunk, and the lines between them stay searchable.
+/// Statements end where the copy without comments, strings and `$$` bodies says, so a `;` or a CREATE in those does not count.
+namespace openez.sql
+
+const NAME: str = r#"(?:"[^"\n]+"|\[[^\]\n]+\]|`[^`\n]+`|[#@]?[A-Za-z_][\w$#@]*)"#
+const OPTIONS: str = r#"(?:OR\s+(?:REPLACE|ALTER)\s+)?(?:DEFINER\s*=\s*\S+\s+)?(?:SQL\s+SECURITY\s+\w+\s+)?(?:(?:GLOBAL|LOCAL)\s+)?(?:TEMP(?:ORARY)?\s+)?(?:UNLOGGED\s+)?(?:UNIQUE\s+)?(?:(?:NON)?CLUSTERED\s+)?(?:MATERIALIZED\s+)?(?:RECURSIVE\s+)?(?:CONSTRAINT\s+)?"#
+const KIND: str = r#"(TABLE|VIEW|FUNCTION|PROCEDURE|PROC|TRIGGER|INDEX|TYPE|SEQUENCE|SCHEMA|DOMAIN|PACKAGE\s+BODY|PACKAGE)\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?"#
+const HEADER: openez.re.Regex = openez.re.compile("^\\s*(CREATE|ALTER)\\s+$OPTIONS$KIND($NAME(?:\\s*\\.\\s*$NAME){0,2})", "i")
+/// Lines a header may wrap over.
+const HEADER_LINES: u64 = 4
+const VERB: openez.re.Regex = openez.re.compile(r#"^\s*(?:CREATE|ALTER)\b"#, "i")
+const DOT: openez.re.Regex = openez.re.compile(r#"\s*\.\s*"#)
+
+const BATCH_END: openez.re.Regex = openez.re.compile(r#"^\s*(?:GO(?:\s+\d+)?|\/)\s*$"#, "i")
+const DELIMITER: openez.re.Regex = openez.re.compile(r#"^\s*DELIMITER\s+(\S+)\s*$"#, "i")
+const MYSQL: openez.re.Regex = openez.re.compile(r#"^\s*DELIMITER\s+"#, "im")
+
+/// `BEGIN;` and `BEGIN TRAN` start a transaction, not a block.
+const BLOCK: openez.re.Regex = openez.re.compile(r#"\bBEGIN\b(?!\s*;|\s+(?:TRAN|TRANSACTION|WORK|DISTRIBUTED)\b)"#, "i")
+const LONE_BEGIN: openez.re.Regex = openez.re.compile(r#"\bBEGIN(?=\s*;)"#, "i")
+const DOUBLE_QUOTED: openez.re.Regex = openez.re.compile(r#""[^"\n]*""#)
+const QUOTED: openez.re.Regex = openez.re.compile(r#""[^"\n]*"|\[[^\]\n]*\]|`[^`\n]*`"#)
+const WORD: openez.re.Regex = openez.re.compile(r#"\b(BEGIN|CASE|END)\b(?:\s+(\w+))?|;"#, "i")
+
+struct Header { line: u64, name: str, kind: str, routine: bool, delimiter: str }
+
+/// `text` without comments and strings. MySQL takes `\'` as a quote inside a string where other
+/// dialects end the string, so only files that look like MySQL skip escapes. Line breaks and offsets stay.
+fn mask(text: str) -> str {
+    if MYSQL.matches(text) { return masked(text, true, false) }
+    let plain = masked(text, false, true)
+    if DOUBLE_QUOTED.blank(plain).contains("`") { masked(text, true, true) } else { plain }
+}
+
+fn masked(text: str, escapes: bool, dollars: bool) -> str {
+    let b = openez.text.as_bytes(text)
+    let n = b.len()
+    let out = std.bytes.Bytes.new()
+    out.push_str(text)
+    let i: u64 = 0
+    while i < n {
+        let next: u8 = if i + 1 < n { b[i + 1] } else { 0 }
+        let from = i
+        let to = i
+        i = i + 1
+        if b[from] == '-' && next == '-' {
+            to = std.bytes.find_byte(b, from, n, '\n')
+            i = to
+        } else if b[from] == '/' && next == '*' {
+            to = std.num.min(n, std.bytes.find(b, from + 2, n, "*/") + 2)
+            i = to
+        } else if b[from] == '"' {
+            // A name in quotes stays, and an apostrophe inside it opens no string.
+            let end = i
+            while end < n && b[end] != '"' && b[end] != '\n' { end = end + (if escapes && b[end] == '\\' { 2 } else { 1 }) }
+            if end < n && b[end] == '"' { i = end + 1 }
+        } else if b[from] == '\'' {
+            while i < n {
+                if (escapes && b[i] == '\\') || (b[i] == '\'' && i + 1 < n && b[i + 1] == '\'') { i = i + 2; continue }
+                i = i + 1
+                if b[i - 1] == '\'' { break }
+            }
+            to = std.num.min(n, i)
+        } else if b[from] == '$' && dollars {
+            while i < n && openez.text.is_word(b[i]) { i = i + 1 }
+            if i == n || b[i] != '$' || i - from >= 64 { i = from + 1; continue }
+            // The tags stay, the body between them goes.
+            i = i + 1
+            let size = i - from
+            let end = std.bytes.find(b, i, n, b[from..i])
+            if end < n { from = i; to = end; i = end + size }
+        }
+        for k in from..to { if b[k] != '\n' { out.set(k, ' ') } }
+    }
+    out.into_str_lossy()
+}
+
+fn symbol_kind(word: str) -> str {
+    match word { "proc" => "procedure", "domain" => "type", "package body" => "package", _ => word.clone() }
+}
+
+fn unquoted(name: str) -> str {
+    let parts: Vec<str> = []
+    for p in DOT.split(name) {
+        let from: u64 = if p.starts_with("\"") || p.starts_with("[") || p.starts_with("`") { 1 } else { 0 }
+        let rest = p[from..].clone()
+        parts.push(if rest.ends_with("\"") || rest.ends_with("]") || rest.ends_with("`") { rest[..rest.len() - 1].clone() } else { rest })
+    }
+    std.text.join(parts, ".")
+}
+
+fn headers(lines: openez.source.Lines) -> Vec<Header> {
+    let out: Vec<Header> = []
+    let delimiter: str = ";"
+    for line in 0..lines.len() {
+        if DELIMITER.exec(lines.at(line), 0) is .Some(m) { delimiter = m.get(lines.at(line), 1).to_owned(); continue }
+        if !VERB.matches(lines.at(line)) { continue }
+        let text = lines.span(line, std.num.min(line + HEADER_LINES, lines.len()))
+        let .Some(m) = HEADER.exec(text, 0) else { continue }
+        let kind = symbol_kind(openez.text.collapse(std.text.lower(m.get(text, 2))))
+        let routine = openez.text.listed(" function procedure trigger package ", kind)
+        // ALTER TABLE changes a table; only in T-SQL migrations does ALTER define something.
+        if std.text.lower(m.get(text, 1)) == "alter" && !openez.text.listed(" view function procedure trigger ", kind) { continue }
+        let name = unquoted(m.get(text, 3))
+        if name.is_empty() || openez.text.listed(" on as if ", openez.text.lower(name)) { continue }
+        out.push(Header { line, name, kind, routine, delimiter: delimiter.clone() })
+    }
+    out
+}
+
+/// What a line does to the blocks around it, a letter each: `B`egin, `C`ase, `E`nd, end `T`ry and `;`.
+fn steps(line: str) -> str {
+    let out: str = ""
+    let text = QUOTED.blank(LONE_BEGIN.blank(line))
+    for m in WORD.all(text) {
+        let after = std.text.upper(m.get(text, 2))
+        match std.text.upper(m.get(text, 1)) {
+            "BEGIN" => if !openez.text.listed(" TRAN TRANSACTION WORK DISTRIBUTED ", after) { out.push("B") },
+            "CASE" => out.push("C"),
+            "END" => if !openez.text.listed(" IF LOOP WHILE REPEAT FOR ", after) { out.push(if after == "TRY" { "T" } else { "E" }) },
+            _ => out.push(";"),
+        }
+    }
+    out
+}
+
+/// For each line, the next one after it that `r` accepts, or the number of lines.
+fn next_match(lines: openez.source.Lines, r: openez.re.Regex) -> Vec<u64> {
+    let out = Vec.filled(lines.len(), lines.len())
+    for i in 1..lines.len() { let line = lines.len() - i; out[line - 1] = if r.matches(lines.at(line)) { line } else { out[line] } }
+    out
+}
+
+/// What is known about every line, so that no line is read twice.
+struct Script { lines: openez.source.Lines, steps: Vec<str>, batches: Vec<u64>, delimiters: Vec<u64> }
+
+/// The last line of the statement, and whether something before `limit` ends it. `next` is the line of the next CREATE.
+fn statement_end(h: Header, s: Script, next: u64, limit: u64) -> (u64, bool) {
+    let blocks = BLOCK.matches(s.lines.span(h.line, next))
+    let simple = h.delimiter == ";"
+    let stop = if h.routine && (blocks || !simple) { limit } else { std.num.min(limit, next) }
+    // In a batch closed by `GO`, every statement up to there is the routine's.
+    let batch = s.batches[h.line] < stop
+    let depth: u64 = 0
+    let begun = false
+    let end = std.num.min(stop, std.num.min(s.batches[h.line], s.delimiters[h.line]))
+    for line in h.line..end {
+        if !(simple && h.routine) {
+            if s.lines.at(line).contains(h.delimiter) { return (line, true) }
+            continue
+        }
+        for step in openez.text.as_bytes(s.steps[line]) {
+            if step == ';' { if depth == 0 && !batch && (begun || !blocks) { return (line, true) }; continue }
+            if step == 'B' || step == 'C' { depth = depth + 1; begun = begun || step == 'B'; continue }
+            if depth > 0 { depth = depth - 1 }
+            // `END TRY` is followed by its `BEGIN CATCH ... END CATCH`.
+            if depth == 0 && begun && step == 'E' { return (line, true) }
+        }
+    }
+    (end - 1, end < stop)
+}
+
+pub fn file(text: str) -> Option<openez.parse.Parsed> {
+    let file = openez.source.Lines.from_text(text.clone())
+    let count = file.len()
+    let lines = openez.source.Lines.from_text(mask(text))
+    let list = headers(lines)
+    let s = Script { batches: next_match(lines, BATCH_END), delimiters: next_match(lines, DELIMITER), steps: [], lines }
+    for line in 0..count { s.steps.push(steps(s.lines.at(line))) }
+    let covered = Vec.filled(count, false)
+    let c = openez.code.Code {}
+    let free: u64 = 0
+    for i in 0..list.len() {
+        let h = list[i]
+        // `CREATE TABLE #tmp` in a procedure belongs to the procedure.
+        if h.line < free { continue }
+        let next = if i + 1 < list.len() { list[i + 1].line } else { count }
+        // A routine may hold CREATE statements of its own, so its end can lie past the next one.
+        let end = statement_end(h, s, next, count)
+        if !end.1 && end.0 >= next { end = statement_end(h, s, next, next) }
+        let last = end.0
+        while last > h.line && openez.text.trim(file.at(last)).is_empty() { last = last - 1 }
+        for line in h.line..=last { covered[line] = true }
+        free = last + 1
+        c.symbols.push(openez.code.Symbol { name: h.name.clone(), kind: h.kind.clone(), exported: .Some(true), first: h.line + 1, last: last + 1 })
+    }
+    let chunks = openez.chunks.symbols(text, "sql", c.symbols)
+    let rest = openez.chunks.gaps(text, covered, "\"fallback\":true,")
+    for chunk in move rest {
+        // Lines with nothing but `GO` or `DELIMITER ;` are not worth a chunk.
+        if chunk.part is .None && chunk.content.split("\n").all({ line => BATCH_END.matches(line) || DELIMITER.matches(line) }) { continue }
+        // The language comes before the words here, so it goes along with the kind.
+        chunk.kind = "code\",\"language\":\"sql"
+        chunks.push(chunk)
+    }
+    chunks.sort_by { a, b => a.start.cmp(b.start) }
+    .Some(openez.parse.Parsed { chunks, code: c, version: openez.parse.SCRIPT.clone() })
+}

@@ -1,0 +1,201 @@
+/// Colours, type and the parts every page is made of.
+namespace dashboard
+
+pub struct Theme {
+    dark: bool,
+    letters: Letters,
+    bg: ui.Color, side: ui.Color, card: ui.Color, fill: ui.Color, line: ui.Color,
+    ink: ui.Color, muted: ui.Color, primary: ui.Color, on_primary: ui.Color, accent: ui.Color, danger: ui.Color, good: ui.Color,
+}
+
+fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+fn theme(light: bool, letters: Letters) -> Theme {
+    let letters = letters.clone()
+    if light {
+        Theme { dark: false, letters, bg: rgb(0xffffff), side: rgb(0xfafafa), card: rgb(0xffffff), fill: rgb(0xf5f5f5), line: rgb(0xe5e5e5), ink: rgb(0x0a0a0a), muted: rgb(0x737373), primary: rgb(0x171717), on_primary: rgb(0xfafafa), accent: rgb(0x171717), danger: rgb(0xe7000b), good: rgb(0x009966) }
+    } else {
+        Theme { dark: true, letters, bg: rgb(0x0a0a0a), side: rgb(0x171717), card: rgb(0x171717), fill: rgb(0x262626), line: rgb(0x2e2e2e), ink: rgb(0xfafafa), muted: rgb(0xa1a1a1), primary: rgb(0xe5e5e5), on_primary: rgb(0x171717), accent: rgb(0x3bcfcf), danger: rgb(0xff6467), good: rgb(0x00bc7d) }
+    }
+}
+
+fn kit(t: Theme) -> ui.tokens.Theme { if t.dark { .Dark } else { .Light } }
+
+fn type_of(mut v: ui.View<Msg>, size: f32, face: u8, color: ui.Color) -> ui.StyleId { v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color) }) }
+
+/// One piece of text, wrapped where the page is narrower than it.
+fn say(mut v: ui.View<Msg>, text: str, size: f32, face: u8, color: ui.Color) { let st = type_of(mut v, size, face, color); v.label_styled(text, st) }
+
+fn plain(mut v: ui.View<Msg>, t: Theme, text: str) { say(mut v, text, 14.0, ui.FACE_REGULAR, t.ink) }
+fn quiet(mut v: ui.View<Msg>, t: Theme, text: str) { say(mut v, text, 14.0, ui.FACE_REGULAR, t.muted) }
+fn small(mut v: ui.View<Msg>, t: Theme, text: str) { say(mut v, text, 12.0, ui.FACE_REGULAR, t.muted) }
+fn code(mut v: ui.View<Msg>, t: Theme, text: str) { say(mut v, text, 12.0, ui.FACE_MONO, t.ink) }
+fn wrong(mut v: ui.View<Msg>, t: Theme, text: str) { say(mut v, text, 14.0, ui.FACE_REGULAR, t.danger) }
+
+// The library's own containers cannot be used inside a closure that is itself passed to one of our functions; these can.
+fn row(mut v: ui.View<Msg>, key: str, b: ui.Box, body: |mut ui.View<Msg>| -> ()) { v.row(key, b) { mut v => body(mut v) } }
+fn col(mut v: ui.View<Msg>, key: str, b: ui.Box, body: |mut ui.View<Msg>| -> ()) { v.col(key, b) { mut v => body(mut v) } }
+fn stack(mut v: ui.View<Msg>, key: str, b: ui.Box, body: |mut ui.View<Msg>| -> ()) { v.stack(key, b) { mut v => body(mut v) } }
+fn scroll(mut v: ui.View<Msg>, key: str, b: ui.Box, body: |mut ui.View<Msg>| -> ()) { v.scroll(key, b) { mut v => body(mut v) } }
+fn grid(mut v: ui.View<Msg>, key: str, b: ui.Box, tracks: [ui.GridTrack], body: |mut ui.View<Msg>| -> ()) { v.grid(key, b, tracks) { mut v => body(mut v) } }
+
+/// The name of a page and what it is for.
+fn heading(mut v: ui.View<Msg>, t: Theme, title: str, about: str) {
+    v.vstack(4.0) { mut v =>
+        say(mut v, title, 28.0, ui.FACE_BOLD, t.ink)
+        if !about.is_empty() { quiet(mut v, t, about) }
+    }
+}
+
+fn boxed(mut v: ui.View<Msg>, bg: ui.Color, line: ui.Color, radius: f32, pad: f32) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(bg), border: .Some(line), border_w: 1.0, radius, pad: ui.Insets.all(pad) })
+}
+
+/// A framed part of a page. An empty `title` leaves the heading out.
+fn card(mut v: ui.View<Msg>, t: Theme, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
+    let st = boxed(mut v, t.card, t.line, 10.0, 20.0)
+    v.col(key, ui.Box { style: st, gap: 14.0 }) { mut v =>
+        if !title.is_empty() { say(mut v, title, 18.0, ui.FACE_SEMIBOLD, t.ink) }
+        body(mut v)
+    }
+}
+
+@derive(Copy, Eq) enum Kind { Main, Plain, Quiet, Outline, Danger }
+
+fn button(mut v: ui.View<Msg>, t: Theme, key: str, label: str, kind: Kind, enabled: bool, move msg: Msg) {
+    let (bg, fg, line) = match kind {
+        .Main => (t.primary, t.on_primary, t.primary),
+        .Plain => (t.fill, t.ink, t.fill),
+        .Quiet => (ui.Color.clear(), t.ink, ui.Color.clear()),
+        .Outline => (t.bg, t.ink, t.line),
+        .Danger => (t.danger, t.bg, t.danger),
+    }
+    let base = ui.Style { font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center), bg: .Some(bg), color: .Some(fg), border: .Some(line), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(14.0, 8.0) }
+    if !enabled {
+        let st = v.style(ui.Style { opacity: 0.5, ..base })
+        v.text_box(key, label, .Hug, .Fixed { pt: 36.0 }, st)
+        v.describe(ui.DISABLED, "")
+        return
+    }
+    let shade = if kind == .Quiet { t.fill } else { ui.Color.over_srgb(bg, t.muted, 0.2) }
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style { hover_bg: .Some(shade), pressed_bg: .Some(shade), focus_for: id, ..base })
+    v.button_box(key, label, .Hug, .Fixed { pt: 36.0 }, st, move msg)
+}
+
+/// A word in a rounded frame.
+fn badge(mut v: ui.View<Msg>, t: Theme, key: str, label: str, kind: Kind) {
+    let (bg, fg, line) = match kind {
+        .Main => (t.primary, t.on_primary, t.primary),
+        .Danger => (t.danger, t.bg, t.danger),
+        .Plain | .Quiet => (t.fill, t.ink, t.fill),
+        .Outline => (ui.Color.clear(), t.ink, t.line),
+    }
+    let st = v.style(ui.Style { bg: .Some(bg), border: .Some(line), border_w: 1.0, radius: 12.0, pad: ui.Insets.xy(10.0, 3.0) })
+    v.row(key, ui.Box { style: st, w: .Hug }) { mut v => say(mut v, label, 12.0, ui.FACE_SEMIBOLD, fg) }
+}
+
+fn status(mut v: ui.View<Msg>, t: Theme, key: str, s: str) {
+    badge(mut v, t, key, s, match s { "indexed" | "completed" => .Main, "error" | "failed" => .Danger, "indexing" | "running" => .Plain, _ => .Outline })
+}
+
+fn line(mut v: ui.View<Msg>, t: Theme, key: str) { let st = v.style(ui.Style { bg: .Some(t.line) }); v.rect(key, ui.Box { style: st, h: .Fixed { pt: 1.0 } }) }
+
+/// A name on the left and its value on the right.
+fn pair(mut v: ui.View<Msg>, t: Theme, key: str, name: str, value: str) {
+    v.col(key, ui.Box { gap: 10.0 }) { mut v =>
+        v.row("pair", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            quiet(mut v, t, name)
+            v.space()
+            say(mut v, value, 14.0, ui.FACE_SEMIBOLD, t.ink)
+        }
+        line(mut v, t, "line")
+    }
+}
+
+/// A number with its name above it.
+fn figure(mut v: ui.View<Msg>, t: Theme, key: str, name: str, value: str, color: ui.Color) {
+    v.col(key, ui.Box { gap: 4.0 }) { mut v =>
+        small(mut v, t, name)
+        say(mut v, value, 20.0, ui.FACE_SEMIBOLD, color)
+    }
+}
+
+fn row_style(mut v: ui.View<Msg>, t: Theme, hover: bool) -> ui.StyleId {
+    v.style(ui.Style { pad: ui.Insets.xy(8.0, 10.0), hover_bg: if hover { .Some(t.fill) } else { .None }, radius: 4.0 })
+}
+
+/// Column names over rows; `cell` draws one cell.
+fn table(mut v: ui.View<Msg>, t: Theme, key: str, heads: [str], widths: [ui.GridTrack], count: u64, cell: |mut ui.View<Msg>, u64, u64| -> ()) {
+    v.col(key, ui.Box {}) { mut v =>
+        let st = row_style(mut v, t, false)
+        v.grid("head", ui.Box { style: st, gap: 12.0 }, widths) { mut v => for h in heads { say(mut v, h, 13.0, ui.FACE_MEDIUM, t.muted) } }
+        for i in 0..count {
+            line(mut v, t, "line$i")
+            v.grid("row$i", ui.Box { style: st, gap: 12.0, align: .Center }, widths) { mut v => for c in 0..heads.len() { v.row("cell$c", ui.Box { min_h: 28.0, align: .Center }) { mut v => cell(mut v, i, c) } } }
+        }
+    }
+}
+
+/// `body` in as many equal columns as fit.
+fn columns(mut v: ui.View<Msg>, key: str, wide: u64, min: f32, body: |mut ui.View<Msg>| -> ()) {
+    let room = v.width()
+    let n = wide
+    while n > 1 && room / n.to_f32() < min { n = (n + 1) / 2 }
+    let tracks: Vec<ui.GridTrack> = []
+    for _ in 0..n { tracks.push(.Fr { n: 1.0 }) }
+    v.grid(key, ui.Box { gap: 16.0 }, tracks) { mut v => body(mut v) }
+}
+
+/// A name over what it belongs to, usually a field.
+fn named(mut v: ui.View<Msg>, t: Theme, key: str, name: str, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { gap: 8.0 }) { mut v => say(mut v, name, 14.0, ui.FACE_MEDIUM, t.ink); body(mut v) }
+}
+
+fn input(mut v: ui.View<Msg>, t: Theme, s: Model, key: str, label: str, hint: str) {
+    let st = v.style(ui.Style { bg: .Some(t.bg), border: .Some(t.line), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(12.0, 8.0), color: .Some(t.ink), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+    let at = key.clone()
+    let value = s.text(key)
+    v.stack("$key-box", ui.Box { h: .Fixed { pt: 38.0 } }) { mut v =>
+        v.field(key, label, value, ui.FieldSpec { h: .Fixed { pt: 38.0 }, style: st }, |move text| Msg.Set(at.clone(), move text))
+        if value.is_empty() && !hint.is_empty() {
+            let gray = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR), color: .Some(t.muted), opacity: 0.7, pad: ui.Insets.xy(12.0, 9.0) })
+            v.text("hint", hint, gray)
+            v.decorative()
+        }
+    }
+}
+
+/// A place where the page puts a real text area or password field; see `Model.slot`.
+fn slot(mut v: ui.View<Msg>, t: Theme, key: str, id: u32, height: f32) {
+    let st = v.style(ui.Style { bg: .Some(t.bg), border: .Some(t.line), border_w: 1.0, radius: 6.0 })
+    v.stack(key, ui.Box { style: st, h: .Fixed { pt: height } }) { mut v => v.surface("slot", id, .Fill, .Fill) }
+}
+
+/// Moves between the pages of a long list.
+fn pages(mut v: ui.View<Msg>, t: Theme, page: u64, total: u64, address: str) {
+    if total <= 1 { return }
+    v.row("pages", ui.Box { gap: 12.0, align: .Center, justify: .Center }) { mut v =>
+        button(mut v, t, "back", "‹ Previous", .Outline, page > 1, .Go("$address?page=${if page > 1 { page - 1 } else { 1 }}"))
+        quiet(mut v, t, "Page $page of $total")
+        button(mut v, t, "next", "Next ›", .Outline, page < total, .Go("$address?page=${page + 1}"))
+    }
+}
+
+/// `12,345`.
+fn commas(n: i64) -> str {
+    let digits = "${if n < 0 { -n } else { n }}"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    if n < 0 { "-$out" } else { out }
+}
+
+test "numbers get commas" {
+    assert(commas(0) == "0")
+    assert(commas(999) == "999")
+    assert(commas(1000) == "1,000")
+    assert(commas(-1234567) == "-1,234,567")
+}

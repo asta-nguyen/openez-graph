@@ -1,0 +1,11 @@
+Package {
+    name: "openez"
+    entry: "openez.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    // walk's only foreign symbol is macOS getattrlistbulk; openez uses its glob matcher.
+    deps: [Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }, Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs], allow_ffi: true }, Dep { name: "toml", source: .Blood }, Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+    ffi: Ffi {
+        symbols: ["sqlite3_*", "memcpy", "tree_sitter_*", "ts_*"]
+        common: Link { libs: ["grammars", "sqlite3"], lib_dirs: ["vendor/lib"] }
+    }
+}

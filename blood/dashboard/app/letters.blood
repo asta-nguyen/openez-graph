@@ -1,0 +1,118 @@
+/// How wide text is. The UI library counts every letter as equally wide in a browser, and its host draws each text on
+/// one line, squeezed into its box. So the page measures the letters of its fonts once, the layout breaks lines by
+/// those widths here, and page.js draws the same lines by the same rule: keep `wrap` there in step with `each_line`.
+namespace dashboard
+
+pub struct Letters {
+    /// For a size of 1: seven faces with the letters from the space to `~`. Empty until the page has measured.
+    widths: Vec<f32>,
+}
+
+const FIRST: u32 = 32
+const LETTERS: u32 = 95
+/// Lines are this many times as high as the letters' size.
+const LINE: f32 = 1.4
+
+/// The widths, as a JSON list.
+fn Letters.read(json: str) -> Letters {
+    let v = try { std.json.Value.parse(json)? } catch { std.json.Bad { .. } => std.json.Value.Null }
+    Letters { widths: [(item(v, i).as_f64() ?? 0.6).to_f32() for i in 0..v.len()] }
+}
+
+fn Letters.letter(l: Letters, face: u8, c: u32) -> f32 {
+    if c < FIRST || c >= FIRST + LETTERS { return if c >= 0x1100 && !(c >= 0x2000 && c < 0x2e80) { 1.0 } else { 0.6 } }
+    let at = (face.to_u32() * LETTERS + c - FIRST).to_u64()
+    if at < l.widths.len() { l.widths[at] } else { 0.54 }
+}
+
+fn size_of(font: ui.Font) -> f32 { font.effective_scale() * 13.0 }
+
+/// The width of `text` on one line.
+fn Letters.width(l: Letters, text: str, size: f32, face: u8) -> f32 {
+    let w: f32 = 0.0
+    for c in text.chars() { w = w + l.letter(face, c) }
+    w * size
+}
+
+/// The character at `i`, and how many bytes it has.
+fn scalar(b: Vec<u8>, i: u64, to: u64) -> (u32, u64) {
+    let c = b[i].to_u32()
+    let (n, bits): (u64, u32) = if c < 0x80 { (1, c) } else if c < 0xe0 { (2, c & 0x1f) } else if c < 0xf0 { (3, c & 0x0f) } else { (4, c & 0x07) }
+    if i + n > to { return (0xfffd, to - i) }
+    for k in i + 1..i + n { bits = (bits << 6u32) | (b[k].to_u32() & 0x3f) }
+    (bits, n)
+}
+
+/// How many lines the bytes `from..to` take in `room`, for letters of size 1, and the widest of them. A line ends at a
+/// space; a word that is wider than the room breaks where it has to. The layout may not allocate, so this makes no text.
+fn Letters.each_line(l: Letters, b: Vec<u8>, from: u64, to: u64, face: u8, room: f32) -> (u64, f32) {
+    let (lines, widest, cur, first): (u64, f32, f32, bool) = (1, 0.0, 0.0, true)
+    let space = l.letter(face, FIRST)
+    let i = from
+    loop {
+        let need: f32 = 0.0
+        let end = i
+        while end < to && b[end] != ' ' && b[end] != '\n' {
+            let (c, n) = scalar(b, end, to)
+            need = need + l.letter(face, c)
+            end += n
+        }
+        if !first && cur + (space + need) <= room { cur = cur + (space + need) } else {
+            if !first { lines += 1; cur = 0.0 }
+            if need <= room { cur = need } else {
+                while i < end {
+                    let (c, n) = scalar(b, i, to)
+                    let one = l.letter(face, c)
+                    if cur > 0.0 && cur + one > room { widest = std.f32.max(widest, cur); lines += 1; cur = 0.0 }
+                    cur = cur + one
+                    i += n
+                }
+            }
+        }
+        widest = std.f32.max(widest, cur)
+        if end >= to { break }
+        first = b[end] == '\n'
+        if first { lines += 1; cur = 0.0 }
+        i = end + 1
+    }
+    (lines, widest)
+}
+
+fn span(b: Vec<u8>, at: u32, len: u32) -> (u64, u64) {
+    let from = std.num.min(at.to_u64(), b.len())
+    (from, std.num.min(from + len.to_u64(), b.len()))
+}
+
+fn metrics(w: f32, lines: u64, size: f32) -> ui.engine.GlyphMetrics { ui.engine.GlyphMetrics { w, h: size * LINE * lines.to_f32(), base: size * 1.05, cap: size * 0.7 } }
+
+impl ui.engine.TextSystem for Letters {
+    fn line(t: Letters, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics {
+        let size = size_of(font)
+        let (i, to) = span(bytes, at, len)
+        let w: f32 = 0.0
+        while i < to {
+            let (c, n) = scalar(bytes, i, to)
+            w = w + t.letter(font.face, c)
+            i += n
+        }
+        metrics(w * size, 1, size)
+    }
+    fn wrap(t: Letters, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> ui.engine.GlyphMetrics {
+        let size = size_of(font)
+        if !(size > 0.0) { return metrics(0.0, 1, size) }
+        let (from, to) = span(bytes, at, len)
+        let (lines, widest) = t.each_line(bytes, from, to, font.face, width / size)
+        metrics(widest * size, lines, size)
+    }
+    fn empty(_t: Letters, font: ui.Font) -> ui.engine.GlyphMetrics { metrics(0.0, 1, size_of(font)) }
+}
+
+test "text breaks at spaces, and inside a word that is too long" {
+    // Every letter is 0.54 wide without the page's measurements, and any other character 0.6.
+    let l = Letters { widths: [] }
+    let cases: Vec<(str, f32, u64)> = [("aaa bbb ccc", 7.5, 2), ("aaa bbb ccc", 11.5, 1), ("aaaaaaaaaa b", 4.5, 3), ("a\n\nb", 100.0, 3), ("", 100.0, 1), ("éé éé", 3.0, 2)]
+    for case in cases {
+        let bytes = std.bytes.of_str(case.0).view_of().to_vec()
+        assert(l.each_line(bytes, 0, bytes.len(), 0, 0.54 * case.1).0 == case.2)
+    }
+}

@@ -1,0 +1,260 @@
+/// The class behind a receiver in PHP, Kotlin, Swift, Dart and Zig, as far as the file itself shows
+/// it: after `val cart = Cart()`, `cart.add(1)` calls `Cart.add`. Also what Kotlin and Swift share.
+/// An empty class is one that is not certain.
+namespace openez.fields
+
+/// A local: where it gets its first value, that value's class, and where it first gets another class.
+struct Local { from: u64, class: str, until: u64 }
+
+/// What was worked out for one file, each part when first asked for.
+pub struct Cache {
+    /// By scope and name.
+    locals: Option<Map<str, Local>>,
+    /// Names written like a class that stand for something else.
+    aliases: Option<Set<str>>,
+    /// Names Dart imports put in front of a library's own.
+    pub prefixes: Option<Set<str>>,
+    /// Classes of a type's fields, by the type's body.
+    fields: Map<u64, Map<str, str>>,
+    /// Parameters and variables of a type's member.
+    bound: Map<u64, Set<str>>,
+    walls: Map<u64, bool>,
+}
+
+pub fn Cache.new() -> Cache { Cache { locals: .None, aliases: .None, prefixes: .None, fields: Map.new(), bound: Map.new(), walls: Map.new() } }
+
+// ── Reading types ──
+
+const CLASS: openez.re.Regex = openez.re.compile(r#"^[A-Z][A-Za-z0-9_]*$"#)
+
+/// `name` if it is written like a class.
+pub fn class_name(name: str) -> str { if CLASS.matches(name) { name.clone() } else { "" } }
+
+/// `a.b.Store?`, `*const Store` → `Store`, `List<Store>` → `List`; nothing for `int` or `(A, B)`.
+pub fn plain_type(text: str) -> str {
+    let s = openez.text.squeeze(text[..text.find("<") ?? text.len()]).replace("?", "").replace("!", "").replace("*", "").replace("::", ".")
+    if s.starts_with("const") { s = s[5..].clone() }
+    class_name(after_dot(s))
+}
+
+/// The part after the last dot, or all of it.
+pub fn after_dot(s: str) -> str { if s.contains(".") { s[(s.rfind(".") ?? 0) + 1..].clone() } else { s.clone() } }
+
+/// The text of `n`, or nothing.
+pub fn text_of(t: openez.tree.Tree, n: u64) -> str { if n == openez.tree.NONE { "" } else { t.code(n).to_owned() } }
+
+/// Notes a field's class. A second declaration with another class makes it uncertain.
+pub fn note(mut fields: Map<str, str>, name: str, class: str) {
+    if name.is_empty() { return }
+    let same = (fields.lookup_str(name) ?? class.clone()) == class
+    fields.insert(name.clone(), if same { class.clone() } else { "" })
+}
+
+// ── Locals ──
+
+fn is_scope(l: openez.walk.Lang, kind: str) -> bool {
+    openez.text.listed(match l {
+        .Php => " function_definition method_declaration anonymous_function program ",
+        .Kotlin => " function_declaration anonymous_initializer lambda_literal source_file ",
+        .Swift => " function_declaration init_declaration lambda_literal class_body source_file ",
+        _ => " function_body function_expression_body class_body program ",
+    }, kind)
+}
+
+fn scope_of(l: openez.walk.Lang, t: openez.tree.Tree, n: u64) -> u64 { t.around(n) { k => is_scope(l, k) } }
+
+fn is_local(l: openez.walk.Lang, kind: str) -> bool {
+    match l { .Php => kind == "assignment_expression", .Kotlin | .Swift => kind == "property_declaration", _ => kind == "initialized_variable_definition" }
+}
+
+fn find_locals(l: openez.walk.Lang, t: openez.tree.Tree) -> Map<str, Local> {
+    let out: Map<str, Local> = Map.new()
+    for n in 0..t.len() {
+        if !t.named(n) || !is_local(l, t.kind(n)) { continue }
+        let found = match l { .Php => openez.php.local(t, n), .Kotlin => openez.kotlin.local(t, n), .Swift => openez.swift.local(t, n), _ => openez.dart.local(t, n) }
+        if found.0.is_empty() { continue }
+        let key = "${scope_of(l, t, n)} ${found.0}"
+        let known = out.lookup_str(key) ?? Local { from: t.from(n), class: found.1.clone(), until: std.u64.MAX }
+        if known.class != found.1 { known.until = std.num.min(known.until, t.from(n)) }
+        out.insert(key, known)
+    }
+    out
+}
+
+/// The class every value given to the local `name` before `n`, in the same function, has.
+pub fn local_class(l: openez.walk.Lang, t: openez.tree.Tree, n: u64, name: str, mut c: Cache) -> str {
+    let around = scope_of(l, t, n)
+    if around == openez.tree.NONE { return "" }
+    if c.locals is .None { c.locals = .Some(find_locals(l, t)) }
+    let .Some(locals) = c.locals else { return "" }
+    let .Some(known) = locals.lookup_str("$around $name") else { return "" }
+    if known.from < t.from(n) && t.from(n) <= known.until { known.class.clone() } else { "" }
+}
+
+// ── Fields ──
+
+/// True for the body of a type whose members reach its fields by name.
+fn holds_fields(l: openez.walk.Lang, t: openez.tree.Tree, n: u64) -> bool {
+    if t.parent(n) == openez.tree.NONE { return false }
+    let kind = t.kind(n)
+    let of = t.kind(t.parent(n))
+    match l {
+        .Php => (kind == "declaration_list" || kind == "enum_declaration_list") && openez.text.listed(" class_declaration trait_declaration enum_declaration ", of),
+        .Kotlin => kind == "class_body" && (of == "class_declaration" || of == "object_declaration"),
+        .Swift => (kind == "class_body" || kind == "enum_class_body" || kind == "protocol_body") && (of == "class_declaration" || of == "protocol_declaration"),
+        _ => (kind == "class_body" || kind == "enum_body" || kind == "extension_body") && openez.text.listed(" class_definition mixin_declaration enum_declaration extension_type_declaration extension_declaration ", of),
+    }
+}
+
+/// Inside `n`, `this` or a bare name may mean something else than in the member around it.
+fn is_wall(l: openez.walk.Lang, t: openez.tree.Tree, n: u64, mut c: Cache) -> bool {
+    let kind = t.kind(n)
+    if l == .Php { return kind == "anonymous_class" }
+    if l != .Kotlin { return false }
+    if kind != "lambda_literal" { return kind == "object_literal" || kind == "anonymous_function" }
+    if c.walls.lookup(n) is .Some(known) { return known }
+    let wall = !openez.kotlin.keeps_this(t, n)
+    c.walls.insert(n, wall)
+    wall
+}
+
+const PHP_ALIAS: openez.re.Regex = openez.re.compile(r#"\bas\s+(\w+)\s*[;,}]"#)
+const KOTLIN_ALIAS: openez.re.Regex = openez.re.compile(r#"(?:\bimport\s+[\w.`]+\s+as|\btypealias)\s+(\w+)"#)
+const SWIFT_ALIAS: openez.re.Regex = openez.re.compile(r#"\b(?:typealias|associatedtype)\s+(\w+)"#)
+const DART_ALIAS: openez.re.Regex = openez.re.compile(r#"\btypedef\s+(\w+)\s*(?:<[^>]*>)?\s*="#)
+
+fn find_aliases(l: openez.walk.Lang, t: openez.tree.Tree) -> Set<str> {
+    if l == .Zig { return openez.zig.aliases(t) }
+    let text = t.code(0)
+    let found = match l { .Php => PHP_ALIAS.all(text), .Kotlin => KOTLIN_ALIAS.all(text), .Swift => SWIFT_ALIAS.all(text), _ => DART_ALIAS.all(text) }
+    let out = Set.new<str>()
+    for m in found { let _ = out.insert(m.get(text, 1).to_owned()) }
+    out
+}
+
+const PARAMETERS: openez.re.Regex = openez.re.compile(r#"<([^{]*)>"#)
+const NAME: openez.re.Regex = openez.re.compile(r#"[A-Za-z_][\w]*"#)
+
+fn find_fields(l: openez.walk.Lang, t: openez.tree.Tree, body: u64) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    match l {
+        .Php => openez.php.fields(t, body, mut out), .Kotlin => openez.kotlin.fields(t, body, mut out),
+        .Swift => openez.swift.fields(t, body, mut out), .Zig => openez.zig.fields(t, body, mut out), _ => openez.dart.fields(t, body, mut out),
+    }
+    if l == .Php || l == .Zig { return out }
+    // In `class Box<T>` the class `T` is not known.
+    let head = t.text[t.from(t.parent(body))..t.from(body)]
+    let .Some(m) = PARAMETERS.exec(head, 0) else { return out }
+    let list = m.get(head, 1)
+    let names = Set.new<str>()
+    for p in NAME.all(list) { let _ = names.insert(list[p.start..p.end].clone()) }
+    for name in out.keys() { if names.contains(out.lookup_str(name) ?? "") { out.insert(name.clone(), "") } }
+    out
+}
+
+/// The class of field `name` of the type with this body.
+pub fn class_in(l: openez.walk.Lang, t: openez.tree.Tree, body: u64, name: str, mut c: Cache) -> str {
+    if !c.fields.contains(body) { c.fields.insert(body, find_fields(l, t, body)) }
+    let .Some(fields) = c.fields.get_view(body) else { return "" }
+    let class = fields.lookup_str(name) ?? ""
+    if class.is_empty() { return class }
+    if c.aliases is .None { c.aliases = .Some(find_aliases(l, t)) }
+    let .Some(aliases) = c.aliases else { return "" }
+    if aliases.contains(class) { "" } else { class }
+}
+
+/// The identifier `n` names a parameter or a variable.
+fn binds(l: openez.walk.Lang, t: openez.tree.Tree, n: u64) -> bool {
+    if !is_name(t, n) { return false }
+    let of = t.parent(n)
+    let kind = t.kind(of)
+    match l {
+        .Kotlin => openez.text.listed(" variable_declaration parameter class_parameter catch_block ", kind),
+        .Swift => t.role(n) == "bound_identifier" || openez.text.listed(" parameter lambda_parameter capture_list_item ", kind),
+        _ => openez.text.listed(" formal_parameter super_formal_parameter constructor_param catch_parameters constant_pattern variable_pattern ", kind)
+            || (t.role(n) == "name" && (kind == "initialized_variable_definition" || kind == "for_loop_parts"))
+            || (kind == "initialized_identifier" && t.first(of) == n),
+    }
+}
+
+fn find_bound(l: openez.walk.Lang, t: openez.tree.Tree, member: u64) -> Set<str> {
+    let out = Set.new<str>()
+    let parts = [member, if l == .Dart { openez.dart.signature(t, member) } else { openez.tree.NONE }]
+    for part in parts {
+        let i = part
+        while i < t.len() && t.from(i) <= t.to(part) {
+            if binds(l, t, i) { let _ = out.insert(t.code(i).to_owned()) }
+            i = i + 1
+        }
+    }
+    out
+}
+
+/// The class of field `name` of the type around `n`. `bare` is a name without `this` in front, which
+/// a parameter or variable of the member hides.
+pub fn field_class(l: openez.walk.Lang, t: openez.tree.Tree, n: u64, name: str, bare: bool, mut c: Cache) -> str {
+    let member = n
+    let body = t.parent(n)
+    while body != openez.tree.NONE && !holds_fields(l, t, body) {
+        if is_wall(l, t, body, mut c) { return "" }
+        member = body
+        body = t.parent(body)
+    }
+    if body == openez.tree.NONE { return "" }
+    let class = class_in(l, t, body, name, mut c)
+    if class.is_empty() || !bare { return class }
+    if !c.bound.contains(member) { c.bound.insert(member, find_bound(l, t, member)) }
+    let .Some(bound) = c.bound.get_view(member) else { return "" }
+    if bound.contains(name) { "" } else { class }
+}
+
+// ── Kotlin and Swift ──
+
+const PRIVATE: openez.re.Regex = openez.re.compile(r#"\b(private|fileprivate)\b"#)
+
+pub fn is_private(t: openez.tree.Tree, n: u64) -> bool {
+    t.kind(n) != "protocol_function_declaration" && PRIVATE.matches(text_of(t, t.child(n, "modifiers")))
+}
+
+/// Kotlin's grammar says `identifier` and Swift's says `simple_identifier`.
+pub fn is_name(t: openez.tree.Tree, n: u64) -> bool { t.is(n, "identifier") || t.is(n, "simple_identifier") }
+
+const ARGUMENTS: openez.re.Regex = openez.re.compile(r#"\([^()]*\)|\{[^{}]*\}|<[^<>()]*>"#)
+
+/// `Point.origin().moved` → `Point.origin.moved`; `.None` when something else than a name is called.
+pub fn leading_callee(t: openez.tree.Tree, n: u64) -> Option<str> {
+    let f = t.first(n)
+    // The Swift grammar reads `n * fact(x)` as `(n * fact)(x)`.
+    while f != openez.tree.NONE && t.kind(f).ends_with("_expression") && t.field(f, "rhs") != openez.tree.NONE { f = t.field(f, "rhs") }
+    if !is_name(t, f) && !t.is(f, "navigation_expression") { return .None }
+    let name = openez.text.squeeze(t.code(f))
+    while true {
+        let shorter = ARGUMENTS.replace(name) { _ => "" }
+        if shorter.len() == name.len() { break }
+        name = shorter
+    }
+    if name.is_empty() { .None } else { .Some(name) }
+}
+
+/// The class a value is made from: `Cart()` → `Cart`.
+pub fn made_class(t: openez.tree.Tree, value: u64) -> str {
+    if t.is(value, "call_expression") && is_name(t, t.first(value)) { class_name(text_of(t, t.first(value))) } else { "" }
+}
+
+const DOT: openez.re.Regex = openez.re.compile(r#"\?\.|!!\.|!\.|\."#)
+
+/// `cart.add` → `Cart.add`, `this.store.save` → `Store.save`.
+pub fn qualify_member(l: openez.walk.Lang, t: openez.tree.Tree, n: u64, name: str, mut c: Cache) -> Option<str> {
+    let path = t.first(n)
+    if !t.is(path, "navigation_expression") { return .None }
+    let receiver = t.first(path)
+    let parts = DOT.split(name)
+    let class = ""
+    if parts.len() == 3 && parts[0] == (if l == .Kotlin { "this" } else { "self" }) && t.is(receiver, "navigation_expression") {
+        class = field_class(l, t, n, parts[1], false, mut c)
+    } else if parts.len() == 2 && is_name(t, receiver) && parts[0] == t.code(receiver) {
+        class = local_class(l, t, n, parts[0], mut c)
+        if class.is_empty() { class = field_class(l, t, n, parts[0], true, mut c) }
+    }
+    if class.is_empty() { .None } else { .Some("$class.${parts[parts.len() - 1]}") }
+}

@@ -1,0 +1,171 @@
+/// Dart. Its grammar keeps a function's signature and body side by side, so a function is its body, named by
+/// the signature before it. It has no node for a call either: `f(x)` is `f` followed by a `selector` with
+/// arguments, and the callee is read back from the selectors before that one.
+namespace openez.dart
+
+pub fn rule(kind: str) -> Option<openez.walk.Rule> {
+    match kind {
+        "class_definition" | "extension_type_declaration" => openez.walk.Rule.symbol("class", true, .Class),
+        "mixin_declaration" => openez.walk.Rule.symbol("mixin", true, .Class),
+        "enum_declaration" => openez.walk.Rule.symbol("enum", true, .Class),
+        "extension_declaration" => .Some(openez.walk.Rule { kind: "extension", opens: true, owner: .Class, only_scope: true }),
+        "function_body" => openez.walk.Rule.symbol("function", true),
+        _ => .None,
+    }
+}
+
+fn is_signature(kind: str) -> bool {
+    openez.text.listed(" function_signature getter_signature setter_signature constructor_signature factory_constructor_signature operator_signature ", kind)
+}
+
+/// The signature in front of a function's body, or `NONE`.
+pub fn signature(t: openez.tree.Tree, body: u64) -> u64 {
+    let s = t.before(body)
+    if t.is(s, "method_signature") { t.pick(s) { k => is_signature(k) } } else if s != openez.tree.NONE && is_signature(t.kind(s)) { s } else { openez.tree.NONE }
+}
+
+/// `extension Slug on List<String>` → `List`: its members join the type it extends.
+pub fn extended_type(t: openez.tree.Tree, n: u64) -> Option<str> {
+    let of = openez.fields.text_of(t, t.field(n, "class"))
+    let name = openez.text.trim(of[..of.find("<") ?? of.len()])
+    if name.is_empty() { .None } else { .Some(name) }
+}
+
+/// The name a constructor has in `signature`, `Cart` or the `empty` of `Cart.empty`, or nothing for other functions.
+fn constructor(t: openez.tree.Tree, signature: u64) -> str {
+    let names: Vec<u64> = []
+    for c in t.children(signature) { if t.kind(c) == "identifier" { names.push(c) } }
+    if names.is_empty() { return "" }
+    if t.kind(signature) != "factory_constructor_signature" {
+        let of = t.around(signature) { k => rule(k) is .Some(r) && r.owner == .Class }
+        if of == openez.tree.NONE { return "" }
+        let owner = if t.kind(of) == "extension_declaration" { extended_type(t, of) } else { openez.walk.field_name(t, of, "name") }
+        if (owner ?? "") != t.code(names[0]) { return "" }
+    }
+    t.code(names[std.num.min(names.len() - 1, 1u64)]).to_owned()
+}
+
+pub fn name(t: openez.tree.Tree, n: u64) -> Option<str> {
+    if t.kind(n) != "function_body" { return openez.walk.field_name(t, n, "name") }
+    let s = signature(t, n)
+    if s == openez.tree.NONE || t.kind(s) == "operator_signature" { return .None }
+    if !t.kind(s).ends_with("constructor_signature") { return openez.walk.field_name(t, s, "name") }
+    let own = constructor(t, s)
+    if own.is_empty() { openez.walk.field_name(t, s, "") } else { .Some(own) }
+}
+
+pub fn exported(name: str) -> bool { !name.starts_with("_") }
+
+pub fn symbol_kind(t: openez.tree.Tree, n: u64, base: str, in_class: bool) -> str {
+    if base != "function" { return base.clone() }
+    let s = signature(t, n)
+    if s != openez.tree.NONE && !constructor(t, s).is_empty() { "constructor" } else if in_class { "method" } else { "function" }
+}
+
+pub fn first_line(t: openez.tree.Tree, n: u64) -> u64 {
+    let s = if t.kind(n) == "function_body" { signature(t, n) } else { openez.tree.NONE }
+    t.first_line(if s == openez.tree.NONE { n } else { s })
+}
+
+const QUOTED: openez.re.Regex = openez.re.compile(r#"^r?(['"]{1,3})([\s\S]*)\1$"#)
+
+pub fn imports(t: openez.tree.Tree, n: u64, mut out: Vec<str>) {
+    let uris = t.inside(n, "uri")
+    if uris.is_empty() { return }
+    let path = openez.text.trim(t.code(uris[0]))
+    if path.is_empty() { return }
+    if QUOTED.exec(path, 0) is .Some(m) { path = m.get(path, 2).to_owned() }
+    if !path.starts_with("dart:") { out.push(path) }
+}
+
+// ── Calls ──
+
+fn passes_arguments(t: openez.tree.Tree, n: u64) -> bool { t.is(n, "selector") && t.is(t.first(n), "argument_part") }
+
+/// `.name` or `?.name` → `name`
+fn selected(t: openez.tree.Tree, n: u64) -> str {
+    let s = t.first(n)
+    if !t.is(s, "unconditional_assignable_selector") && !t.is(s, "conditional_assignable_selector") { return "" }
+    openez.fields.text_of(t, t.child(s, "identifier"))
+}
+
+/// `Point.zero().doubled()` → `Point.zero.doubled`. A chain that starts with no name gets `_` as its receiver.
+pub fn callee(t: openez.tree.Tree, n: u64) -> Option<str> {
+    if t.kind(n) != "selector" { return .Some(made_name(t, n)) }
+    if !passes_arguments(t, n) { return .None }
+    let names: Vec<str> = []
+    let at = t.before(n)
+    while t.is(at, "selector") {
+        if !passes_arguments(t, at) {
+            let name = selected(t, at)
+            if name.is_empty() { return .None }
+            names.push(name)
+        }
+        at = t.before(at)
+    }
+    if t.is(at, "identifier") || t.is(at, "this") || t.is(at, "super") { names.push(t.code(at).to_owned()) }
+    else if names.is_empty() { return .None } else { names.push("_") }
+    names.reverse()
+    .Some(std.text.join(names, "."))
+}
+
+const LOCAL: openez.re.Regex = openez.re.compile(r#"^[a-z_$][\w$]*$"#)
+
+/// `cart.add` → `Cart.add`, `this.store.save` → `Store.save`, and `h.round` → `round` where `h` is a library.
+pub fn qualify(t: openez.tree.Tree, n: u64, name: str, mut c: openez.fields.Cache) -> Option<str> {
+    let parts = name.split(".")
+    if parts.len() < 2 { return .None }
+    if c.prefixes is .None { c.prefixes = .Some(prefixes(t)) }
+    if c.prefixes is .Some(known) && known.contains(parts[0]) { return .Some(name[parts[0].len() + 1..].clone()) }
+    let class = ""
+    if parts[0] == "this" {
+        if parts.len() == 3 { class = openez.fields.field_class(.Dart, t, n, parts[1], false, mut c) }
+    } else if parts.len() == 2 && LOCAL.matches(parts[0]) {
+        class = openez.fields.local_class(.Dart, t, n, parts[0], mut c)
+        if class.is_empty() { class = openez.fields.field_class(.Dart, t, n, parts[0], true, mut c) }
+    }
+    if class.is_empty() { .None } else { .Some("$class.${parts[parts.len() - 1]}") }
+}
+
+/// The names of `import 'helpers.dart' as h`.
+fn prefixes(t: openez.tree.Tree) -> Set<str> {
+    let out = Set.new<str>()
+    for i in t.inside(0, "import_specification") {
+        let name = t.child(i, "identifier")
+        if name != openez.tree.NONE { let _ = out.insert(t.code(name).to_owned()) }
+    }
+    out
+}
+
+/// `new Cart()` → `Cart`
+fn made_name(t: openez.tree.Tree, n: u64) -> str { openez.fields.text_of(t, t.child(n, "type_identifier")) }
+
+/// The class `value` is made from, when the arguments of `Cart()` are all that follows it.
+fn made_class(t: openez.tree.Tree, value: u64) -> str {
+    if t.is(value, "new_expression") || t.is(value, "const_object_expression") { return made_name(t, value) }
+    if !t.is(value, "identifier") { return "" }
+    let call = t.after(value)
+    if passes_arguments(t, call) && t.after(call) == openez.tree.NONE { openez.fields.class_name(openez.fields.text_of(t, value)) } else { "" }
+}
+
+/// The name and class of `final cart = Cart()`.
+pub fn local(t: openez.tree.Tree, n: u64) -> (str, str) {
+    let name = t.field(n, "name")
+    if name == openez.tree.NONE { ("", "") } else { (t.code(name).to_owned(), made_class(t, t.after(name))) }
+}
+
+/// `Store store;`, `final store = Store();`
+pub fn fields(t: openez.tree.Tree, body: u64, mut out: Map<str, str>) {
+    for d in t.children(body) {
+        let list = if t.kind(d) == "declaration" { t.child(d, "initialized_identifier_list") } else { openez.tree.NONE }
+        if list == openez.tree.NONE { continue }
+        let of = t.child(d, "type_identifier")
+        let untyped = t.pick(d) { k => k == "inferred_type" || k == "final_builtin" || k == "const_builtin" } != openez.tree.NONE
+        for i in t.children(list) {
+            let name = if t.kind(i) == "initialized_identifier" { t.first(i) } else { openez.tree.NONE }
+            if !t.is(name, "identifier") { continue }
+            let class = if of != openez.tree.NONE { openez.fields.plain_type(t.code(of)) } else if untyped { made_class(t, t.after(name)) } else { "" }
+            openez.fields.note(mut out, openez.fields.text_of(t, name), class)
+        }
+    }
+}

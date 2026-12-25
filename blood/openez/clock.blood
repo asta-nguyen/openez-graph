@@ -1,0 +1,29 @@
+/// Times and ids as the index stores them.
+namespace openez.clock
+
+fn iso(ns: i64) -> str {
+    // `2026-12-25T01:14:21.398Z`: always three digits, as JavaScript writes it.
+    let text = std.time.format_rfc3339(std.time.Timestamp { ns: ns - ns % 1000000000 })
+    let ms = "${1000 + ns / 1000000 % 1000}"
+    "${text[..19]}.${ms[1..]}Z"
+}
+
+pub fn now() -> str needs { std.sys.Clock } { iso(std.sys.Clock.wall().ns) }
+
+pub fn in_seconds(n: i64) -> str needs { std.sys.Clock } { iso(std.sys.Clock.wall().ns + n * 1000000000) }
+
+pub fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000 }
+
+pub fn new_id() -> str needs { std.sys.Random } fails { openez.Fail } {
+    try { std.Uuid.v4()?.text() } catch { std.os.Errno { .. } => fail openez.Fail { message: "The system gave no random numbers" } }
+}
+
+/// Ids for many rows: a random start, then a running number, so rows written together lie together.
+pub struct Ids { start: str, n: u64 }
+
+pub fn ids() -> Ids needs { std.sys.Random } fails { openez.Fail } { Ids { start: new_id()?[..28].clone(), n: 0 } }
+
+pub fn Ids.next(mut i: Ids) -> str {
+    i.n = i.n + 1
+    "${i.start}${"${100000000 + i.n}"[1..]}"
+}

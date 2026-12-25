@@ -1,0 +1,196 @@
+/// Finds the routes the graph holds: which handler serves `POST /orders/42`, or every route about `orders`.
+namespace openez.route_search
+
+pub struct Place { pub label: str, pub path: str, pub start: Option<i64>, pub end: Option<i64> }
+
+/// One declaration of a route.
+pub struct Match {
+    pub method: str,
+    pub path: str,
+    pub framework: str,
+    pub kind: str,
+    pub file: str,
+    pub line: i64,
+    pub handler: Option<Place>,
+    /// The handler as the code writes it, when it is no symbol.
+    pub text: str,
+    pub middleware: Vec<str>,
+    pub unmounted: bool,
+    pub note: str,
+    score: i64,
+}
+
+/// How a query was read: a method, a path, both, or other words.
+pub struct Asked { pub method: str, pub path: str, pub text: str }
+
+pub struct Found {
+    pub asked: Asked,
+    pub routes: Vec<Match>,
+    /// Matches before the limit.
+    pub total: u64,
+    /// Several handlers serve the asked path equally well.
+    pub ambiguous: bool,
+}
+
+const REQUEST: openez.re.Regex = openez.re.compile(r#"^(?:([A-Za-z]+)\s+)?(\/\S*)$"#)
+const METHODS: str = " GET POST PUT PATCH DELETE OPTIONS HEAD ANY "
+
+fn read(query: str, method: str) -> Asked {
+    let q = openez.text.trim(query)
+    let out = Asked { method: std.text.upper(method), path: "", text: "" }
+    let given: str = ""
+    if REQUEST.exec(q, 0) is .Some(m) {
+        given = std.text.upper(m.get(q, 1).to_owned())
+        let path = m.get(q, 2).to_owned()
+        out.path = path[..path.skip_bytes(0) { b => b != '?' && b != '#' }].clone()
+    } else if openez.text.listed(METHODS, std.text.upper(q)) { given = std.text.upper(q) } else { out.text = q }
+    if out.method.is_empty() { out.method = given }
+    out
+}
+
+const PARAMETER: openez.re.Regex = openez.re.compile(r#"^(?:<(?:[A-Za-z_]\w*:)?[A-Za-z_]\w*>|:[A-Za-z_$][\w$]*(?:\(.*\)|\{.*\})?\??|\{[^{}*]+\}|\[[^\[\].]+\])$"#)
+/// `[...slug]`, `*`, `*splat`, `{*splat}`, `:path*`, `{p:path}`, `<path:p>`: the rest of the path.
+const REST: openez.re.Regex = openez.re.compile(r#"^(?:<path:[A-Za-z_]\w*>|\[\[?\.\.\.[^\]]+\]\]?|\*[\w$]*|\{\*[\w$]+\}|:[A-Za-z_$][\w$]*[*+]|\{[^{}:]+:path\})$"#)
+/// `${settings.API}`: a part the code computes, which can be any number of segments.
+const COMPUTED: openez.re.Regex = openez.re.compile(r#"^\$\{[^{}]+\}$"#)
+
+fn segments(path: str) -> Vec<str> { [s.clone() for s in path.split("/") if !s.is_empty()] }
+
+/// How well a request fits a route: 3 for each equal segment, 2 for a parameter, 1 for the rest of the path. -1 when it does not.
+pub fn score(route: [str], request: [str]) -> i64 {
+    if route.is_empty() { return if request.is_empty() { 0 } else { -1 } }
+    let s = route[0].clone()
+    if REST.matches(s) { return if !request.is_empty() || s.starts_with("[[") || s.starts_with("{*") { 1 } else { -1 } }
+    if COMPUTED.matches(s) {
+        let best: i64 = -1
+        for k in 0..=request.len() {
+            let n = score(route[1..], request[k..])
+            if n >= 0 { best = std.num.max(best, n + (if k > 0 { 1 } else { 0 })) }
+        }
+        return best
+    }
+    if request.is_empty() { return -1 }
+    let worth: i64 = if s == request[0] { 3 } else if PARAMETER.matches(s) || openez.text.lower(s) == openez.text.lower(request[0]) { 2 } else { return -1 }
+    let n = score(route[1..], request[1..])
+    if n < 0 { n } else { n + worth }
+}
+
+fn definition(c: std.json.Cursor, method: str, path: str, score: i64) -> Match fails { std.json.Bad } {
+    let handler: Option<Place> = .None
+    if c.opt_field("handler")? is .Some(h) {
+        handler = .Some(Place { label: h.str_or("label", "")?, path: h.str_or("path", "")?, start: h.opt_i64("startLine")?, end: h.opt_i64("endLine")? })
+    }
+    let middleware: Vec<str> = []
+    if c.opt_field("middleware")? is .Some(list) {
+        let each = list.clone()
+        while each.next_elem()? is .Some(m) { middleware.push(m.as_str()?) }
+    }
+    Match {
+        method: method.clone(), path: path.clone(), framework: c.str_or("framework", "")?, kind: c.str_or("kind", "")?, file: c.str_or("filePath", "")?,
+        line: c.i64_or("line", 0)?, handler, text: c.str_or("handlerText", "")?, middleware, unmounted: c.bool_or("unmounted", false)?, note: c.str_or("note", "")?, score,
+    }
+}
+
+fn definitions(meta: str, a: Asked, mut out: Vec<Match>) fails { std.json.Bad } {
+    let c = std.json.Cursor.new(meta)
+    let method = c.field("method")?.as_str()?
+    let path = c.field("path")?.as_str()?
+    // Express and FastAPI answer HEAD with the GET handler.
+    if !a.method.is_empty() && method != "ANY" && method != a.method && !(a.method == "HEAD" && method == "GET") { return }
+    let worth: i64 = 0
+    if !a.path.is_empty() {
+        let n = score(segments(path), segments(a.path))
+        if n < 0 { return }
+        // The asked method beats a handler for any method.
+        worth = n * 2 + (if method == a.method { 1 } else { 0 })
+    }
+    let words = openez.text.lower(a.text)
+    let each = c.field("definitions")?
+    while each.next_elem()? is .Some(d) {
+        let m = definition(d, method, path, worth)?
+        let name = if m.handler is .Some(h) { h.label.clone() } else { m.text.clone() }
+        if words.is_empty() || openez.text.lower(path).contains(words) || openez.text.lower(name).contains(words) || openez.text.lower(m.file).contains(words) { out.push(m) }
+    }
+}
+
+fn first_of(orders: [Ordering]) -> Ordering {
+    for o in orders { if o != .Equal { return o } }
+    .Equal
+}
+
+/// `query` is `METHOD /path`, `/path`, a method, words from a path or handler, or empty for every route.
+pub fn find(db: openez.db.Db, query: str, method: str, limit: u64) -> Found needs { openez.db.Sqlite } fails { openez.Fail } {
+    let asked = read(query, method)
+    let all: Vec<Match> = []
+    for r in openez.db.rows(db, "SELECT metadata FROM graph_nodes WHERE type = 'route' ORDER BY label", [])? { let _ = try definitions(r.text(0), asked, mut all) }
+    all.sort_by { (a: Match, b: Match) -> Ordering =>
+        first_of([b.score.cmp(a.score), openez.text.locale_cmp(a.path, b.path), openez.text.locale_cmp(a.method, b.method), openez.text.locale_cmp(a.file, b.file), a.line.cmp(b.line)])
+    }
+    let ambiguous = false
+    if !asked.path.is_empty() {
+        let served: Map<str, str> = Map.new()
+        for m in all {
+            if m.score != all[0].score { break }
+            let to = if m.handler is .Some(h) { "${h.path} ${h.label}" } else { "${m.file} ${m.line}" }
+            if served.lookup_str(m.method) is .Some(other) { if other != to { ambiguous = true } } else { served.insert(m.method.clone(), to) }
+        }
+    }
+    let total = all.len()
+    all.truncate(limit)
+    Found { asked, routes: all, total, ambiguous }
+}
+
+const HAS_COMPUTED: openez.re.Regex = openez.re.compile(r#"\$\{[^{}]+\}"#)
+
+/// `GET /orders/:id -> OrdersController.findOne (src/orders.controller.ts:12) [nestjs]`
+pub fn Match.text_line(m: Match) -> str {
+    let to = if m.handler is .Some(h) { "${h.label} (${h.path}:${if h.start is .Some(n) { "$n" } else { "?" }})" }
+        else { "${if m.text.is_empty() { "inline handler" } else { m.text }} (${m.file}:${m.line})" }
+    let notes: Vec<str> = []
+    if m.kind == "page" { notes.push("page") }
+    notes.push(m.framework.clone())
+    if !m.middleware.is_empty() { notes.push("middleware: ${std.text.join(m.middleware, ", ")}") }
+    if m.unmounted { notes.push("router not mounted anywhere; path may lack a prefix") }
+    if !m.note.is_empty() { notes.push(m.note.clone()) }
+    if HAS_COMPUTED.matches(m.path) { notes.push("$${...} is a prefix computed in code") }
+    "${m.method} ${m.path} -> $to [${std.text.join(notes, "; ")}]"
+}
+
+pub fn Found.write(f: Found, mut w: std.json.Writer) {
+    w.begin_object()
+    w.key("query")
+    w.begin_object()
+    if !f.asked.method.is_empty() { w.field_str("method", f.asked.method) }
+    if !f.asked.path.is_empty() { w.field_str("path", f.asked.path) }
+    if !f.asked.text.is_empty() { w.field_str("text", f.asked.text) }
+    w.end_object()
+    w.key("routes")
+    w.begin_array()
+    for m in f.routes {
+        w.begin_object()
+        w.field_str("method", m.method)
+        w.field_str("path", m.path)
+        w.field_str("framework", m.framework)
+        w.field_str("kind", m.kind)
+        w.field_str("file", m.file)
+        w.field_i64("line", m.line)
+        w.key("handler")
+        if m.handler is .Some(h) {
+            w.begin_object()
+            w.field_str("label", h.label)
+            w.field_str("path", h.path)
+            if h.start is .Some(n) { w.field_i64("startLine", n) }
+            if h.end is .Some(n) { w.field_i64("endLine", n) }
+            w.end_object()
+        } else { w.null() }
+        if !m.text.is_empty() { w.field_str("handlerText", m.text) }
+        if !m.middleware.is_empty() { openez.json.texts(mut w, "middleware", m.middleware) }
+        if m.unmounted { w.field_bool("unmounted", true) }
+        if !m.note.is_empty() { w.field_str("note", m.note) }
+        w.end_object()
+    }
+    w.end_array()
+    w.field_u64("total", f.total)
+    w.field_bool("ambiguous", f.ambiguous)
+    w.end_object()
+}

@@ -1,0 +1,647 @@
+/// Go calls. Packages come from `go.mod` files and `package` clauses, the type of a receiver from the text
+/// of the source: parameters, `var`, `:=`, literals, struct fields and first results.
+namespace openez.resolve_go
+
+/// What the source gives a name: a type, a value, or the first of several values.
+@derive(Copy, Eq)
+enum How { Type, Value, First }
+
+struct Given { how: How, text: str }
+
+/// `twice` when two imports bind the same name, which then stands for neither.
+struct Import { dir: str, twice: bool }
+
+/// One file. `locals` and `given` are keyed by function and name: `Store::Get key`.
+struct Source {
+    dir: str = "",
+    /// Empty when the file has no `package` clause or is not Go.
+    package: str = "",
+    imports: Map<str, Import> = Map.new(),
+    /// Names of packages from outside the workspace.
+    outside: Set<str> = Set.new(),
+    locals: Set<str> = Set.new(),
+    given: Map<str, Vec<Given>> = Map.new(),
+}
+
+/// A function's body is `from..to`, `names` are those the function gives a type or value.
+struct Func { caller: str, from: u64, to: u64, names: Set<str>, result: str }
+
+/// What only building the resolver needs of a file. `imports` are aliases with paths.
+struct Parsed { at: u64, text: str, funcs: Vec<Func>, imports: Vec<(str, str)> }
+
+/// A type as written in a file.
+struct Written { text: str, file: u64 }
+
+struct Decl { interface: bool = false, fields: Map<str, Written> = Map.new(), embedded: Vec<Written> = [] }
+
+/// `Outside` is a type from outside the workspace, `Mixed` a name that is given different types.
+@derive(Eq)
+enum Type { Unknown, Outside, Mixed, Of { dir: str, name: str } }
+
+/// Keys with several parts join them with spaces: only the directory, which comes first, can hold one.
+pub struct Resolver {
+    /// By place in `Files.list`.
+    sources: Vec<Source> = [],
+    /// Directory of each `go.mod` to its module path, empty when it names none, and the other way round.
+    modules: Map<str, str> = Map.new(),
+    module_dirs: Map<str, Vec<str>> = Map.new(),
+    /// Directory to the packages declared there, test files aside.
+    packages: Map<str, Vec<str>> = Map.new(),
+    /// By directory, package and name.
+    functions: Map<str, Option<openez.resolve.Target>> = Map.new(),
+    test_functions: Map<str, Option<openez.resolve.Target>> = Map.new(),
+    /// By directory and name.
+    types: Map<str, Decl> = Map.new(),
+    results: Map<str, Option<Written>> = Map.new(),
+    /// By directory, type and name.
+    methods: Map<str, Option<openez.resolve.Target>> = Map.new(),
+    methods_by_name: Map<str, Option<openez.resolve.Target>> = Map.new(),
+    /// Methods that some function calls on a type from outside the workspace.
+    outside_methods: Set<str> = Set.new(),
+}
+
+/// Directories that hold no package an import can reach.
+const IGNORED: openez.re.Regex = openez.re.compile(r#"(?:^|/)(?:(?:vendor|testdata)(?=/|$)|[_.])"#)
+const TEST_DATA: openez.re.Regex = openez.re.compile(r#"(?:^|/)(?:testdata(?=/|$)|_)"#)
+const PACKAGE: openez.re.Regex = openez.re.compile(r#"^[ \t]*package[ \t]+([A-Za-z_]\w*)"#, "m")
+
+/// Reads one file by itself; what its names stand for needs all of them.
+fn parse(at: u64, path: str, source: str) -> (Source, Parsed) {
+    let code = blank(source, false)
+    let s = Source { dir: std.path.parent(path) ?? "" }
+    if PACKAGE.exec(code, 0) is .Some(m) { s.package = m.get(code, 1).to_owned() }
+    let text = blank(source, true)
+    let funcs = functions(text, mut s)
+    (s, Parsed { at, text, funcs, imports: imports(code) })
+}
+
+pub fn new(files: openez.resolve.Files) -> Resolver needs { std.sys.Fs, std.tasks.Tasks } {
+    let r = Resolver {}
+    let texts: Vec<(u64, str, str)> = []
+    for at in 0..files.list.len() {
+        let path = files.list[at].path
+        r.sources.push(Source {})
+        // Vendored files are not in the graph, and no import reaches them.
+        if files.list[at].language == "go" && !"/$path".contains("/vendor/") { texts.push((at, path.clone(), files.read(path) ?? "")) }
+    }
+    let parsed: Vec<Parsed> = []
+    // Files by directory and package. Of two types with one name the last counts, and test files come last.
+    let groups: Map<str, Vec<u64>> = Map.new()
+    let looked = Set.new<str>()
+    let read = std.tasks.par_map_dynamic(texts, 1) { f => parse(f.0, f.1, f.2) }
+    for (s, p) in read {
+        let path = files.list[p.at].path
+        find_modules(mut r, files, mut looked, s.dir)
+        add_symbols(mut r, files, p.at, s)
+        if !s.package.is_empty() {
+            let test_file = path.ends_with("_test.go")
+            if !test_file && !s.package.ends_with("_test") && !declared(r, s.dir).contains(s.package) { r.packages.push_entry(s.dir.clone(), s.package.clone()) }
+            let _ = groups.ensure("${s.dir} ${s.package}", [])
+            let _ = groups.ensure("${s.dir} ${s.package} test", [])
+            groups.push_entry("${s.dir} ${s.package}${if test_file { " test" } else { "" }}", parsed.len())
+        }
+        r.sources[p.at] = s.clone()
+        parsed.push(p.clone())
+    }
+    for p in parsed { bind_imports(mut r, p) }
+    for g in groups.values_view() { for i in g { declarations(mut r, parsed[i]) } }
+    let fields = outside_fields(r)
+    let methods = Set.new<str>()
+    for p in parsed { if !IGNORED.matches(files.list[p.at].path) { for f in p.funcs { outside_calls(r, p, f, fields, mut methods) } } }
+    r.outside_methods = methods
+    r
+}
+
+/// Comments as spaces, and with `strings` literals too. Lines and offsets stay.
+fn blank(source: str, strings: bool) -> str {
+    let b = openez.text.as_bytes(source)
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0
+    while i < b.len() {
+        let to = blank_end(b, i, strings)
+        if to == i { out.push_byte(b[i]); i = i + 1 }
+        while i < to { out.push_byte(if b[i] == '\n' { '\n' } else { ' ' }); i = i + 1 }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Where the comment or literal that starts at `i` ends, or `i` when there is none.
+fn blank_end(b: [u8], i: u64, strings: bool) -> u64 {
+    let c = b[i]
+    let next: u8 = if c == '/' && i + 1 < b.len() { b[i + 1] } else { 0 }
+    if next == '/' { return std.bytes.find_byte(b, i, b.len(), '\n') }
+    if next == '*' { return std.num.min(std.bytes.find(b, i + 2, b.len(), "*/") + 2, b.len()) }
+    if !strings || (c != '"' && c != '\'' && c != '`') { return i }
+    let to = i + 1
+    while to < b.len() && b[to] != c { to = to + (if b[to] == '\\' && c != '`' { 2 } else { 1 }) }
+    std.num.min(to + 1, b.len())
+}
+
+// ── Modules, packages and imports ──
+
+const MODULE: openez.re.Regex = openez.re.compile(r#"^module\s+["`]?([A-Za-z0-9][\w.\-~/]*)["`]?(?:\s|$)"#)
+
+/// Reads the `go.mod` of `dir` and of every directory above it.
+fn find_modules(mut r: Resolver, files: openez.resolve.Files, mut looked: Set<str>, dir: str) needs { std.sys.Fs } {
+    let at = if IGNORED.matches(dir) { "" } else { dir.clone() }
+    while looked.insert(at.clone()) {
+        if files.read(std.path.join(at, "go.mod")) is .Some(text) {
+            let name = ""
+            for raw in text.split("\n") {
+                let line = openez.text.trim(raw[..raw.find("//") ?? raw.len()])
+                if !line.starts_with("module") { continue }
+                if MODULE.exec(line, 0) is .Some(m) { name = m.get(line, 1).to_owned() }
+                break
+            }
+            r.modules.insert(at.clone(), name.clone())
+            if !name.is_empty() { r.module_dirs.push_entry(name, at.clone()) }
+        }
+        if at.is_empty() { return }
+        at = std.path.parent(at) ?? ""
+    }
+}
+
+fn declared(r: Resolver, dir: str) -> Vec<str> { r.packages.lookup_str(dir) ?? [] }
+
+/// The workspace directory of the package `path`, imported in `from`.
+fn package_dir(r: Resolver, from: str, path: str) -> Option<str> {
+    let own = from.clone()
+    while !own.is_empty() && !r.modules.contains_str(own) { own = std.path.parent(own) ?? "" }
+    // A `go.mod` that names no module cuts its files off from the modules around it.
+    if r.modules.contains_str(own) && r.modules.lookup_str(own) == .Some("") { return .None }
+    let module = path.clone()
+    while !module.is_empty() && !r.module_dirs.contains_str(module) { module = module[..module.rfind("/") ?? 0].clone() }
+    let dirs = r.module_dirs.lookup_str(module) ?? []
+    let dir = if dirs.len() == 1 { dirs[0].clone() } else if dirs.contains(own) { own } else { return .None }
+    let rest = path[module.len()..].trim_bytes({ b => b == '/' })
+    if !rest.is_empty() { dir = std.path.join(dir, rest) }
+    if IGNORED.matches(dir) || declared(r, dir).len() != 1 { .None } else { .Some(dir) }
+}
+
+const HEADER_END: openez.re.Regex = openez.re.compile(r#"^[ \t]*(?:func|type|var|const)\b"#, "m")
+const IMPORT: openez.re.Regex = openez.re.compile(r#"\bimport\s*(?:\(([^)]*)\)|([^\n]*))"#)
+const IMPORT_SPEC: openez.re.Regex = openez.re.compile(r#"^(?:(\S+)\s+)?["']([^"']+)"#)
+
+/// Alias, or nothing, and path of each import.
+fn imports(code: str) -> Vec<(str, str)> {
+    let header = match HEADER_END.exec(code, 0) { .Some(m) => code[..m.start], .None => code[..] }
+    let out: Vec<(str, str)> = []
+    for m in IMPORT.all(header) {
+        let lines = m.get(header, if m.has(1) { 1 } else { 2 }).to_owned().split("\n")
+        for raw in lines {
+            let line = openez.text.trim(raw)
+            if IMPORT_SPEC.exec(line, 0) is .Some(s) { out.push((s.get(line, 1).to_owned(), s.get(line, 2).to_owned())) }
+        }
+    }
+    out
+}
+
+fn bind_imports(mut r: Resolver, p: Parsed) {
+    for i in p.imports {
+        if i.0 == "_" || i.0 == "." { continue }
+        let target = package_dir(r, r.sources[p.at].dir, i.1)
+        if target is .Some(dir) {
+            let name = if i.0.is_empty() { declared(r, dir)[0].clone() } else { i.0.clone() }
+            let twice = r.sources[p.at].imports.contains_str(name)
+            r.sources[p.at].imports.insert(name, Import { dir: dir.clone(), twice })
+        } else {
+            r.sources[p.at].outside.insert(if i.0.is_empty() { outside_name(i.1) } else { i.0.clone() })
+        }
+    }
+}
+
+const VERSION: openez.re.Regex = openez.re.compile(r#"^v\d+$"#)
+const VERSION_END: openez.re.Regex = openez.re.compile(r#"\.v\d+$"#)
+const GO_AFFIX: openez.re.Regex = openez.re.compile(r#"^go-|[-.]go$"#)
+
+/// The likely package name of an import path: `gopkg.in/yaml.v3` → yaml, `github.com/x/go-kit/v2` → kit.
+fn outside_name(path: str) -> str {
+    let parts = path.split("/")
+    let last = parts[parts.len() - 1].clone()
+    if VERSION.matches(last) && parts.len() > 1 { last = parts[parts.len() - 2].clone() }
+    GO_AFFIX.replace(VERSION_END.replace(last) { m => "" }) { m => "" }.replace("-", "")
+}
+
+/// Indexes the functions and methods the parser found in a file.
+fn add_symbols(mut r: Resolver, files: openez.resolve.Files, at: u64, s: Source) {
+    let path = files.list[at].path
+    let list = files.list[at].code.symbols
+    for i in 0..list.len() {
+        let name = list[i].name
+        let t = openez.resolve.Target { file: at, name: name.clone() }
+        let colons = name.find("::") ?? 0
+        if colons > 0 {
+            let method = name[colons + 2..].clone()
+            openez.resolve.add_unique(mut r.methods, "${s.dir} ${owner(name)} $method", t.clone())
+            if !TEST_DATA.matches(path) { openez.resolve.add_unique(mut r.methods_by_name, method, t) }
+        } else if list[i].kind == "function" && files.symbol(at, name) == .Some(i) {
+            let key = "${s.dir} ${s.package} $name"
+            if path.ends_with("_test.go") { openez.resolve.add_unique(mut r.test_functions, key, t) } else { openez.resolve.add_unique(mut r.functions, key, t) }
+        }
+    }
+}
+
+/// `Stack[T]::Push` → `Stack`
+fn owner(name: str) -> str {
+    let owner = name[..name.find("::") ?? 0]
+    owner[..owner.find("[") ?? owner.len()].clone()
+}
+
+// ── Functions, their parameters and variables ──
+
+const FUNC: openez.re.Regex = openez.re.compile(r#"\bfunc\s*(\([^)]*\))?\s*([A-Za-z_]\w*)\s*(?:\(|\[)"#)
+const FUNC_LITERAL: openez.re.Regex = openez.re.compile(r#"\bfunc\s*\("#)
+const GAP: openez.re.Regex = openez.re.compile(r#"[^\S\n]*"#)
+const TO_BODY: openez.re.Regex = openez.re.compile(r#"[^\S\n]*[\w*\[\],.]*[^\S\n]*\{"#)
+const RESULT: openez.re.Regex = openez.re.compile(r#"[ \t]*([\w*\[\].]+)[ \t]*\{"#)
+
+/// The functions of `t`. What they name goes into `s`.
+fn functions(t: str, mut s: Source) -> Vec<Func> {
+    let out: Vec<Func> = []
+    for m in FUNC.all(t) {
+        let open = m.end - 1
+        if t.byte(open) == '[' { open = openez.text.skip_space(t, (openez.resolve.close_of(t, open) ?? t.len() - 1) + 1) }
+        if open >= t.len() || t.byte(open) != '(' { continue }
+        let .Some(close) = openez.resolve.close_of(t, open) else { continue }
+        let results: str = ""
+        let result: str = ""
+        let body: u64 = 0
+        let next = match GAP.here(t, close + 1) { .Some(g) => g.end, .None => close + 1 }
+        if next < t.len() && t.byte(next) == '(' {
+            let .Some(end) = openez.resolve.close_of(t, next) else { continue }
+            results = t[next + 1..end].clone()
+            body = openez.text.skip_space(t, end + 1)
+            let words = std.text.split_whitespace(openez.resolve.split_top(results, ',', false)[0])
+            if words.len() > 1 { words.drop_front(1) }
+            result = std.text.join(words, " ")
+        } else {
+            let .Some(b) = TO_BODY.here(t, close + 1) else { continue }
+            body = b.end - 1
+            if RESULT.here(t, close + 1) is .Some(w) { result = w.get(t, 1).to_owned() }
+        }
+        if body >= t.len() || t.byte(body) != '{' { continue }
+        let .Some(end) = openez.resolve.close_of(t, body) else { continue }
+        let receiver = openez.go.receiver(m.get(t, 1).to_owned())
+        let of = openez.go.receiver_type(receiver)
+        let f = Func { caller: if of.is_empty() { m.get(t, 2).to_owned() } else { "$of::${m.get(t, 2)}" }, from: body, to: end, names: Set.new(), result }
+        parameters(receiver, mut s, mut f)
+        hide(mut s, f, openez.go.receiver_name(receiver))
+        parameters(t[open + 1..close], mut s, mut f)
+        parameters(results, mut s, mut f)
+        variables(t[body..end], mut s, mut f)
+        out.push(f)
+    }
+    // Calls inside a function literal count for the function around it, and so do its parameters.
+    let f: u64 = 0
+    for m in FUNC_LITERAL.all(t) {
+        while f < out.len() && out[f].to <= m.start { f = f + 1 }
+        if f == out.len() { break }
+        if out[f].from >= m.start { continue }
+        if openez.resolve.close_of(t, m.end - 1) is .Some(close) { parameters(t[m.end..close], mut s, mut out[f]) }
+    }
+    out
+}
+
+/// `name` is a variable in `f`, so it stands for no package or function there.
+fn hide(mut s: Source, f: Func, name: str) { let _ = s.locals.insert("${f.caller} $name") }
+
+fn give(mut s: Source, mut f: Func, name: str, how: How, text: str) {
+    s.given.push_entry("${f.caller} $name", Given { how, text: text.clone() })
+    let _ = f.names.insert(name.clone())
+}
+
+const PARAMETER: openez.re.Regex = openez.re.compile(r#"^([A-Za-z_]\w*)\s+(\S[\s\S]*)$"#)
+
+/// The names a parameter list `a, b int, c *T` declares.
+fn parameters(list: str, mut s: Source, mut f: Func) {
+    let parts = openez.resolve.split_top(list, ',', false)
+    let waiting: Vec<str> = []
+    for i in 0..parts.len() {
+        let p = openez.text.trim(parts[i])
+        if p.is_empty() { continue }
+        if PARAMETER.exec(p, 0) is .Some(m) {
+            let of = m.get(p, 2).to_owned()
+            waiting.push(m.get(p, 1).to_owned())
+            for name in waiting { give(mut s, mut f, name, .Type, of) }
+            waiting.clear()
+        } else if openez.text.is_identifier(p) { waiting.push(p.clone()) } else { waiting.clear() }
+
+        // The TypeScript engine finds hidden names separately, and of `a, b, c int` it misses `a`.
+        let pieces = p.split(",")
+        let last = pieces.pop() ?? ""
+        if pieces.is_empty() {
+            let typed = before_type(p)
+            for name in typed { hide(mut s, f, name) }
+            if typed.is_empty() && i + 1 < parts.len() && !before_type(parts[i + 1]).is_empty() { hide(mut s, f, p) }
+            continue
+        }
+        for name in pieces { hide(mut s, f, openez.text.trim(name)) }
+        let words = std.text.split_whitespace(last)
+        if words.len() > 1 { hide(mut s, f, words[0]) }
+    }
+}
+
+/// `a b chan int` → a, b, chan
+fn before_type(part: str) -> Vec<str> {
+    let words = std.text.split_whitespace(part)
+    let _ = words.pop() ?? ""
+    [name.clone() for name in std.text.join(words, ",").split(",") if openez.text.is_identifier(name)]
+}
+
+/// Names a statement declares.
+const HIDING: Vec<openez.re.Regex> = [
+    openez.re.compile(r#"[;{}\n]\s*(?:if\s+|for\s+|switch\s+|else\s+|case\s+|go\s+|defer\s+|return\s+)?([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*:="#),
+    openez.re.compile(r#"[;{}\n]\s*(?:var|const)\s+(?:\(\s*)?([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)"#),
+    openez.re.compile(r#"\bfor\s+([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*(?::=|=)\s*range\b"#),
+]
+const HIDING_GROUP: openez.re.Regex = openez.re.compile(r#"[;{}\n]\s*(?:var|const)\s*\(([^)]*)\)"#)
+const FIRST_NAME: openez.re.Regex = openez.re.compile(r#"^[ \t]*([A-Za-z_]\w*)"#)
+const SHORT: openez.re.Regex = openez.re.compile(r#"[;{}\n][ \t]*(?:if[ \t]+|switch[ \t]+|else[ \t]+if[ \t]+)?([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)*)[ \t]*:=[ \t]*([^\n]*)"#)
+const RANGE: openez.re.Regex = openez.re.compile(r#"^range\b"#)
+const VAR: openez.re.Regex = openez.re.compile(r#"[;{}\n][ \t]*var[ \t]+([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)*)[ \t]*([^\n;]*)"#)
+const VAR_GROUP: openez.re.Regex = openez.re.compile(r#"[;{}\n][ \t]*var[ \t]*\(([^)]*)\)"#)
+const VAR_LINE: openez.re.Regex = openez.re.compile(r#"^[ \t]*([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)*)[ \t]*(.*)$"#)
+
+/// The variables of a function body, which starts with its `{`.
+fn variables(t: str, mut s: Source, mut f: Func) {
+    for r in HIDING {
+        for m in r.all(t) {
+            let list = names(m.get(t, 1))
+            for name in list { hide(mut s, f, name) }
+        }
+    }
+    for m in HIDING_GROUP.all(t) {
+        let lines = m.get(t, 1).to_owned().split("\n")
+        for line in lines { if FIRST_NAME.exec(line, 0) is .Some(n) { hide(mut s, f, n.get(line, 1)) } }
+    }
+    for m in SHORT.all(t) {
+        let right = m.get(t, 2)
+        if !RANGE.matches(right) { assign(mut s, mut f, m.get(t, 1), openez.resolve.split_top(right, ';', false)[0]) }
+    }
+    for m in VAR.all(t) { declare(mut s, mut f, m.get(t, 1), m.get(t, 2)) }
+    for m in VAR_GROUP.all(t) {
+        let lines = m.get(t, 1).to_owned().split("\n")
+        for line in lines { if VAR_LINE.exec(line, 0) is .Some(v) { declare(mut s, mut f, v.get(line, 1), v.get(line, 2)) } }
+    }
+}
+
+/// `a, b` → a, b
+fn names(list: str) -> Vec<str> { [openez.text.trim(name) for name in list.split(",")] }
+
+/// `var list rest`, where `rest` is `T`, `T = values` or `= values`.
+fn declare(mut s: Source, mut f: Func, list: str, rest: str) {
+    let equals = rest.find("=") ?? rest.len()
+    let of = openez.text.trim(rest[..equals])
+    if !of.is_empty() { for name in names(list) { give(mut s, mut f, name, .Type, of) } }
+    else if equals < rest.len() { assign(mut s, mut f, list, rest[equals + 1..]) }
+}
+
+fn assign(mut s: Source, mut f: Func, list: str, right: str) {
+    let left = names(list)
+    let values = openez.resolve.split_top(right, ',', false)
+    if left.len() == values.len() { for i in 0..left.len() { give(mut s, mut f, left[i], .Value, values[i]) } }
+    else if values.len() == 1 { give(mut s, mut f, left[0], .First, values[0]) }
+}
+
+// ── Declared types ──
+
+const TYPE: openez.re.Regex = openez.re.compile(r#"^[ \t]*(?:type[ \t]+)?([A-Za-z_]\w*)(?:\[[^\]\n]*\])?[ \t]+(struct|interface)[ \t]*\{"#, "m")
+const OTHER_TYPE: openez.re.Regex = openez.re.compile(r#"^[ \t]*type[ \t]+([A-Za-z_]\w*)"#, "m")
+const FIELD: openez.re.Regex = openez.re.compile(r#"^([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s+(\S.*)$"#)
+const EMBEDDED: openez.re.Regex = openez.re.compile(r#"^\*?[A-Za-z_][\w.]*$"#)
+
+/// Adds the types of a file and the first result of its functions.
+fn declarations(mut r: Resolver, p: Parsed) {
+    let dir = r.sources[p.at].dir.clone()
+    for m in TYPE.all(p.text) {
+        let i = r.types.ensure("$dir ${m.get(p.text, 1)}", Decl {})
+        if m.get(p.text, 2) == "interface" { r.types.with_value_mut(i) { mut d => d.interface = true }; continue }
+        let .Some(end) = openez.resolve.close_of(p.text, m.end - 1) else { continue }
+        let fields: Map<str, Written> = Map.new()
+        let embedded: Vec<Written> = []
+        let lines = p.text[m.end..end].clone().replace(";", "\n").split("\n")
+        for raw in lines {
+            let line = openez.text.trim(raw)
+            if FIELD.exec(line, 0) is .Some(f) {
+                let w = Written { text: f.get(line, 2).to_owned(), file: p.at }
+                let list = names(f.get(line, 1))
+                for name in list { fields.insert(name.clone(), w.clone()) }
+            } else if EMBEDDED.matches(line) {
+                let w = Written { text: line.clone(), file: p.at }
+                embedded.push(w.clone())
+                fields.insert(line[line.rfind(".") ?? line.rfind("*") ?? 0..].trim_bytes({ b => b == '.' || b == '*' }), w)
+            }
+        }
+        r.types.with_value_mut(i) { mut d => d.fields = fields.clone(); d.embedded = embedded.clone() }
+    }
+    for m in OTHER_TYPE.all(p.text) { let _ = r.types.ensure("$dir ${m.get(p.text, 1)}", Decl {}) }
+    for f in p.funcs {
+        if !f.caller.contains("::") { openez.resolve.add_unique(mut r.results, "$dir ${f.caller}", Written { text: f.result.clone(), file: p.at }) }
+    }
+}
+
+const BUILTIN: str = " bool byte complex64 complex128 error float32 float64 int int8 int16 int32 int64 rune string uint uint8 uint16 uint32 uint64 uintptr any "
+const TYPE_ARGUMENTS: openez.re.Regex = openez.re.compile(r#"\[[^\]]*\]$"#)
+
+/// The type written `*T`, `pkg.T` or `T[K]` in file `at`.
+fn written(r: Resolver, at: u64, text: str) -> Type {
+    let t = openez.text.trim(text)
+    t = openez.text.trim(TYPE_ARGUMENTS.replace(t[t.skip_bytes(0) { b => b == '*' || b == '&' }..]) { m => "" })
+    let s = r.sources[at]
+    let dot = t.find(".") ?? t.len()
+    if !openez.text.is_identifier(t[..dot]) { return .Unknown }
+    if dot < t.len() {
+        if !openez.text.is_identifier(t[dot + 1..]) { return .Unknown }
+        let .Some(i) = s.imports.get_view_str(t[..dot]) else { return .Outside }
+        return if i.twice { .Unknown } else { .Of { dir: i.dir.clone(), name: t[dot + 1..].clone() } }
+    }
+    if openez.text.listed(BUILTIN, t) { return .Outside }
+    if r.types.contains_str("${s.dir} $t") { .Of { dir: s.dir.clone(), name: t } } else { .Unknown }
+}
+
+/// The type of what `name` is given in function `caller`.
+fn given(r: Resolver, at: u64, caller: str, name: str, depth: u64) -> Type {
+    let out: Type = .Unknown
+    let unknown = false
+    for g in r.sources[at].given.lookup_str("$caller $name") ?? [] {
+        let t = if g.how == .Type { written(r, at, g.text) } else { value(r, at, caller, g.text, depth + 1, g.how == .First) }
+        if t == .Unknown { unknown = true } else if t == .Mixed { return .Mixed } else if out == .Unknown { out = t } else if out != t { return .Mixed }
+    }
+    // One known type beside unknown ones could be a different one.
+    if unknown && out is .Of { .. } { .Mixed } else { out }
+}
+
+/// The type of `field` in the struct `of` or in one it embeds.
+fn field(r: Resolver, dir: str, of: str, name: str, depth: u64) -> Type {
+    let .Some(d) = r.types.get_view_str("$dir $of") else { return .Unknown }
+    if d.fields.get_view_str(name) is .Some(w) { return written(r, w.file, w.text) }
+    if depth == 3 { return .Unknown }
+    for e in d.embedded {
+        if written(r, e.file, e.text) is .Of { dir: inner, name: of } {
+            let t = field(r, inner, of, name, depth + 1)
+            if t != .Unknown { return t }
+        }
+    }
+    .Unknown
+}
+
+fn result(r: Resolver, dir: str, name: str) -> Type {
+    let .Some(w) = r.results.lookup_str("$dir $name") ?? .None else { return .Unknown }
+    written(r, w.file, w.text)
+}
+
+const TYPED: Vec<openez.re.Regex> = [
+    openez.re.compile(r#"^&?((?:[A-Za-z_]\w*\.)?[A-Za-z_]\w*)(?:\[[^\]]*\])?\s*\{"#),
+    openez.re.compile(r#"^new\(\s*([\w.*]+(?:\[[^\]]*\])?)\s*\)$"#),
+    openez.re.compile(r#"\.\(\s*(\*?[A-Za-z_][\w.]*)\s*\)$"#),
+]
+const CALL: openez.re.Regex = openez.re.compile(r#"^(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*)(?:\[[^\]]*\])?\("#)
+
+/// The type of an expression in function `caller`. With `first` it gives several values and the first one counts.
+fn value(r: Resolver, at: u64, caller: str, text: str, depth: u64, first: bool) -> Type {
+    let e = openez.text.trim(text)
+    if depth > 4 || e.is_empty() { return .Unknown }
+    if openez.text.all_bytes(e, { b => openez.text.is_word(b) || b == '.' }) {
+        let dot = e.rfind(".") ?? 0
+        if first || !openez.text.is_identifier(e[if dot > 0 { dot + 1 } else { 0 }..]) { return .Unknown }
+        if dot == 0 { return given(r, at, caller, e, depth) }
+        return match value(r, at, caller, e[..dot], depth + 1, false) {
+            .Of { dir, name } => field(r, dir, name, e[dot + 1..], 0),
+            .Outside => .Outside,
+            .Unknown | .Mixed => .Unknown,
+        }
+    }
+    for shape in TYPED { if shape.exec(e, 0) is .Some(m) { return written(r, at, m.get(e, 1)) } }
+    let .Some(m) = CALL.exec(e, 0) else { return .Unknown }
+    if openez.resolve.close_of(e, m.end - 1) != .Some(e.len() - 1) { return .Unknown }
+    let s = r.sources[at]
+    let package = m.get(e, 1)
+    let name = m.get(e, 2)
+    if package.is_empty() { return if openez.text.listed(BUILTIN, name) { .Outside } else { result(r, s.dir, name) } }
+    if s.locals.contains_str("$caller $package") { return .Unknown }
+    if s.imports.get_view_str(package) is .Some(i) { if !i.twice { return result(r, i.dir, name) } }
+    if s.outside.contains_str(package) { .Outside } else { .Unknown }
+}
+
+// ── Types from outside the workspace ──
+
+/// Struct fields of an outside type, keyed by directory and name.
+fn outside_fields(r: Resolver) -> Set<str> {
+    let out = Set.new<str>()
+    for i in 0..r.types.len() {
+        let key = r.types.keys_view()[i]
+        let fields = r.types.values_view()[i].fields
+        for f in 0..fields.len() {
+            let w = fields.values_view()[f]
+            if written(r, w.file, w.text) == .Outside { out.insert("${key[..key.rfind(" ") ?? 0]} ${fields.keys_view()[f]}") }
+        }
+    }
+    out
+}
+
+const MEMBER_CALL: openez.re.Regex = openez.re.compile(r#"\.([A-Za-z_]\w*)\s*\("#)
+
+/// Adds the methods `f` calls on a name of an outside type (`w.Flush()`) or on such a field (`s.w.Flush()`).
+fn outside_calls(r: Resolver, p: Parsed, f: Func, fields: Set<str>, mut out: Set<str>) {
+    let body = p.text[f.from..f.to]
+    let b = openez.text.as_bytes(body)
+    let known: Map<str, bool> = Map.new()
+    for m in MEMBER_CALL.all(body) {
+        let from = m.start
+        while from > 0 && openez.text.is_word(b[from - 1]) { from = from - 1 }
+        let name = body[from..m.start]
+        let outside = from > 0 && b[from - 1] == '.' && fields.contains_str("${r.sources[p.at].dir} $name")
+        if !outside && f.names.contains_str(name) {
+            if !known.contains_str(name) { known.insert(name.clone(), given(r, p.at, f.caller, name, 0) == .Outside) }
+            outside = known.lookup_str(name) == .Some(true)
+        }
+        if outside { out.insert(m.get(body, 1).to_owned()) }
+    }
+}
+
+// ── Calls ──
+
+/// The symbols `call`, made in file `from`, may reach; none when that is not certain.
+pub fn Resolver.targets(mut r: Resolver, files: openez.resolve.Files, from: u64, call: openez.code.Call) -> Vec<openez.resolve.Target> needs { std.sys.Fs } {
+    if reach(r, files, from, call) is .Some(t) { [t] } else { [] }
+}
+
+fn reach(r: Resolver, files: openez.resolve.Files, from: u64, call: openez.code.Call) -> Option<openez.resolve.Target> {
+    let s = r.sources[from]
+    let name = call.callee
+    if s.package.is_empty() { return .None }
+    if name.contains("::") {
+        if !files.all(from, name).is_empty() { return .Some(openez.resolve.Target { file: from, name: name.clone() }) }
+        return method(r, s.dir, owner(name), name[(name.find("::") ?? 0) + 2..], 0)
+    }
+    if !name.contains(".") {
+        if s.locals.contains_str("${call.caller} $name") { return .None }
+        let key = "${s.dir} ${s.package} $name"
+        return match (r.functions.lookup_str(key), r.test_functions.lookup_str(key)) {
+            (.Some(only), .None) | (.None, .Some(only)) => only,
+            _ => .None,
+        }
+    }
+    let dot = name.rfind(".") ?? 0
+    let receiver = name[..dot]
+    let member = name[dot + 1..]
+    if !openez.text.all_bytes(member, { b => openez.text.is_word(b) || b >= 128 }) { return .None }
+    let hidden = s.locals.contains_str("${call.caller} $receiver")
+    if s.imports.get_view_str(receiver) is .Some(i) {
+        if i.twice || (!hidden && !exported(member)) { return .None }
+        if !hidden { return r.functions.lookup_str("${i.dir} ${declared(r, i.dir)[0]} $member") ?? .None }
+    } else if s.outside.contains_str(receiver) && !hidden { return .None }
+    value_method(r, files, from, call.caller, receiver, member)
+}
+
+/// The name starts with a capital letter of any script.
+fn exported(name: str) -> bool {
+    let c = std.text.decode_char(name, 0).c
+    std.text.lower_char(std.text.Char(c)) != c
+}
+
+/// Method `name` of a workspace type, or of a type it embeds.
+fn method(r: Resolver, dir: str, of: str, name: str, depth: u64) -> Option<openez.resolve.Target> {
+    if r.methods.lookup_str("$dir $of $name") is .Some(only) { return only }
+    let .Some(d) = r.types.get_view_str("$dir $of") else { return .None }
+    if depth == 2 { return .None }
+    let found: Option<openez.resolve.Target> = .None
+    for e in d.embedded {
+        let .Of { dir: inner, name: of } = written(r, e.file, e.text) else { continue }
+        let hit = method(r, inner, of, name, depth + 1)
+        if hit is .None { continue }
+        if found is .Some(_) && found != hit { return .None }
+        found = hit
+    }
+    found
+}
+
+const TWO_WORDS: openez.re.Regex = openez.re.compile("[a-z0-9][A-Z]")
+
+/// `x.M()` on a value. Its type decides. When that is unknown, or an interface, the one method of that name in the
+/// workspace is taken if the name is telling, no outside type is called with it, and the file can see its package.
+fn value_method(r: Resolver, files: openez.resolve.Files, from: u64, caller: str, receiver: str, member: str) -> Option<openez.resolve.Target> {
+    let s = r.sources[from]
+    let start = openez.text.trim(receiver)
+    let root = start[..start.skip_bytes(0, openez.text.is_word)]
+    let package = !receiver.contains("(") && (s.imports.contains_str(root) || s.outside.contains_str(root)) && !s.locals.contains_str("$caller $root")
+    match if package { Type.Unknown } else { value(r, from, caller, receiver, 0, false) } {
+        .Of { dir, name } => {
+            let hit = method(r, dir, name, member, 0)
+            if hit is .Some(_) { return hit }
+            let .Some(d) = r.types.get_view_str("$dir $name") else { return .None }
+            if !d.interface { return .None }
+        }
+        .Outside | .Mixed => return .None,
+        .Unknown => {}
+    }
+    if openez.text.js_len(member) < 8 || !TWO_WORDS.matches(member) || r.outside_methods.contains_str(member) { return .None }
+    let .Some(t) = r.methods_by_name.lookup_str(member) ?? .None else { return .None }
+    let path = files.list[t.file].path
+    if path.ends_with("_test.go") && !files.list[from].path.ends_with("_test.go") { return .None }
+    let dir = std.path.parent(path) ?? ""
+    if dir == s.dir || (exported(member) && s.imports.values_view().any { i => i.dir == dir }) { .Some(t) } else { .None }
+}
+
+/// Go imports name packages, not files.
+pub fn Resolver.import(mut r: Resolver, files: openez.resolve.Files, from: u64, path: str) -> Option<u64> needs { std.sys.Fs } { .None }

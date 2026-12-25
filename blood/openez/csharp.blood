@@ -1,0 +1,141 @@
+/// C#.
+namespace openez.csharp
+
+pub fn rule(kind: str) -> Option<openez.walk.Rule> {
+    match kind {
+        "file_scoped_namespace_declaration" | "namespace_declaration" => openez.walk.Rule.symbol("namespace", false),
+        "class_declaration" => openez.walk.Rule.symbol("class", true),
+        "struct_declaration" => openez.walk.Rule.symbol("struct", true),
+        "interface_declaration" => openez.walk.Rule.symbol("interface", true),
+        "record_declaration" => openez.walk.Rule.symbol("record", true),
+        "enum_declaration" => openez.walk.Rule.symbol("enum", true),
+        "delegate_declaration" => openez.walk.Rule.symbol("delegate", false),
+        "method_declaration" => openez.walk.Rule.symbol("method", true),
+        "constructor_declaration" => openez.walk.Rule.symbol("constructor", true),
+        "destructor_declaration" => openez.walk.Rule.symbol("destructor", true),
+        "property_declaration" => openez.walk.Rule.symbol("property", false),
+        "enum_member_declaration" | "variable_declarator" => openez.walk.Rule.symbol("field", false),
+        _ => .None,
+    }
+}
+
+fn is_namespace(kind: str) -> bool { kind == "namespace_declaration" || kind == "file_scoped_namespace_declaration" }
+
+pub fn name(t: openez.tree.Tree, n: u64) -> Option<str> {
+    if is_namespace(t.kind(n)) { return namespace_name(t, n) }
+    // Locals are declared the same way as fields.
+    if t.kind(n) == "variable_declarator" && !t.is(t.parent(t.parent(n)), "field_declaration") { return .None }
+    openez.walk.field_name(t, n, "name")
+}
+
+/// `A.B` for `namespace B` inside `namespace A`.
+fn namespace_name(t: openez.tree.Tree, n: u64) -> Option<str> {
+    let f = t.field(n, "name")
+    if f == openez.tree.NONE { return .None }
+    let full = t.code(f).to_owned()
+    let p = t.parent(n)
+    while p != openez.tree.NONE {
+        let f = if is_namespace(t.kind(p)) { t.field(p, "name") } else { openez.tree.NONE }
+        if f != openez.tree.NONE { full = "${t.code(f)}.$full" }
+        p = t.parent(p)
+    }
+    .Some(full)
+}
+
+pub fn has_modifier(t: openez.tree.Tree, n: u64, modifier: str) -> bool {
+    for m in t.children(n) { if t.kind(m) == "modifier" && t.code(m) == modifier { return true } }
+    false
+}
+
+/// `using static` reaches static methods only, so they have a kind of their own.
+pub fn symbol_kind(t: openez.tree.Tree, n: u64, base: str) -> str {
+    if t.kind(n) == "method_declaration" && has_modifier(t, n, "static") { "static_method" } else { base.clone() }
+}
+
+/// `A.B@12`: a namespace declaration by name and line, with `#1`, `#2`.. for the next ones of that name on that line.
+fn scope_key(t: openez.tree.Tree, n: u64) -> str {
+    let .Some(name) = namespace_name(t, n) else { return "" }
+    let line = t.first_line(n)
+    let earlier: u64 = 0
+    let i = n
+    while i > 0 && t.first_line(i - 1) == line {
+        i = i - 1
+        if is_namespace(t.kind(i)) && t.from(i) < t.from(n) && namespace_name(t, i) is .Some(other) && other == name { earlier = earlier + 1 }
+    }
+    if earlier == 0 { "$name@$line" } else { "$name@$line#$earlier" }
+}
+
+/// The key of the namespace around `n`. `known` keeps it by namespace; past the last node, by outermost node that may
+/// follow a `namespace A;`.
+pub fn scope_around(t: openez.tree.Tree, n: u64, mut known: Map<u64, str>) -> str {
+    let at = n
+    let p = t.parent(n)
+    while p != openez.tree.NONE && !is_namespace(t.kind(p)) && t.kind(p) != "compilation_unit" { at = p; p = t.parent(p) }
+    if p == openez.tree.NONE { return "" }
+    let on_top = t.kind(p) == "compilation_unit"
+    let slot = if on_top { t.len() + at } else { p }
+    if known.lookup(slot) is .Some(key) { return key }
+    let space = if on_top { openez.tree.NONE } else { p }
+    if on_top { for k in t.children(p) { if k < at && t.kind(k) == "file_scoped_namespace_declaration" { space = k } } }
+    let key = if space == openez.tree.NONE { "" } else { scope_key(t, space) }
+    known.insert(slot, key.clone())
+    key
+}
+
+/// The whole `using` as written; one that holds in a single namespace has that namespace's key in front.
+pub fn imports(t: openez.tree.Tree, n: u64, mut out: Vec<str>) {
+    let scope: str = ""
+    let p = t.parent(n)
+    if t.is(p, "declaration_list") && !t.is(t.parent(p), "namespace_declaration") { return }
+    if t.is(p, "declaration_list") || t.is(p, "compilation_unit") { scope = scope_around(t, n, mut Map.new()) }
+    out.push(if scope.is_empty() { t.code(n).to_owned() } else { "$scope\0${t.code(n)}" })
+}
+
+const OWN: str = " if for foreach while switch catch using lock fixed return throw goto checked unchecked sizeof typeof nameof default new delegate stackalloc "
+
+pub fn normalize(raw: str) -> str { openez.receivers.path(raw) }
+
+pub fn ignored(name: str) -> bool { openez.text.listed(OWN, name) }
+
+pub fn params(t: openez.tree.Tree, n: u64) -> Option<(i64, i64)> {
+    if !openez.text.listed(" method_declaration constructor_declaration destructor_declaration delegate_declaration ", t.kind(n)) { return .None }
+    let list = t.field(n, "parameters")
+    if list == openez.tree.NONE { return .None }
+    let least: i64 = 0
+    let most: i64 = 0
+    let any = false
+    let extension = false
+    for p in t.parts(list) {
+        // `params int[] rest` stands in the list itself.
+        if t.kind(p) == "params" { any = true }
+        if t.kind(p) != "parameter" { continue }
+        if has_modifier(t, p, "this") { extension = true }
+        most = most + 1
+        least = least + 1
+        for k in t.parts(p) { if t.kind(k) == "=" { least = least - 1 } }
+    }
+    if extension && least > 0 { least = least - 1 }
+    .Some((least, if any { -1 } else { most }))
+}
+
+fn is_blank(b: u8) -> bool { b == ' ' || b == '\t' }
+
+/// Blanks `#if`, `#elif`, `#else` and `#endif` lines, keeping the length, so the code of every branch is read.
+pub fn blank_directives(text: str) -> str {
+    if !text.contains("#") { return text.clone() }
+    let out: str = ""
+    let lines = text.split("\n")
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if i > 0 { out.push("\n") }
+        let at = line.skip_bytes(0, is_blank)
+        let directive = false
+        if at < line.len() && line.byte(at) == '#' {
+            let from = line.skip_bytes(at + 1, is_blank)
+            let word = line[from..line.skip_bytes(from, openez.text.is_word)]
+            directive = word == "if" || word == "elif" || word == "else" || word == "endif"
+        }
+        if directive { out.push(line[..at]); out.push(std.text.repeat(" ", line.len() - at)) } else { out.push(line) }
+    }
+    out
+}

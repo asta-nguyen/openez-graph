@@ -1,0 +1,613 @@
+/// Rust calls: paths are walked through crates, `mod` declarations and `use`. A method on a value
+/// is placed by the type the source gives it, else only by a name that is long and unique.
+namespace openez.resolve_rust
+
+struct Crate {
+    dir: str,
+    /// As other crates `use` it, and as they list it in `Cargo.toml`.
+    name: str = "",
+    package: str = "",
+    lib: str = "src/lib.rs",
+    /// Dependencies in this workspace.
+    needs: Set<str>,
+    root: Option<u64> = .None,
+}
+
+/// A file as a module of a crate.
+struct Module { file: u64, crate: u64, parent: Option<u64>, children: Map<str, u64> }
+
+/// The fields of a struct with their types, and its own type parameters.
+struct Fields { types: Map<str, str>, generics: Set<str> }
+
+struct Text { text: str, lines: Vec<u64> }
+
+/// Where a path leads.
+enum Place { Module(u64), Item(u64, str) }
+
+pub struct Resolver {
+    crates: Vec<Crate>,
+    /// Per file.
+    crate_of: Vec<Option<u64>>,
+    modules_of: Vec<Vec<u64>>,
+    uses: Vec<Map<str, Vec<str>>>,
+    globs: Set<u64>,
+    modules: Vec<Module>,
+    /// Library roots by crate name; `.None` when two crates share it.
+    libraries: Map<str, Option<u64>>,
+    /// Members by their own name and by `Type::name`; free functions by crate and name.
+    methods: Map<str, Vec<openez.resolve.Target>>,
+    labels: Map<str, Vec<openez.resolve.Target>>,
+    functions: Map<str, Vec<openez.resolve.Target>>,
+    types: Set<str>,
+    fields: Map<str, Option<Fields>>,
+    texts: Map<u64, Text>,
+    bodies: Map<str, str>,
+    /// Names of methods called on types from outside the workspace.
+    outside: Option<Set<str>>,
+}
+
+const ROOT: openez.re.Regex = openez.re.compile(r#"^src/(?:main\.rs|bin/[^/]+\.rs|bin/[^/]+/main\.rs)$"#)
+
+pub fn new(files: openez.resolve.Files) -> Resolver needs { std.sys.Fs } {
+    let r = Resolver { crates: crates(files), crate_of: [], modules_of: [], uses: [], globs: Set.new(), modules: [], libraries: Map.new(), methods: Map.new(), labels: Map.new(), functions: Map.new(), types: Set.new(), fields: Map.new(), texts: Map.new(), bodies: Map.new(), outside: .None }
+    for i in 0..files.list.len() {
+        r.modules_of.push([])
+        r.uses.push(Map.new())
+        r.crate_of.push(.None)
+        if files.list[i].language != "rust" { continue }
+        let path = files.list[i].path
+        for k in 0..r.crates.len() { if within(path, r.crates[k].dir) { r.crate_of[i] = .Some(k); break } }
+        for raw in files.list[i].code.imports {
+            if raw.contains("*") { let _ = r.globs.insert(i) }
+            use_tree(mut r.uses[i], raw)
+        }
+        for s in files.list[i].code.symbols { r.add_symbol(i, s) }
+    }
+    r.find_roots(files)
+    let at: u64 = 0
+    let seen = Set.new<str>()
+    while at < r.modules.len() {
+        if seen.insert("${r.modules[at].crate} ${r.modules[at].file}") { r.find_children(files, at) }
+        at = at + 1
+    }
+    r
+}
+
+fn within(path: str, dir: str) -> bool { dir.is_empty() || path.starts_with("$dir/") }
+
+fn Resolver.add_symbol(mut r: Resolver, file: u64, s: openez.code.Symbol) {
+    let here = openez.resolve.Target { file, name: s.name.clone() }
+    if s.name.contains("::") {
+        // Any member counts, so a name a trait or another type also declares stays ambiguous.
+        r.methods.push_entry(openez.resolve.after(s.name, "::"), here.clone())
+        r.labels.push_entry(s.name.clone(), here)
+        return
+    }
+    if openez.text.listed(" class struct enum trait type interface ", s.kind) { let _ = r.types.insert(s.name.clone()) }
+    if s.kind == "function" { if r.crate_of[file] is .Some(c) { r.functions.push_entry("$c ${s.name}", here) } }
+}
+
+// ── Crates ──
+
+const HEADER: openez.re.Regex = openez.re.compile(r#"^\s*\[([^\]]+)\]\s*$"#)
+const VALUE: openez.re.Regex = openez.re.compile(r#"^\s*([\w-]+)\s*=\s*"([^"]+)""#)
+const DEPENDENCY: openez.re.Regex = openez.re.compile(r#"^\s*([\w-]+)\s*(\.[\w.]+)?\s*=(.*)$"#)
+const DEPENDENCIES: openez.re.Regex = openez.re.compile(r#"(?:^|\.)(?:dev-|build-)?dependencies$"#)
+const PATH: openez.re.Regex = openez.re.compile(r#"\bpath\s*="#)
+const WORKSPACE: openez.re.Regex = openez.re.compile(r#"^\.workspace\b|\bworkspace\s*=\s*true"#)
+
+/// The crates of the workspace, those in the deepest folders first.
+fn crates(files: openez.resolve.Files) -> Vec<Crate> needs { std.sys.Fs } {
+    let out: Vec<Crate> = []
+    let wanted: Vec<Vec<str>> = []
+    // Dependencies the workspace table gives a path; a crate names them with `x.workspace = true`.
+    let shared = Set.new<str>()
+    for f in files.list {
+        if openez.resolve.after(f.path, "/") != "Cargo.toml" { continue }
+        let c = Crate { dir: openez.resolve.before(f.path, "/"), needs: Set.new() }
+        let list: Vec<str> = []
+        if files.read(f.path) is .Some(toml) { read_cargo(toml, mut c, mut list, mut shared) }
+        out.push(c)
+        wanted.push(list)
+    }
+    for i in 0..out.len() { for name in wanted[i] { if shared.contains_str(name) { let _ = out[i].needs.insert(name.clone()) } } }
+    out.sort_by({ a, b => b.dir.len().cmp(a.dir.len()) })
+    out
+}
+
+fn dashless(name: str) -> str { name.replace("-", "_") }
+
+/// A crate or registry dependency that only shares its name with a workspace crate stays outside:
+/// `needs` gets those with a path, `wanted` those the workspace table decides.
+fn read_cargo(toml: str, mut c: Crate, mut wanted: Vec<str>, mut shared: Set<str>) {
+    let section = ""
+    let dependency = ""
+    let library = ""
+    for line in toml.split("\n") {
+        if HEADER.exec(line, 0) is .Some(m) {
+            section = openez.text.trim(m.get(line, 1))
+            // `[dependencies.foo]` names the dependency in the header.
+            let table = openez.resolve.before(section, ".")
+            dependency = if !DEPENDENCIES.matches(section) && DEPENDENCIES.matches(table) { dashless(openez.resolve.after(section, ".")) } else { "" }
+            continue
+        }
+        if openez.text.trim(line).starts_with("[") { section = ""; dependency = ""; continue }
+        if !dependency.is_empty() {
+            if PATH.matches(line) { let _ = c.needs.insert(dependency.clone()) } else if WORKSPACE.matches(line) { wanted.push(dependency.clone()) }
+        } else if DEPENDENCIES.matches(section) {
+            let .Some(m) = DEPENDENCY.exec(line, 0) else { continue }
+            let name = dashless(m.get(line, 1).to_owned())
+            let rest = "${m.get(line, 2)}=${m.get(line, 3)}"
+            if PATH.matches(rest) {
+                if section == "workspace.dependencies" { let _ = shared.insert(name.clone()) }
+                let _ = c.needs.insert(name)
+            } else if WORKSPACE.matches(rest) { wanted.push(name) }
+        } else if VALUE.exec(line, 0) is .Some(m) {
+            let value = m.get(line, 2).to_owned()
+            match "$section ${m.get(line, 1)}" {
+                "package name" => c.package = dashless(value),
+                "lib name" => library = dashless(value),
+                "lib path" => c.lib = std.path.normalize(value),
+                _ => {}
+            }
+        }
+    }
+    c.name = if library.is_empty() { c.package.clone() } else { library }
+}
+
+/// The file's crate is the other's own, or one it depends on.
+fn Resolver.reaches(r: Resolver, from: u64, to: u64) -> bool {
+    let .Some(a) = r.crate_of[from] else { return true }
+    let .Some(b) = r.crate_of[to] else { return true }
+    a == b || r.crates[a].needs.contains_str(r.crates[b].package) || r.crates[a].needs.contains_str(r.crates[b].name)
+}
+
+// ── Modules ──
+
+fn Resolver.add_module(mut r: Resolver, file: u64, crate: u64, parent: Option<u64>) -> u64 {
+    let id = r.modules.len()
+    r.modules.push(Module { file, crate, parent, children: Map.new() })
+    r.modules_of[file].push(id)
+    id
+}
+
+fn Resolver.find_roots(mut r: Resolver, files: openez.resolve.Files) {
+    // In crate order, so that every crate's roots are walked before its modules.
+    for c in 0..r.crates.len() {
+        let dir = r.crates[c].dir.clone()
+        for i in 0..files.list.len() {
+            if r.crate_of[i] != .Some(c) { continue }
+            let path = if dir.is_empty() { files.list[i].path.clone() } else { files.list[i].path[dir.len() + 1..].clone() }
+            let is_lib = path == r.crates[c].lib
+            if !is_lib && path != "src/lib.rs" && !ROOT.matches(path) { continue }
+            let id = r.add_module(i, c, .None)
+            if is_lib { r.crates[c].root = .Some(id) }
+        }
+        let name = r.crates[c].name.clone()
+        if !name.is_empty() && r.crates[c].root is .Some(_) { r.libraries.insert(name.clone(), if r.libraries.contains_str(name) { .None } else { r.crates[c].root }) }
+    }
+}
+
+const MOD: openez.re.Regex = openez.re.compile(r#"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;"#)
+
+/// Follows the `mod x;` lines outside every block. With both `x.rs` and `x/mod.rs`, or neither, `x` stays unknown.
+fn Resolver.find_children(mut r: Resolver, files: openez.resolve.Files, id: u64) needs { std.sys.Fs } {
+    let file = r.modules[id].file
+    let path = files.list[file].path
+    let .Some(text) = files.read(path) else { return }
+    let dir = openez.resolve.before(path, "/")
+    let stem = openez.resolve.after(path, "/")
+    // `lib.rs`, `main.rs` and `mod.rs` own their folder, `foo.rs` owns `foo/`.
+    if r.modules[id].parent is .Some(_) && !openez.text.listed(" mod.rs lib.rs main.rs ", stem) { dir = std.path.join(dir, stem[..stem.len() - 3].clone()) }
+    let depth: u64 = 0
+    for line in openez.rust.blank(text).split("\n") {
+        if depth == 0 {
+            if MOD.exec(line, 0) is .Some(m) {
+                let name = m.get(line, 1).to_owned()
+                let a = files.find(std.path.join(dir, "$name.rs"))
+                let b = files.find(std.path.join(dir, "$name/mod.rs"))
+                if (a is .Some(_)) != (b is .Some(_)) {
+                    let child = r.add_module(a ?? b ?? 0, r.modules[id].crate, .Some(id))
+                    r.modules[id].children.insert(name, child)
+                }
+            }
+        }
+        for c in openez.text.as_bytes(line) { if c == '{' { depth = depth + 1 } else if c == '}' && depth > 0 { depth = depth - 1 } }
+    }
+}
+
+/// The module a file is, unless it is one in several places.
+fn Resolver.module_of(r: Resolver, file: u64) -> Option<u64> { if r.modules_of[file].len() == 1 { .Some(r.modules_of[file][0]) } else { .None } }
+
+fn Resolver.root_of(r: Resolver, module: u64) -> u64 {
+    let at = module
+    while r.modules[at].parent is .Some(up) { at = up }
+    at
+}
+
+// ── `use` ──
+
+const TOKEN: openez.re.Regex = openez.re.compile(r#"::|[{},*]|\w+"#)
+
+/// What `a::b::{self, c as d, *}` binds: `b` and `d`, each with its full path.
+fn use_tree(mut out: Map<str, Vec<str>>, raw: str) {
+    let t = [m.get(raw, 0).to_owned() for m in TOKEN.all(raw)]
+    if t.is_empty() || !openez.text.is_word(t[0].byte(0)) { return }
+    let at: u64 = 0
+    let _ = branch(mut out, t, mut at, "")
+}
+
+/// Reads one path with what follows it. False when it cannot be read.
+fn branch(mut out: Map<str, Vec<str>>, t: Vec<str>, mut at: u64, prefix: str) -> bool {
+    let path = prefix.clone()
+    while at < t.len() {
+        let token = t[at].clone()
+        at = at + 1
+        if token == "*" { return true }
+        if token == "{" {
+            while at < t.len() && t[at] != "}" { if t[at] == "," { at = at + 1 } else if !branch(mut out, t, mut at, path) { return false } }
+            at = at + 1
+            return at <= t.len()
+        }
+        if !openez.text.is_word(token.byte(0)) { return false }
+        // `self` in a group is the path before it.
+        if token != "self" || path.is_empty() { path = if path.is_empty() { token } else { "$path::$token" } }
+        if at < t.len() && t[at] == "::" { at = at + 1; continue }
+        let name = openez.resolve.after(path, "::")
+        if at + 1 < t.len() && t[at] == "as" { name = t[at + 1].clone(); at = at + 2 }
+        let i = out.ensure_default(name)
+        out.with_value_mut(i) { mut list => openez.text.push_new(mut list, path.clone()) }
+        return true
+    }
+    false
+}
+
+/// The path `name` is imported from in `file`: nothing when there are several.
+fn Resolver.used(r: Resolver, file: u64, name: str) -> Option<str> {
+    let list = r.uses[file].lookup_str(name) ?? []
+    if list.len() == 1 { .Some(list[0].clone()) } else { .None }
+}
+
+// ── Paths ──
+
+/// Where the path `parts` leads, read in file `from`. `hops` counts the imports followed.
+fn Resolver.place(r: Resolver, files: openez.resolve.Files, parts: Vec<str>, from: u64, hops: u64) -> Option<Place> {
+    if parts.is_empty() || hops > 3 { return .None }
+    let own = r.module_of(from)
+    let first = parts[0]
+    let i: u64 = 1
+    let at: Place = .Item(from, first.clone())
+    if first == "crate" {
+        let root: Option<u64> = .None
+        for m in r.modules_of[from] {
+            let top = r.root_of(m)
+            if root is .Some(other) { if other != top { return .None } }
+            root = .Some(top)
+        }
+        let .Some(top) = root else { return .None }
+        at = .Module(top)
+    } else if first == "self" || first == "super" {
+        let .Some(m) = own else { return .None }
+        if first == "super" { i = 0 }
+        while i < parts.len() && parts[i] == "super" {
+            let .Some(up) = r.modules[m].parent else { return .None }
+            m = up
+            i = i + 1
+        }
+        at = .Module(m)
+    } else if r.uses[from].contains_str(first) {
+        let .Some(path) = r.used(from, first) else { return .None }
+        let .Some(to) = r.place(files, path.split("::"), from, hops + 1) else { return .None }
+        at = to
+    } else if r.known_module(from, own, first) is .Some(m) {
+        at = .Module(m)
+    } else if files.all(from, first).is_empty() { return .None }
+    while i < parts.len() {
+        let part = parts[i]
+        i = i + 1
+        match at {
+            // `Type::member` ends a path.
+            .Item(file, name) => return if i == parts.len() { .Some(.Item(file, "$name::$part")) } else { .None },
+            .Module(m) => {
+                let file = r.modules[m].file
+                if r.modules[m].children.lookup_str(part) is .Some(child) { at = .Module(child) }
+                else if !files.all(file, part).is_empty() { at = .Item(file, part.clone()) }
+                else {
+                    // `pub use` hands the name on.
+                    if i < parts.len() { return .None }
+                    let .Some(path) = r.used(file, part) else { return .None }
+                    return r.place(files, path.split("::"), file, hops + 1)
+                }
+            }
+        }
+    }
+    .Some(at)
+}
+
+/// A child of the file's own module, its crate's library, or another crate's.
+fn Resolver.known_module(r: Resolver, from: u64, own: Option<u64>, name: str) -> Option<u64> {
+    if own is .Some(m) { if r.modules[m].children.lookup_str(name) is .Some(child) { return .Some(child) } }
+    if r.crate_of[from] is .Some(c) { if r.crates[c].name == name && r.crates[c].root is .Some(_) { return r.crates[c].root } }
+    r.libraries.lookup_str(name) ?? .None
+}
+
+/// The file that defines type `name`, as seen in `from`.
+fn Resolver.type_file(r: Resolver, files: openez.resolve.Files, from: u64, name: str) -> Option<u64> {
+    if !files.all(from, name).is_empty() { return .Some(from) }
+    let .Some(path) = r.used(from, name) else { return .None }
+    if r.place(files, path.split("::"), from, 0) is .Some(.Item(file, _)) { .Some(file) } else { .None }
+}
+
+// ── Methods ──
+
+/// How many functions of `file` are called `name`.
+fn count(files: openez.resolve.Files, file: u64, name: str) -> u64 {
+    let n: u64 = 0
+    for i in files.all(file, name) { if files.list[file].code.symbols[i].kind == "function" { n = n + 1 } }
+    n
+}
+
+fn function(files: openez.resolve.Files, file: u64, name: str) -> Option<openez.resolve.Target> {
+    if count(files, file, name) == 1 { .Some(openez.resolve.Target { file, name: name.clone() }) } else { .None }
+}
+
+/// The only entry of `list`, when it is a function.
+fn only(files: openez.resolve.Files, list: Map<str, Vec<openez.resolve.Target>>, name: str) -> Option<openez.resolve.Target> {
+    let .Some(l) = list.get_view_str(name) else { return .None }
+    if l.len() == 1 { function(files, l[0].file, l[0].name) } else { .None }
+}
+
+/// `Self::name` in a caller `Type::method`.
+fn Resolver.own_method(r: Resolver, files: openez.resolve.Files, from: u64, caller: str, name: str) -> Option<openez.resolve.Target> {
+    let type = openez.resolve.before(caller, "::")
+    if type.is_empty() { return .None }
+    let full = "$type::$name"
+    if count(files, from, full) > 0 { return function(files, from, full) }
+    if r.type_file(files, from, type) is .Some(file) { function(files, file, full) } else { .None }
+}
+
+/// Lines `first` to `last` of a file.
+fn Resolver.lines(mut r: Resolver, files: openez.resolve.Files, file: u64, first: u64, last: u64) -> str needs { std.sys.Fs } {
+    if first == 0 { return "" }
+    if !r.texts.contains(file) {
+        let text = files.read(files.list[file].path) ?? ""
+        let starts: Vec<u64> = [0]
+        let b = openez.text.as_bytes(text)
+        for i in 0..b.len() { if b[i] == '\n' { starts.push(i + 1) } }
+        starts.push(text.len() + 1)
+        r.texts.insert(file, Text { text, lines: starts })
+    }
+    let .Some(t) = r.texts.get_view(file) else { return "" }
+    if first >= t.lines.len() { return "" }
+    t.text[t.lines[first - 1]..t.lines[std.num.min(last, t.lines.len() - 1)] - 1].clone()
+}
+
+// `&mut Entity<Workspace>` after a name; then what may follow a parameter or an annotated `let`.
+// `name: Type { .. }` in a struct literal has neither.
+const TYPED: openez.re.Regex = openez.re.compile(r#"\s*:\s*(?:&\s*(?:'\w+\s+)?(?:mut\s+)?)?((?:\w+::)*[A-Z]\w*(?:<[^;{}()=]*>)?)\s*[,)=;|]"#)
+const MADE: openez.re.Regex = openez.re.compile(r#"\s*=\s*(?:&\s*(?:'\w+\s+)?(?:mut\s+)?)?((?:\w+::)*[A-Z]\w*(?:<[^;{}()=]*>)?)\s*(?:::|\{)"#)
+const UNIT: openez.re.Regex = openez.re.compile(r#"\s*=\s*((?:\w+::)*(?!None\b)[A-Z]\w*)\s*;"#)
+const LET: openez.re.Regex = openez.re.compile(r#"\blet\s+(?:mut\s+)?$"#)
+const TYPE_NAME: openez.re.Regex = openez.re.compile(r#"[A-Z]\w*"#)
+
+/// The type the caller's source gives to `name`, or nothing.
+fn Resolver.type_of(mut r: Resolver, files: openez.resolve.Files, from: u64, caller: str, name: str) -> str needs { std.sys.Fs } {
+    let key = "$from $caller"
+    if !r.bodies.contains_str(key) {
+        let list = files.all(from, caller)
+        let s = files.list[from].code.symbols
+        r.bodies.insert(key.clone(), if list.is_empty() { "" } else { r.lines(files, from, s[list[0]].first, s[list[0]].last) })
+    }
+    let .Some(body) = r.bodies.get_view_str(key) else { return "" }
+    let ends: Vec<u64> = []
+    let made: Vec<u64> = []
+    let at: u64 = 0
+    while true {
+        let i = std.text.find_from(body, name, at) ?? body.len()
+        if i == body.len() { break }
+        at = i + name.len()
+        if i > 0 && openez.text.is_word(body.byte(i - 1)) { continue }
+        ends.push(at)
+        if LET.matches(body[..i]) { made.push(at) }
+    }
+    for e in ends { if TYPED.here(body, e) is .Some(m) { return m.get(body, 1).to_owned() } }
+    for e in made { if MADE.here(body, e) is .Some(m) { return m.get(body, 1).to_owned() } }
+    for e in made { if UNIT.here(body, e) is .Some(m) { return m.get(body, 1).to_owned() } }
+    ""
+}
+
+/// Names many types share: std traits, collections and common verbs.
+const COMMON: str = " new default clone into from build update read write push insert remove contains iter next len is_empty unwrap expect parse spawn send recv close flush lock load store get_mut as_ref as_mut to_string to_owned into_iter map_err and_then with_capacity extend drain retain clear take replace entry finish run init start stop reset apply call handle render notify emit show hide focus open save poll drop hash cmp partial_cmp eq fmt deref deref_mut index name path kind value text title label size width height color id key data state context cx read_to_string read_to_end read_line read_dir read_exact write_all write_fmt write_str from_str from_utf8 from_utf8_lossy from_iter file_name file_stem with_context with_extension with_file_name binary_search binary_search_by dedup_by_key for_each send_blocking block_on spawn_local poll_next now_or_never boxed_local join_all copy_from_slice clone_from len_utf8 len_utf16 "
+/// How std and common crates start conversions and combinators.
+const COMMON_START: openez.re.Regex = openez.re.compile("^(?:as|to|into|is|try|unwrap|map|ok|and|or|checked|saturating|wrapping|overflowing|filter|flat|sort|split|starts|ends|strip|push|extend|retain|get|max|min|last|first|chunks|windows|char|trim|iter|par|step|find|take|skip|then)_")
+
+/// Two words or more that no well-known method starts with: such a name alone tells which method it is.
+fn is_telling(name: str) -> bool { name.len() >= 8 && name.contains("_") && !openez.text.listed(COMMON, name) && !COMMON_START.matches(name) }
+
+const BINDING: openez.re.Regex = openez.re.compile(r#"\b([a-z_]\w*)\s*:\s*&?\s*(?:'\w+\s+)?(?:mut\s+)?((?:\w+::)*[A-Z]\w*)\s*[,)=;|]"#)
+const METHOD_CALL: openez.re.Regex = openez.re.compile(r#"\b([a-z_]\w*)\s*\.\s*([a-z_]\w*)\s*(?:::<[^()]*>)?\("#)
+
+/// True when some function calls `name` on a value whose type is not of this workspace: then the
+/// name alone does not tell whose method it is.
+fn Resolver.seen_outside(mut r: Resolver, files: openez.resolve.Files, name: str) -> bool needs { std.sys.Fs } {
+    if r.outside is .None {
+        let out = Set.new<str>()
+        for i in 0..files.list.len() {
+            if files.list[i].language != "rust" { continue }
+            for s in files.list[i].code.symbols { if s.kind == "function" { r.outside_calls(r.lines(files, i, s.first, s.last), mut out) } }
+        }
+        r.outside = .Some(out)
+    }
+    if r.outside is .Some(known) { known.contains_str(name) } else { false }
+}
+
+fn Resolver.outside_calls(r: Resolver, body: str, mut out: Set<str>) {
+    let from_outside = Map.new<str, bool>()
+    let any = false
+    for m in BINDING.all(body) {
+        let outside = true
+        for part in m.get(body, 2).to_owned().split("::") { if r.types.contains_str(part) { outside = false } }
+        let name = m.get(body, 1)
+        from_outside.insert(name.to_owned(), outside && (from_outside.lookup_str(name) ?? true))
+        any = any || outside
+    }
+    if !any { return }
+    for m in METHOD_CALL.all(body) {
+        if (from_outside.lookup_str(m.get(body, 1)) ?? false) && is_telling(m.get(body, 2)) { let _ = out.insert(m.get(body, 2).to_owned()) }
+    }
+}
+
+/// `receiver.name()` on a value: its type as the source gives it decides, else the name when it is telling.
+fn Resolver.by_name(mut r: Resolver, files: openez.resolve.Files, from: u64, caller: str, receiver: str, name: str) -> Option<openez.resolve.Target> needs { std.sys.Fs } {
+    if receiver != "_" && receiver != "self" && openez.text.all_bytes(receiver, openez.text.is_word) {
+        // `Entity<Workspace>`: wrappers forward to what they hold, so both count.
+        let type = r.type_of(files, from, caller, receiver)
+        let typed = false
+        for m in TYPE_NAME.all(type) {
+            let part = m.get(type, 0)
+            if part == "Self" { continue }
+            typed = true
+            if only(files, r.labels, "$part::$name") is .Some(t) { if r.reaches(from, t.file) { return .Some(t) } }
+        }
+        // The type has no such method of its own: it comes from a dependency, a trait or `Deref`.
+        if typed { return .None }
+    }
+    if !is_telling(name) { return .None }
+    let .Some(hit) = only(files, r.methods, name) else { return .None }
+    if !r.reaches(from, hit.file) || r.seen_outside(files, name) { return .None }
+    // On a type from outside, its own methods come first; three words are trusted to be ours.
+    let owner = openez.resolve.before(hit.name, "::")
+    owner = openez.resolve.after(owner[..owner.find("<") ?? owner.len()].clone(), "::")
+    if !r.types.contains_str(owner) && name.split("_").len() < 3 { return .None }
+    // The result of a call is often a dependency's builder.
+    if receiver == "_" && r.crate_of[from] != r.crate_of[hit.file] { .None } else { .Some(hit) }
+}
+
+// ── Fields ──
+
+const STRUCT: openez.re.Regex = openez.re.compile(r#"\bstruct\s+(\w+)\s*"#)
+const GENERIC: openez.re.Regex = openez.re.compile(r#"^\s*(?:const\s+)?([A-Za-z_]\w*)"#)
+const ATTRIBUTE: openez.re.Regex = openez.re.compile(r#"#!?\[[^\]]*\]"#)
+const FIELD: openez.re.Regex = openez.re.compile(r#"^\s*(?:pub\b\s*(?:\([^)]*\))?\s*)?([A-Za-z_]\w*)\s*:\s*([\s\S]+)$"#)
+const REFERENCE: openez.re.Regex = openez.re.compile(r#"^&\s*(?:'\w+\s*)?(?:mut\s+)?"#)
+const POINTER: openez.re.Regex = openez.re.compile(r#"^(?:(?:std|alloc)::(?:boxed|rc|sync)::)?(?:Box|Rc|Arc)<(.+)>$"#)
+const TYPE_PATH: openez.re.Regex = openez.re.compile(r#"^(?:\w+::)*[A-Z]\w*$"#)
+/// Methods a smart pointer answers itself.
+const POINTER_METHODS: str = " clone as_ref as_mut as_ptr borrow borrow_mut deref deref_mut downcast downgrade drop eq ne cmp partial_cmp fmt hash into into_inner into_raw leak get_mut make_mut ptr_eq strong_count weak_count to_owned try_unwrap "
+
+/// The named fields of struct `name` in `text`; a tuple struct has none.
+fn read_fields(text: str, name: str) -> Option<Fields> {
+    for m in STRUCT.all(text) {
+        if m.get(text, 1) != name { continue }
+        let at = m.end
+        let out = Fields { types: Map.new(), generics: Set.new() }
+        if at < text.len() && text.byte(at) == '<' {
+            let .Some(end) = openez.resolve.close_of(text, at) else { return .None }
+            for p in openez.resolve.split_top(text[at + 1..end], ',', true) { if GENERIC.exec(p, 0) is .Some(g) { let _ = out.generics.insert(g.get(p, 1).to_owned()) } }
+            at = end + 1
+        }
+        let open = std.text.find_from(text, "{", at) ?? 0
+        if open == 0 || text[at..open].contains(";") || text[at..open].contains("(") { return .None }
+        let .Some(end) = openez.resolve.close_of(text, open) else { return .None }
+        for raw in openez.resolve.split_top(text[open + 1..end], ',', true) {
+            let entry = ATTRIBUTE.replace(raw) { _ => " " }
+            if FIELD.exec(entry, 0) is .Some(f) { out.types.insert(f.get(entry, 1).to_owned(), openez.text.collapse(f.get(entry, 2))) }
+        }
+        return .Some(out)
+    }
+    .None
+}
+
+/// The type of field `name` of struct `type` in `file`, with the struct's own type parameters.
+fn Resolver.field(mut r: Resolver, files: openez.resolve.Files, file: u64, type: str, name: str) -> Option<(str, bool)> needs { std.sys.Fs } {
+    let key = "$file $type"
+    if !r.fields.contains_str(key) {
+        let found: Vec<u64> = []
+        for i in files.all(file, type) { if files.list[file].code.symbols[i].kind == "struct" { found.push(i) } }
+        let read: Option<Fields> = .None
+        if found.len() == 1 {
+            let s = files.list[file].code.symbols[found[0]]
+            read = read_fields(openez.rust.blank(r.lines(files, file, s.first, s.last)), type)
+        }
+        r.fields.insert(key.clone(), read)
+    }
+    let .Some(.Some(f)) = r.fields.get_view_str(key) else { return .None }
+    let .Some(declared) = f.types.lookup_str(name) else { return .None }
+    let text = openez.text.squeeze(REFERENCE.replace(declared) { _ => "" })
+    let pointer = POINTER.exec(text, 0)
+    if pointer is .Some(m) { text = m.get(text, 1).to_owned() }
+    if !TYPE_PATH.matches(text) || text == "Self" || text.starts_with("Self::") || f.generics.contains_str(text) { return .None }
+    .Some((text, pointer is .Some(_)))
+}
+
+fn in_crate(path: str) -> bool { path.starts_with("crate::") || path.starts_with("self::") || path.starts_with("super::") }
+
+/// `self.field.name()`: the field's declared type decides. `.None` when that is no type of this
+/// workspace, `.Some(.None)` when it is and the method is not certain.
+fn Resolver.on_field(mut r: Resolver, files: openez.resolve.Files, from: u64, caller: str, field: str, name: str) -> Option<Option<openez.resolve.Target>> needs { std.sys.Fs } {
+    let own = openez.resolve.before(caller, "::")
+    own = own[..own.find("<") ?? own.len()].clone()
+    if !openez.text.is_identifier(own) { return .None }
+    let .Some(home) = r.type_file(files, from, own) else { return .None }
+    let .Some(found) = r.field(files, home, own, field) else { return .None }
+    let path = found.0
+    if found.1 && openez.text.listed(POINTER_METHODS, name) { return .Some(.None) }
+    let type = openez.resolve.after(path, "::")
+    let full = "$type::$name"
+    let file: Option<u64> = .None
+    if path == type { file = r.type_file(files, home, type) }
+    else if r.place(files, path.split("::"), home, 0) is .Some(.Item(f, item)) { if item == type { file = .Some(f) } }
+    let .Some(file) = file else {
+        // Without a `Cargo.toml` there are no modules, but a path in this crate still proves the type is ours.
+        let ours = in_crate(path) || (path == type && in_crate(r.used(home, type) ?? ""))
+        if !ours || r.crate_of[from] is .Some(_) || !r.types.contains_str(type) { return .None }
+        return .Some(only(files, r.labels, full))
+    }
+    // An alias or a trait has no methods of its own.
+    let has_methods = false
+    for i in files.all(file, type) { if openez.text.listed(" struct enum union ", files.list[file].code.symbols[i].kind) { has_methods = true } }
+    if !has_methods { return .None }
+    if count(files, file, full) > 0 { return .Some(function(files, file, full)) }
+    // The `impl` may be in another file of that crate.
+    let .Some(hit) = only(files, r.labels, full) else { return .Some(.None) }
+    .Some(if r.crate_of[hit.file] == r.crate_of[file] && r.reaches(from, hit.file) { .Some(hit) } else { .None })
+}
+
+// ── Calls ──
+
+fn Resolver.target(mut r: Resolver, files: openez.resolve.Files, from: u64, call: openez.code.Call) -> Option<openez.resolve.Target> needs { std.sys.Fs } {
+    let callee = call.callee
+    if callee.contains(".") {
+        let receiver = openez.resolve.before(callee, ".")
+        let name = openez.resolve.after(callee, ".")
+        if name.is_empty() { return .None }
+        if receiver == "self" && !call.shadowed { if r.own_method(files, from, call.caller, name) is .Some(t) { return .Some(t) } }
+        if receiver.starts_with("self.") && !receiver[5..].contains(".") { if r.on_field(files, from, call.caller, receiver[5..], name) is .Some(t) { return t } }
+        return if openez.text.root(callee) == "Self" { .None } else { r.by_name(files, from, call.caller, receiver, name) }
+    }
+    if call.shadowed { return .None }
+    if callee.contains("::") {
+        let parts = callee.split("::")
+        if parts[0] == "Self" { return if parts.len() == 2 { r.own_method(files, from, call.caller, parts[1]) } else { .None } }
+        return match r.place(files, parts, from, 0) {
+            .Some(.Item(file, name)) => function(files, file, name),
+            .Some(.Module(_)) => .None,
+            // `Type` may come from a `use ..::*` or another crate's re-export.
+            .None => if parts.len() == 2 && callee.byte(0) >= 'A' && callee.byte(0) <= 'Z' { only(files, r.labels, callee) } else { .None },
+        }
+    }
+    if !openez.text.all_bytes(callee, openez.text.is_word) { return .None }
+    if count(files, from, callee) > 0 { return function(files, from, callee) }
+    if r.used(from, callee) is .Some(path) {
+        if r.place(files, path.split("::"), from, 0) is .Some(.Item(file, name)) { if function(files, file, name) is .Some(t) { return .Some(t) } }
+    }
+    // `use something::*` may bring in the one free function of that name in this crate.
+    if !files.all(from, callee).is_empty() || !r.globs.contains(from) || callee.len() < 4 { return .None }
+    let .Some(crate) = r.crate_of[from] else { return .None }
+    only(files, r.functions, "$crate $callee")
+}
+
+/// The symbols `call`, made in file `from`, may reach; none when that is not certain.
+pub fn Resolver.targets(mut r: Resolver, files: openez.resolve.Files, from: u64, call: openez.code.Call) -> Vec<openez.resolve.Target> needs { std.sys.Fs } {
+    if r.target(files, from, call) is .Some(t) { [t] } else { [] }
+}

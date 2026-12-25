@@ -1,0 +1,97 @@
+/// A JSON value kept in one list and named by number, so a part that was cut off can still be measured.
+namespace openez.value
+
+@derive(std.Eq, Copy)
+pub enum Kind { Plain, Text, List, Object }
+
+pub struct Node {
+    pub kind: Kind,
+    /// The text of a string, or a number, boolean or null as written.
+    pub text: str = "",
+    /// An object's keys, one for each of `items`.
+    pub names: Vec<str> = [],
+    pub items: Vec<u64> = [],
+}
+
+pub struct Values { pub nodes: Vec<Node> = [] }
+
+pub fn Values.add(mut v: Values, move n: Node) -> u64 {
+    v.nodes.push(n)
+    v.nodes.len() - 1
+}
+
+pub fn Values.number(mut v: Values, n: u64) -> u64 { v.add(Node { kind: .Plain, text: "$n" }) }
+
+pub fn Values.flag(mut v: Values, on: bool) -> u64 { v.add(Node { kind: .Plain, text: "$on" }) }
+
+pub fn Values.read(mut v: Values, c: std.json.Cursor) -> u64 fails { std.json.Bad } {
+    match c.kind()? {
+        .Str => v.add(Node { kind: .Text, text: c.as_str()? }),
+        .Array => {
+            let items: Vec<u64> = []
+            let each = c.clone()
+            while each.next_elem()? is .Some(e) { items.push(v.read(e)?) }
+            v.add(Node { kind: .List, items })
+        }
+        .Object => {
+            let names: Vec<str> = []
+            let items: Vec<u64> = []
+            let each = c.clone()
+            while each.next_field()? is .Some(f) { names.push(f.key_str()?); items.push(v.read(f.value)?) }
+            v.add(Node { kind: .Object, names, items })
+        }
+        _ => v.add(Node { kind: .Plain, text: std.text.from_utf8_lossy(c.raw()?) }),
+    }
+}
+
+pub fn Values.get(v: Values, object: u64, name: str) -> Option<u64> {
+    let n: view Node = v.nodes[object]
+    for i in 0..n.names.len() { if n.names[i] == name { return .Some(n.items[i]) } }
+    .None
+}
+
+/// Sets a key in place, or adds it at the end.
+pub fn Values.set(mut v: Values, object: u64, name: str, value: u64) {
+    for i in 0..v.nodes[object].names.len() { if v.nodes[object].names[i] == name { v.nodes[object].items[i] = value; return } }
+    v.nodes[object].names.push(name.clone())
+    v.nodes[object].items.push(value)
+}
+
+pub fn Values.drop(mut v: Values, object: u64, name: str) {
+    for i in 0..v.nodes[object].names.len() {
+        if v.nodes[object].names[i] != name { continue }
+        let _ = try v.nodes[object].names.remove(i)
+        let _ = try v.nodes[object].items.remove(i)
+        return
+    }
+}
+
+fn Values.write(v: Values, at: u64, mut out: std.bytes.Bytes) {
+    let n: view Node = v.nodes[at]
+    match n.kind {
+        .Plain => out.push_str(n.text),
+        .Text => std.json.push_str(mut out, n.text),
+        .List => {
+            out.push_byte('[')
+            for i in 0..n.items.len() { if i > 0 { out.push_byte(',') }; v.write(n.items[i], mut out) }
+            out.push_byte(']')
+        }
+        .Object => {
+            out.push_byte('{')
+            for i in 0..n.items.len() {
+                if i > 0 { out.push_byte(',') }
+                std.json.push_str(mut out, n.names[i])
+                out.push_byte(':')
+                v.write(n.items[i], mut out)
+            }
+            out.push_byte('}')
+        }
+    }
+}
+
+/// The value as `JSON.stringify` writes it.
+pub fn Values.json(v: Values, at: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    v.write(at, mut out)
+    std.text.from_utf8_lossy(out)
+}

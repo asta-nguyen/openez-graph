@@ -1,0 +1,270 @@
+/// What is known about one source file, and the JSON form `parsed_documents` keeps it in.
+/// The JSON has the same fields in the same order as openez 1.11 writes.
+namespace openez.code
+
+/// A class or interface named after `extends` or `implements`, as written.
+pub struct Base { pub implements: bool = false, pub target: str }
+
+/// An Angular component: its tag, its template file, and the class of each of its fields.
+pub struct Component { pub selector: Option<str> = .None, pub template: Option<str> = .None, pub fields: Vec<(str, str)> = [] }
+
+pub struct Symbol {
+    pub name: str,
+    pub kind: str,
+    /// `.None` for the few parsers that do not say.
+    pub exported: Option<bool> = .None,
+    /// First and last line, counted from 1, or 0 when unknown.
+    pub first: u64 = 0,
+    pub last: u64 = 0,
+    pub decorators: Vec<str> = [],
+    pub component: Option<Component> = .None,
+    /// A Go method's receiver, or a C# symbol's namespace key.
+    pub receiver: str = "",
+    /// Fewest and most arguments a caller may pass; -1 is no limit.
+    pub params: Option<(i64, i64)> = .None,
+    pub bases: Vec<Base> = [],
+}
+
+pub struct Call {
+    pub caller: str,
+    pub callee: str,
+    pub args: Option<u64> = .None,
+    /// Line of the call, or 0 when the language does not record it.
+    pub line: u64 = 0,
+    /// Where the call starts, in UTF-16 units; scripts only.
+    pub start: Option<u64> = .None,
+    /// The name is a local variable at the call, so it reaches no import.
+    pub shadowed: bool = false,
+    /// The receiver's class as written in this file, or nothing.
+    pub receiver_type: str = "",
+}
+
+/// A name an import binds: `imported` is `default`, `*` for a whole module, or the exported name.
+pub struct Binding {
+    pub local: str,
+    pub module: str,
+    pub imported: str,
+    pub type_only: bool = false,
+    /// Where an import inside a function applies: lines in Python, UTF-16 offsets in scripts.
+    pub scope: Option<(u64, u64)> = .None,
+}
+
+@derive(Copy, Eq)
+pub enum ExportKind { Local, Reexport, Star }
+
+/// `Local` maps `name` to a symbol of this file, `Reexport` to `imported` of `module`.
+pub struct Export { pub name: str, pub kind: ExportKind, pub local: str = "", pub module: str = "", pub imported: str = "", pub type_only: bool = false }
+
+pub struct Code {
+    pub symbols: Vec<Symbol> = [],
+    pub imports: Vec<str> = [],
+    pub calls: Vec<Call> = [],
+    /// Last part of each called name, each once.
+    pub called: Vec<str> = [],
+    pub bindings: Vec<Binding> = [],
+    pub exports: Vec<Export> = [],
+}
+
+// ── Writing ──
+
+fn texts(mut w: std.json.Writer, list: Vec<str>) {
+    w.begin_array()
+    for s in list { w.str(s) }
+    w.end_array()
+}
+
+pub fn Code.called_json(c: Code) -> str {
+    let w = std.json.Writer.new()
+    texts(mut w, c.called)
+    w.finish()
+}
+
+pub fn Code.calls_json(c: Code) -> str {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    for k in c.calls {
+        w.begin_object()
+        w.field_str("callerName", k.caller)
+        w.field_str("calleeName", k.callee)
+        if k.args is .Some(n) { w.field_u64("argCount", n) }
+        if k.line > 0 { w.field_u64("line", k.line) }
+        if k.start is .Some(n) { w.field_u64("start", n) }
+        if k.shadowed { w.field_bool("shadowedLocal", true) }
+        if !k.receiver_type.is_empty() { w.field_str("receiverType", k.receiver_type) }
+        w.end_object()
+    }
+    w.end_array()
+    w.finish()
+}
+
+pub fn Code.symbols_json(c: Code) -> str {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    for s in c.symbols {
+        w.begin_object()
+        w.field_str("name", s.name)
+        w.field_str("symbolType", s.kind)
+        w.field_str("type", s.kind)
+        if s.exported is .Some(b) { w.field_bool("exported", b) }
+        if s.first > 0 { w.field_u64("startLine", s.first); w.field_u64("endLine", s.last) }
+        if !s.decorators.is_empty() { w.key("decorators"); texts(mut w, s.decorators) }
+        if s.component is .Some(k) { component(mut w, k) }
+        if !s.receiver.is_empty() { w.field_str("receiver", s.receiver) }
+        if s.params is .Some(p) { w.field_i64("paramMin", p.0); w.field_i64("paramMax", p.1) }
+        if !s.bases.is_empty() {
+            w.key("heritage")
+            w.begin_array()
+            for b in s.bases {
+                w.begin_object()
+                w.field_str("kind", if b.implements { "implements" } else { "extends" })
+                w.field_str("target", b.target)
+                w.end_object()
+            }
+            w.end_array()
+        }
+        w.end_object()
+    }
+    w.end_array()
+    w.finish()
+}
+
+fn component(mut w: std.json.Writer, k: Component) {
+    w.key("component")
+    w.begin_object()
+    if k.selector is .Some(s) { w.field_str("selector", s) }
+    if k.template is .Some(s) { w.field_str("templateUrl", s) }
+    if !k.fields.is_empty() {
+        w.key("fields")
+        w.begin_object()
+        for f in k.fields { w.field_str(f.0, f.1) }
+        w.end_object()
+    }
+    w.end_object()
+}
+
+/// A plain list of paths, or an object when the file binds names.
+pub fn Code.imports_json(c: Code) -> str {
+    let w = std.json.Writer.new()
+    if c.bindings.is_empty() && c.exports.is_empty() { texts(mut w, c.imports); return w.finish() }
+    w.begin_object()
+    w.field_u64("v", 1)
+    w.key("paths")
+    texts(mut w, c.imports)
+    w.key("importBindings")
+    w.begin_array()
+    for b in c.bindings {
+        w.begin_object()
+        w.field_str("local", b.local)
+        w.field_str("module", b.module)
+        w.field_str("imported", b.imported)
+        if b.type_only { w.field_bool("typeOnly", true) }
+        if b.scope is .Some(s) { w.field_u64("scopeStart", s.0); w.field_u64("scopeEnd", s.1) }
+        w.end_object()
+    }
+    w.end_array()
+    w.key("exportBindings")
+    w.begin_array()
+    for e in c.exports {
+        w.begin_object()
+        w.field_str("name", e.name)
+        w.field_str("kind", match e.kind { .Local => "local", .Reexport => "reexport", .Star => "star" })
+        match e.kind {
+            .Local => w.field_str("local", e.local),
+            .Reexport => { w.field_str("module", e.module); w.field_str("imported", e.imported) }
+            .Star => w.field_str("module", e.module),
+        }
+        if e.type_only { w.field_bool("typeOnly", true) }
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    w.finish()
+}
+
+// ── Reading ──
+
+const Null: std.json.Value = std.json.Value.Null
+
+fn list(v: std.json.Value) -> Vec<std.json.Value> {
+    let .List { items } = v else { return [] }
+    let out: Vec<std.json.Value> = []
+    for i in 0..items.len() { out.push(items[i].clone()) }
+    out
+}
+
+fn text(v: std.json.Value, key: str) -> str {
+    let .Str { value } = v.get(key) ?? Null else { return "" }
+    value.clone()
+}
+
+fn whole(v: std.json.Value, key: str) -> Option<i64> {
+    let .Number { value } = v.get(key) ?? Null else { return .None }
+    try { .Some(std.text.parse_i64(value.text)?) } catch { _ => .None }
+}
+
+fn flag(v: std.json.Value, key: str) -> Option<bool> {
+    let .Bool { value } = v.get(key) ?? Null else { return .None }
+    .Some(value)
+}
+
+fn count(v: std.json.Value, key: str) -> Option<u64> {
+    let .Some(n) = whole(v, key) else { return .None }
+    if n < 0 { .None } else { .Some(n.to_u64()) }
+}
+
+fn strings(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in list(v) { if i is .Str { value } { out.push(value.clone()) } }
+    out
+}
+
+fn value(json: str) -> std.json.Value { std.json.decode_value_bytes(json, 16) ?? Null }
+
+/// Reads back a row of `parsed_documents`. Damaged JSON reads as an empty list.
+pub fn read(symbols: str, imports: str, calls: str, called: str) -> Code {
+    let c = Code {}
+    for v in list(value(symbols)) {
+        let s = Symbol { name: text(v, "name"), kind: text(v, "symbolType"), exported: flag(v, "exported"), receiver: text(v, "receiver") }
+        s.first = count(v, "startLine") ?? 0
+        s.last = count(v, "endLine") ?? 0
+        s.decorators = strings(v.get("decorators") ?? Null)
+        if whole(v, "paramMin") is .Some(min) { s.params = .Some((min, whole(v, "paramMax") ?? -1)) }
+        for b in list(v.get("heritage") ?? Null) { s.bases.push(Base { implements: text(b, "kind") == "implements", target: text(b, "target") }) }
+        let k = v.get("component") ?? Null
+        if k is .Object { .. } { s.component = .Some(read_component(k)) }
+        c.symbols.push(s)
+    }
+    for v in list(value(calls)) {
+        c.calls.push(Call {
+            caller: text(v, "callerName"), callee: text(v, "calleeName"), args: count(v, "argCount"), line: count(v, "line") ?? 0,
+            start: count(v, "start"), shadowed: flag(v, "shadowedLocal") ?? false, receiver_type: text(v, "receiverType"),
+        })
+    }
+    c.called = strings(value(called))
+    let i = value(imports)
+    if i is .List { .. } { c.imports = strings(i); return c }
+    c.imports = strings(i.get("paths") ?? Null)
+    for v in list(i.get("importBindings") ?? Null) {
+        let b = Binding { local: text(v, "local"), module: text(v, "module"), imported: text(v, "imported"), type_only: flag(v, "typeOnly") ?? false }
+        if count(v, "scopeStart") is .Some(from) { b.scope = .Some((from, count(v, "scopeEnd") ?? from)) }
+        c.bindings.push(b)
+    }
+    for v in list(i.get("exportBindings") ?? Null) {
+        c.exports.push(Export {
+            name: text(v, "name"), kind: match text(v, "kind") { "star" => .Star, "reexport" => .Reexport, _ => .Local },
+            local: text(v, "local"), module: text(v, "module"), imported: text(v, "imported"), type_only: flag(v, "typeOnly") ?? false,
+        })
+    }
+    c
+}
+
+fn read_component(v: std.json.Value) -> Component {
+    let k = Component {}
+    let selector = text(v, "selector")
+    let template = text(v, "templateUrl")
+    if !selector.is_empty() { k.selector = .Some(selector) }
+    if !template.is_empty() { k.template = .Some(template) }
+    let .Object { keys, values } = v.get("fields") ?? Null else { return k }
+    for i in 0..keys.len() { if values[i] is .Str { value } { k.fields.push((keys[i].clone(), value.clone())) } }
+    k
+}

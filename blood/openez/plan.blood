@@ -1,0 +1,199 @@
+/// The changes `openez setup` and `openez uninstall` make to a user's files. All are worked out
+/// first and written last, so a file that cannot be read stops the command before it touched any.
+namespace openez.plan
+
+pub struct Change {
+    pub path: str,
+    /// `None` for a file that is not there, before or after.
+    pub before: Option<str>,
+    pub after: Option<str>,
+    /// A cloned repository can ship a file of its own as a link to elsewhere, which is never followed.
+    in_project: bool,
+}
+
+pub struct Plan { pub changes: Vec<Change> = [] }
+
+fn wrong(message: str) -> openez.Fail { openez.Fail { message: message.clone() } }
+
+fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    try { Option.Some(std.sys.Fs.lstat(path)?.kind) } catch { std.sys.IoError { .. } => .None }
+}
+
+fn on_disk(path: str) -> Option<str> needs { std.sys.Fs } fails { openez.Fail } {
+    try { Option.Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .None,
+        std.sys.IoError { kind, .. } => fail wrong("Cannot read $path: ${kind.message()}"),
+        std.Malformed { .. } => fail wrong("$path is not UTF-8 text; fix or remove it, then rerun."),
+    }
+}
+
+/// A file's text with the changes planned so far.
+pub fn Plan.text(p: Plan, path: str) -> Option<str> needs { std.sys.Fs } fails { openez.Fail } {
+    for c in p.changes { if c.path == path { return c.after.clone() } }
+    on_disk(path)?
+}
+
+pub fn Plan.write(mut p: Plan, path: str, move text: Option<str>, in_project: bool = false) needs { std.sys.Fs } fails { openez.Fail } {
+    for i in 0..p.changes.len() { if p.changes[i].path == path { p.changes[i].after = text; return } }
+    p.changes.push(Change { path: path.clone(), before: on_disk(path)?, after: text, in_project })
+}
+
+/// A JSON settings file; an empty or missing one is `{}`.
+pub fn Plan.settings(p: Plan, path: str) -> openez.jsonc.Doc needs { std.sys.Fs } fails { openez.Fail } {
+    let text = p.text(path)? ?? ""
+    if openez.text.trim(text).is_empty() { text = "{}" }
+    let d = try { openez.jsonc.read(text)? } catch {
+        openez.jsonc.Bad { why, at } => fail wrong("Could not parse $path as JSON ($why at offset ${openez.text.js_len(text[..at])}); fix or remove it, then rerun setup.")
+    }
+    if !d.is_object(0) { fail wrong("$path does not hold a JSON object; fix or remove it, then rerun setup.") }
+    d
+}
+
+/// Plans the settings as `d` now holds them, if that changes the file.
+pub fn Plan.save(mut p: Plan, path: str, d: openez.jsonc.Doc) needs { std.sys.Fs } fails { openez.Fail } {
+    let old = p.text(path)?
+    if old is .Some(text) && text == d.text || old is .None && d.keys(0).is_empty() { return }
+    p.write(path, .Some(if d.text.ends_with("\n") { d.text.clone() } else { "${d.text}\n" }))?
+}
+
+/// Refuses a project file that a link leads out of the project.
+pub fn inside(project: str, path: str) needs { std.sys.Fs } fails { openez.Fail } {
+    let .Some(root) = openez.workspace.real(project) else { return }
+    let at = path.clone()
+    let rest = ""
+    while true {
+        if kind_of(at) is .Some(kind) {
+            // A link to something that is not there still says where a file would be made.
+            let there = openez.workspace.real(at) ?? if kind == .Symlink { std.path.normalize(std.path.join(openez.workspace.parent(at), std.sys.Fs.read_link(at) ?? "")) } else { at.clone() }
+            let full = std.path.normalize("$there/$rest")
+            if full == root || full.starts_with("$root/") { return }
+            fail wrong("Refusing to write $path: it resolves to $full, outside the project $root. Remove the symlink and rerun.")
+        }
+        let up = openez.workspace.parent(at)
+        if up == at { return }
+        rest = "${std.path.file_name(at) ?? ""}/$rest"
+        at = up
+    }
+}
+
+/// Adds a line to the repository's own ignore list, which is not part of any commit.
+pub fn Plan.keep_out_of_git(mut p: Plan, project: str, line: str) needs { std.sys.Fs } fails { openez.Fail } {
+    let git = std.path.join(project, ".git")
+    let path = std.path.join(git, "info/exclude")
+    if !(kind_of(git) is .Some(.Dir)) || !(kind_of(std.path.join(git, "info")) is .Some(.Dir)) { return }
+    if kind_of(path) is .Some(kind) && kind != .File { return }
+    let text = p.text(path)? ?? ""
+    for l in text.split("\n") { if l == line { return } }
+    p.write(path, .Some("$text${if text.is_empty() || text.ends_with("\n") { "" } else { "\n" }}$line\n"), true)?
+}
+
+fn put(c: Change, text: str) needs { std.sys.Fs } fails { openez.Fail } {
+    if c.in_project && kind_of(c.path) is .Some(.Symlink) { fail wrong("Refusing to write through the symlink ${c.path}") }
+    // A settings file kept in a dotfiles folder stays the link it is.
+    let target = if c.in_project { c.path.clone() } else { openez.workspace.real(c.path) ?? c.path.clone() }
+    try {
+        std.sys.Fs.make_dir_all(openez.workspace.parent(target))?
+        let mode: u32 = try { std.sys.Fs.stat(target)?.mode.to_u32() & 0o777 } catch { std.sys.IoError { .. } => if c.in_project { 0o644 } else { 0o600 } }
+        replace(target, text, mode)?
+    } catch { std.sys.IoError { kind, .. } => fail wrong("Cannot write ${c.path}: ${kind.message()}") }
+}
+
+/// Puts a file in place of the one at `path` in one step, so no reader sees half of it.
+pub fn replace(path: str, bytes: [u8], mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let f = std.sys.AtomicFile.create(path, mode)?
+    try { f.write_all(bytes)? } catch { std.sys.IoError { path, kind } => { f.abort(); fail std.sys.IoError { path, kind } } }
+    f.commit()?
+}
+
+/// Writes the changes, but none to a file that changed since it was read; those are given back.
+pub fn Plan.apply(p: Plan) -> Vec<str> needs { std.sys.Fs } fails { openez.Fail } {
+    let skipped: Vec<str> = []
+    for c in p.changes {
+        if c.after == c.before { continue }
+        if on_disk(c.path)? != c.before { skipped.push(c.path.clone()); continue }
+        if c.after is .Some(text) { put(c, text)? } else {
+            try { std.sys.Fs.remove(c.path)? } catch { std.sys.IoError { kind, .. } => fail wrong("Cannot delete ${c.path}: ${kind.message()}") }
+        }
+    }
+    skipped
+}
+
+// ── Showing ──
+
+/// A path under the home folder starts with `~`.
+pub fn shown(path: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let home = openez.workspace.absolute(openez.workspace.home())
+    if home != "/" && path.starts_with("$home/") { "~${path[home.len()..]}" } else { path.clone() }
+}
+
+fn lines(text: str) -> Vec<str> {
+    let out: Vec<str> = [l.clone() for l in text.replace("\r\n", "\n").split("\n")]
+    if out[out.len() - 1].is_empty() { let _ = out.pop() ?? "" }
+    out
+}
+
+/// Each line of both texts, marked `-`, `+` or, when in both, with a space.
+fn compared(a: Vec<str>, b: Vec<str>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let start: u64 = 0
+    while start < a.len() && start < b.len() && a[start] == b[start] { out.push((" ", a[start].clone())); start = start + 1 }
+    let (n, m) = (a.len(), b.len())
+    while n > start && m > start && a[n - 1] == b[m - 1] { n = n - 1; m = m - 1 }
+    // The length of the longest common part from line `i` of one and `j` of the other. Two large
+    // blocks without a common start are shown whole.
+    let width = m - start + 1
+    let small = (n - start) * (m - start) <= 4000000
+    let same: Vec<u32> = Vec.filled(if small { (n - start + 1) * width } else { 0 }, 0)
+    if small {
+        for k in 0..n - start {
+            let i = n - start - 1 - k
+            for q in 0..m - start {
+                let j = m - start - 1 - q
+                same[i * width + j] = if a[start + i] == b[start + j] { same[(i + 1) * width + j + 1] + 1 } else { std.num.max(same[(i + 1) * width + j], same[i * width + j + 1]) }
+            }
+        }
+    }
+    let (i, j) = (start, start)
+    while i < n || j < m {
+        if small && i < n && j < m && a[i] == b[j] { out.push((" ", a[i].clone())); i = i + 1; j = j + 1; continue }
+        let at = (i - start) * width + j - start
+        if j < m && (i >= n || small && same[at + 1] > same[at + width]) { out.push(("+", b[j].clone())); j = j + 1 } else { out.push(("-", a[i].clone())); i = i + 1 }
+    }
+    for l in a[n..] { out.push((" ", l.clone())) }
+    out
+}
+
+/// What `--dry-run` prints: each file with its changed lines and two lines around them.
+pub fn Plan.describe(p: Plan) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<str> = []
+    for c in p.changes {
+        if c.after == c.before { continue }
+        let name = shown(c.path)
+        if c.after is .Some(after) {
+            let new = lines(after)
+            if c.before is .Some(before) {
+                out.push("update $name")
+                let all = compared(lines(before), new)
+                let folded = false
+                for i in 0..all.len() {
+                    let near = false
+                    for k in i - std.num.min(i, 2)..std.num.min(i + 3, all.len()) { near = near || all[k].0 != " " }
+                    if near { out.push("  ${all[i].0} ${all[i].1}") } else if !folded { out.push("    ...") }
+                    folded = !near
+                }
+            } else {
+                out.push("create $name")
+                for l in new[..std.num.min(new.len(), 15)] { out.push("  + $l") }
+                if new.len() > 15 { out.push("    ... ${new.len() - 15} more lines") }
+            }
+        } else { out.push("delete $name") }
+        out.push("")
+    }
+    out
+}
+
+test "the lines of two texts are matched" {
+    let marks = ""
+    for l in compared(["a", "b", "c", "d"], ["a", "c", "x", "d"]) { marks.push(l.0) }
+    assert(marks == " - + ")
+}

@@ -1,0 +1,100 @@
+/// Zig.
+namespace openez.zig
+
+pub fn rule(kind: str) -> Option<openez.walk.Rule> {
+    match kind {
+        "function_declaration" => openez.walk.Rule.symbol("function", true),
+        "struct_declaration" | "opaque_declaration" => openez.walk.Rule.symbol("struct", true),
+        "enum_declaration" => openez.walk.Rule.symbol("enum", true),
+        "union_declaration" => openez.walk.Rule.symbol("union", true),
+        "test_declaration" => openez.walk.Rule.symbol("test", true),
+        _ => .None,
+    }
+}
+
+/// The text of the first string inside `n`.
+fn string_in(t: openez.tree.Tree, n: u64) -> Option<str> {
+    for i in n + 1..t.end(n) { if t.kind(i) == "string_content" { return .Some(t.code(i).to_owned()) } }
+    .None
+}
+
+/// A type is named by the constant that holds it: `const Point = struct { .. }`.
+pub fn name(t: openez.tree.Tree, n: u64) -> Option<str> {
+    match t.kind(n) {
+        "function_declaration" => openez.walk.field_name(t, n, "name"),
+        "test_declaration" => {
+            let label = string_in(t, n) ?? openez.fields.text_of(t, t.first(n))
+            if label.is_empty() { .None } else { .Some("test $label") }
+        }
+        _ => {
+            let of = t.parent(n)
+            let id = if t.is(of, "variable_declaration") { t.child(of, "identifier") } else { openez.tree.NONE }
+            if id == openez.tree.NONE { .None } else { .Some(t.code(id).to_owned()) }
+        }
+    }
+}
+
+pub fn exported(t: openez.tree.Tree, n: u64) -> bool {
+    if t.kind(n) == "test_declaration" { return false }
+    for p in t.parts(if t.kind(n) == "function_declaration" { n } else { t.parent(n) }) { if t.kind(p) == "pub" { return true } }
+    false
+}
+
+pub fn imports(t: openez.tree.Tree, n: u64, mut out: Vec<str>) {
+    if openez.fields.text_of(t, t.first(n)) != "@import" { return }
+    if string_in(t, n) is .Some(path) && !path.is_empty() { out.push(path) }
+}
+
+/// `*Service`, `*const Self` → `Service`, `Self`
+fn pointed(text: str) -> str { openez.text.squeeze(text.replace("*", "").replace("const", "")) }
+
+/// `class` is the type `body` itself: its name, `@This()`, or a constant in it that is `@This()`.
+fn is_self(t: openez.tree.Tree, body: u64, class: str) -> bool {
+    if class == "@This()" || class == (name(t, body) ?? "") { return true }
+    for d in t.children(body) {
+        if t.kind(d) != "variable_declaration" || openez.fields.text_of(t, t.child(d, "identifier")) != class { continue }
+        if openez.text.squeeze(openez.fields.text_of(t, t.child(d, "builtin_function"))) == "@This()" { return true }
+    }
+    false
+}
+
+/// `self.store.save()` → `Store.save`, where `self` is a parameter of the type's own method.
+pub fn qualify(t: openez.tree.Tree, n: u64, mut c: openez.fields.Cache) -> Option<str> {
+    let callee = t.field(n, "function")
+    let path = if t.is(callee, "field_expression") { t.field(callee, "object") } else { openez.tree.NONE }
+    let receiver = if t.is(path, "field_expression") { t.field(path, "object") } else { openez.tree.NONE }
+    if !t.is(receiver, "identifier") { return .None }
+    let method = openez.fields.text_of(t, t.field(callee, "member"))
+    let f = t.around(n) { k => k == "function_declaration" }
+    if f == openez.tree.NONE || method.is_empty() || !t.is(t.parent(f), "struct_declaration") { return .None }
+    let list = t.child(f, "parameters")
+    if list == openez.tree.NONE { return .None }
+    for p in t.children(list) {
+        if t.kind(p) != "parameter" || openez.fields.text_of(t, t.field(p, "name")) != t.code(receiver) { continue }
+        let class = pointed(openez.fields.text_of(t, t.field(p, "type")))
+        if class.is_empty() || !is_self(t, t.parent(f), class) { return .None }
+        let of = openez.fields.class_in(.Zig, t, t.parent(f), openez.fields.text_of(t, t.field(path, "member")), mut c)
+        return if of.is_empty() { .None } else { .Some("$of.$method") }
+    }
+    .None
+}
+
+pub fn fields(t: openez.tree.Tree, body: u64, mut out: Map<str, str>) {
+    for f in t.children(body) {
+        if t.kind(f) != "container_field" { continue }
+        openez.fields.note(mut out, openez.fields.text_of(t, t.field(f, "name")), openez.fields.plain_type(openez.fields.text_of(t, t.field(f, "type"))))
+    }
+}
+
+/// Constants that are no type of the workspace with the same name: `const Db = std.Db`, `const Db = @import("db.zig").Database`.
+pub fn aliases(t: openez.tree.Tree) -> Set<str> {
+    let out = Set.new<str>()
+    for d in t.inside(0, "variable_declaration") {
+        let parts = t.children(d)
+        if parts.len() < 2 || openez.text.listed(" struct_declaration enum_declaration union_declaration opaque_declaration ", t.kind(parts[1])) { continue }
+        let name = t.code(parts[0])
+        let value = openez.text.squeeze(t.code(parts[1]))
+        if value.starts_with("std.") || value.starts_with("builtin.") || !value.ends_with(".$name") { let _ = out.insert(name.to_owned()) }
+    }
+    out
+}

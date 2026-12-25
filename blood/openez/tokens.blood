@@ -1,0 +1,246 @@
+/// Exact cl100k_base token counts, the same numbers the TypeScript engine budgets with.
+namespace openez.tokens
+
+const SLOT_MASK: u64 = 262143
+const NONE: u32 = 0xffffffff
+
+/// Text holding one of these makes the current tokenizer refuse, and openez then uses length / 4.
+const SPECIAL: [str; 8] = [
+    "<|endoftext|>", "<|fim_prefix|>", "<|fim_middle|>", "<|fim_suffix|>",
+    "<|im_start|>", "<|im_end|>", "<|im_sep|>", "<|endofprompt|>",
+]
+
+fn in_ranges(table: [u32], c: u32) -> bool {
+    let lo: u64 = 0
+    let hi: u64 = table.len() / 2
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if c > table[mid * 2 + 1] { lo = mid + 1 } else { hi = mid }
+    }
+    lo * 2 < table.len() && c >= table[lo * 2]
+}
+
+pub fn is_letter(c: u32) -> bool {
+    if c < 128 { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+    else { in_ranges(openez.unicode.LETTERS, c) }
+}
+
+pub fn is_number(c: u32) -> bool {
+    if c < 128 { c >= '0' && c <= '9' } else { in_ranges(openez.unicode.NUMBERS, c) }
+}
+
+@derive(Copy, Eq)
+enum Class { Letter, Number, Newline, Space, Other, End }
+
+@derive(Copy)
+struct Step { class: Class, next: u64 }
+
+fn step(s: str, at: u64) -> Step {
+    if at >= s.len() { return Step { class: .End, next: at } }
+    let d = std.text.decode_char(s, at)
+    let c = d.c
+    let class: Class = if is_letter(c) { .Letter }
+        else if is_number(c) { .Number }
+        else if c == '\n' || c == '\r' { .Newline }
+        else if std.text.is_whitespace(c) { .Space }
+        else { .Other }
+    Step { class, next: at + d.len }
+}
+
+fn skip(s: str, at: u64, class: Class) -> u64 {
+    let i = at
+    while true {
+        let n = step(s, i)
+        if n.class != class { return i }
+        i = n.next
+    }
+    i
+}
+
+/// Length of `'s`, `'ll`, ... at `at`, or 0.
+fn contraction(s: str, at: u64) -> u64 {
+    if s.byte(at) != '\'' || at + 1 >= s.len() { return 0 }
+    let a = std.text.ascii_lower(s.byte(at + 1))
+    if a == 's' || a == 'd' || a == 'm' || a == 't' { return 2 }
+    if s[at + 1..].starts_with("ſ") { return 3 }
+    if at + 2 >= s.len() { return 0 }
+    let b = std.text.ascii_lower(s.byte(at + 2))
+    if (a == 'l' && b == 'l') || (a == 'v' && b == 'e') || (a == 'r' && b == 'e') { 3 } else { 0 }
+}
+
+/// Where the piece that starts at `at` ends, by the cl100k_base split pattern.
+fn piece_end(s: str, at: u64) -> u64 {
+    let short = contraction(s, at)
+    if short > 0 { return at + short }
+    let first = step(s, at)
+    if first.class == .Letter { return skip(s, first.next, .Letter) }
+    let second = step(s, first.next)
+    if second.class == .Letter && first.class != .Newline && first.class != .Number {
+        return skip(s, second.next, .Letter)
+    }
+    if first.class == .Number {
+        if second.class != .Number { return first.next }
+        let third = step(s, second.next)
+        return if third.class == .Number { third.next } else { second.next }
+    }
+    if first.class == .Other || (s.byte(at) == ' ' && second.class == .Other) {
+        return skip(s, skip(s, first.next, .Other), .Newline)
+    }
+    // Whitespace: up to the last newline, else all but the space before the next word.
+    let end = at
+    let last_start = at
+    let after_newline: u64 = 0
+    while true {
+        let n = step(s, end)
+        if n.class != .Newline && n.class != .Space { break }
+        last_start = end
+        end = n.next
+        if n.class == .Newline { after_newline = end }
+    }
+    if end == s.len() { end }
+    else if after_newline > 0 { after_newline }
+    else if last_start > at { last_start }
+    else { end }
+}
+
+/// Where the piece that starts at `at` ends, by GPT-2's split pattern.
+pub fn gpt2_piece_end(s: str, at: u64) -> u64 {
+    for short in ["'s", "'t", "'re", "'ve", "'m", "'ll", "'d"] { if s[at..].starts_with(short) { return at + short.len() } }
+    let from = if s.byte(at) == ' ' { at + 1 } else { at }
+    let first = js_step(s, from)
+    if first.class == .Letter || first.class == .Number || first.class == .Other {
+        let end = first.next
+        while true {
+            let n = js_step(s, end)
+            if n.class != first.class { return end }
+            end = n.next
+        }
+    }
+    // Whitespace: all but the last one before a word, which may belong to that word.
+    let end = at
+    let last = at
+    while true {
+        let n = js_step(s, end)
+        if n.class != .Space { break }
+        last = end
+        end = n.next
+    }
+    if end < s.len() && last > at { last } else { end }
+}
+
+/// `step` with JavaScript's idea of whitespace, line breaks included.
+fn js_step(s: str, at: u64) -> Step {
+    let n = step(s, at)
+    if n.class == .End || n.class == .Letter || n.class == .Number { return n }
+    Step { class: if openez.text.is_js_space(std.text.decode_char(s, at).c) { .Space } else { .Other }, next: n.next }
+}
+
+/// Must stay the same as `vocabgen.hash`.
+@overflow(wrap)
+pub fn hash(bytes: [u8]) -> u64 {
+    let h: u64 = 14695981039346656037
+    for b in bytes { h = (h ^ b.to_u64()) * 1099511628211 }
+    h ^ (h >> 29)
+}
+
+fn read_u32(table: [u8], i: u64) -> u32 {
+    let at = i * 4
+    table[at].to_u32() | (table[at + 1].to_u32() << 8) | (table[at + 2].to_u32() << 16)
+        | (table[at + 3].to_u32() << 24)
+}
+
+/// The rank of `bytes` in the vocabulary, or `NONE`.
+fn rank_of(bytes: [u8]) -> u32 {
+    let slot = hash(bytes) & SLOT_MASK
+    while true {
+        let found = read_u32(openez.vocab.SLOTS, slot)
+        if found == 0 { return NONE }
+        let rank = found - 1
+        let from = read_u32(openez.vocab.OFFSETS, rank.to_u64()).to_u64()
+        let to = read_u32(openez.vocab.OFFSETS, rank.to_u64() + 1).to_u64()
+        if std.bytes.eq(openez.vocab.TOKENS[from..to], bytes) { return rank }
+        slot = (slot + 1) & SLOT_MASK
+    }
+    NONE
+}
+
+/// Tokens in a piece that is not one token: merge the lowest-ranked pair, leftmost first, until
+/// none is left. A heap keeps long pieces (base64, minified code) from going quadratic.
+/// `next` becomes where the part that starts at each byte ends.
+pub fn merge(piece: [u8], mut next: Vec<u64>, rank: |[u8]| -> u32) -> u64 {
+    let n = piece.len()
+    let prev: Vec<u64> = []
+    let ranks: Vec<u32> = []
+    let heap = std.BinaryHeap.new<std.Reverse<u64>>()
+    for i in 0..n {
+        next.push(i + 1)
+        prev.push(if i == 0 { 0 } else { i - 1 })
+        let r = if i + 2 <= n { rank(piece[i..i + 2]) } else { NONE }
+        ranks.push(r)
+        if r != NONE { heap.push(std.Reverse.new((r.to_u64() << 32) | i)) }
+    }
+    let count = n
+    while true {
+        let .Some(top) = heap.pop() else { break }
+        let entry = std.Reverse.into_inner(move top)
+        let at = entry & 0xffffffff
+        if ranks[at].to_u64() != entry >> 32 { continue }
+        // Join the part after `at` into it, then rank the pairs on both sides again.
+        let gone = next[at]
+        next[at] = next[gone]
+        if next[gone] < n { prev[next[gone]] = at }
+        ranks[gone] = NONE
+        count = count - 1
+        let sides: [u64; 2] = [at, prev[at]]
+        for k in 0..(if at == 0 { 1u64 } else { 2u64 }) {
+            let i = sides[k]
+            let middle = next[i]
+            let r = if middle < n { rank(piece[i..next[middle]]) } else { NONE }
+            ranks[i] = r
+            if r != NONE { heap.push(std.Reverse.new((r.to_u64() << 32) | i)) }
+        }
+    }
+    count
+}
+
+fn is_refused(s: str) -> bool {
+    if s.contains("<|") { for special in SPECIAL { if s.contains(special) { return true } } }
+    false
+}
+
+/// How many cl100k_base tokens `s` is.
+pub fn count(s: str) -> u64 {
+    if is_refused(s) { return (openez.text.js_len(s) + 3) / 4 }
+    let bytes = openez.text.as_bytes(s)
+    let total: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let end = piece_end(s, at)
+        let piece = bytes[at..end]
+        total = total + (if piece.len() == 1 || rank_of(piece) != NONE { 1 } else { merge(piece, mut [], rank_of) })
+        at = end
+    }
+    total
+}
+
+/// The first `max` tokens of `s`. Half a character at the end becomes `U+FFFD`.
+pub fn truncate(s: str, max: u64) -> str {
+    if is_refused(s) { return openez.text.js_cut(s, max * 4) }
+    let bytes = openez.text.as_bytes(s)
+    let left = max
+    let at: u64 = 0
+    while at < s.len() {
+        let end = piece_end(s, at)
+        let piece = bytes[at..end]
+        let next: Vec<u64> = [piece.len()]
+        let n = if piece.len() == 1 || rank_of(piece) != NONE { 1 } else { next.clear(); merge(piece, mut next, rank_of) }
+        if n > left {
+            let cut: u64 = 0
+            for _ in 0..left { cut = next[cut] }
+            return std.text.from_utf8_lossy(bytes[..at + cut])
+        }
+        left = left - n
+        at = end
+    }
+    s.clone()
+}

@@ -1,0 +1,195 @@
+/// `openez init`, `index`, `reindex`, `watch`, `status`, `list`, `remove` and `prune`.
+namespace openez.cmd_workspace
+
+fn say(text: str) needs { std.sys.Stdio } { openez.command.print(text) }
+
+fn stopped(message: str) -> openez.Fail { openez.Fail { message: message.clone() } }
+
+/// The folder a command was given, which must be there.
+fn folder(a: openez.command.Args) -> str needs { std.sys.Fs } fails { openez.Fail } {
+    let path = openez.workspace.absolute(if a.words.is_empty() { "." } else { a.words[0] })
+    let kind = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind } catch { std.sys.IoError { .. } => fail stopped("path does not exist: $path") }
+    if kind != .Dir { fail stopped("path is not a directory: $path") }
+    path
+}
+
+fn summary(s: openez.index.Summary) needs { std.sys.Stdio } {
+    say(openez.json.of { w => s.write(mut w) })
+    if s.skipped.is_empty() { return }
+    let few = std.text.join([("${f.path} (${f.bytes} bytes)") for f in s.skipped[..std.num.min(s.skipped.len(), 3)]], ", ")
+    std.sys.Stdio.eprintln("Skipped ${s.skipped.len()} file(s) over the size limit (code ${s.max_code_bytes} bytes, other files ${s.max_file_bytes} bytes): $few${if s.skipped.len() > 3 { ", ..." } else { "" }}\nRaise the limits with: openez config set index.max_code_file_bytes <bytes> (source code) or index.max_file_bytes <bytes> (all files)")
+}
+
+fn index(reg: openez.workspace.Registry, w: openez.workspace.Workspace, full: bool, graph: bool)
+    needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { openez.Fail } {
+    let s = openez.index.run(reg, w, full, full)?
+    if graph {
+        try { openez.build.ensure(reg, w.id)? } catch {
+            openez.Fail { message } => std.sys.Stdio.eprintln("[openez] Graph build after indexing failed; it will be retried on the next query: $message")
+        }
+    }
+    summary(s)
+}
+
+fn init(reg: openez.workspace.Registry, a: openez.command.Args)
+    needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { openez.Fail } {
+    let path = folder(a)?
+    if path == "/" { fail stopped("the filesystem root cannot be a workspace: $path") }
+    openez.seed.ignore_file(path)?
+    let old = openez.registry.at(reg, path)?
+    // A planted `.openez` link is refused before the folder is registered.
+    if old is .None { openez.workspace.make_data_dir(std.path.join(path, ".openez"))? }
+    let w = if old is .Some(e) { e.workspace.clone() } else { openez.registry.add(reg, path)? }
+    openez.workspace.write_hint(w)?
+    say(if old is .Some(_) { "Workspace '${w.name}' (${w.id}) already registered at $path" } else { "Workspace '${w.name}' (${w.id}) initialized at $path" })
+    if a.has("--no-index") { return }
+    say("Running initial index...")
+    index(reg, w, false, true)?
+}
+
+/// The registered workspace a command was given. Only `init` and `setup` register a folder, so running
+/// `index` in the wrong one starts nothing.
+fn registered(reg: openez.workspace.Registry, a: openez.command.Args) -> openez.workspace.Workspace
+    needs { openez.db.Sqlite, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { openez.Fail } {
+    let path = folder(a)?
+    let .Some(w) = openez.workspace.find(reg, path)? else { fail stopped("no workspace registered at $path. Run 'openez init' there to register and index it.") }
+    if (openez.workspace.real(w.root) ?? w.root) != (openez.workspace.real(path) ?? path) { std.sys.Stdio.eprintln("Using workspace '${w.name}' at ${w.root}.") }
+    w
+}
+
+fn refresh(reg: openez.workspace.Registry, a: openez.command.Args)
+    needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { openez.Fail } {
+    let w = registered(reg, a)?
+    // The next question about the call graph rebuilds it, so a small update stays quick.
+    index(reg, w, false, false)?
+}
+
+/// Runs until it is stopped. Changes made while it indexes wait in the watcher for the next round.
+fn watch_files(reg: openez.workspace.Registry, a: openez.command.Args)
+    needs { openez.db.Sqlite, openez.tree.Ts, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { openez.Fail } {
+    let w = registered(reg, a)?
+    openez.workspace.write_hint(w)?
+    say("Running initial index for ${w.root}...")
+    let _ = openez.index.run(reg, w, false, false)?
+    openez.build.ensure(reg, w.id)?
+    let changes = openez.watcher.open(w.root, 250)?
+    defer changes.close()
+    say("Watching ${w.root} for changes...")
+    while true {
+        if !openez.watcher.changed(mut changes, 60000)? { continue }
+        say("Change detected, re-indexing...")
+        try { index(reg, w, false, true)? } catch { openez.Fail { message } => std.sys.Stdio.eprintln("Re-index failed: $message") }
+    }
+}
+
+fn rebuild(reg: openez.workspace.Registry, a: openez.command.Args)
+    needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { openez.Fail } {
+    let path = openez.workspace.absolute(if a.words.is_empty() { "." } else { a.words[0] })
+    let .Some(e) = openez.registry.at(reg, path)? else { fail stopped("no workspace registered at $path. Run 'openez init' first.") }
+    index(reg, e.workspace, true, true)?
+}
+
+const VERSION: openez.re.Regex = openez.re.compile(r#"^\s*v?(\d+)\.(\d+)\.\d+(?:[-+].*)?\s*$"#)
+
+/// An index from an older minor release may hold less than this one would find; patch releases never change it.
+fn is_stale(version: str) -> bool {
+    if version.is_empty() { return true }
+    let (.Some(a), .Some(b)) = (VERSION.exec(version, 0), VERSION.exec(openez.index.VERSION, 0)) else { return false }
+    let (x, y) = (number(version, a, 1), number(openez.index.VERSION, b, 1))
+    x < y || (x == y && number(version, a, 2) < number(openez.index.VERSION, b, 2))
+}
+
+fn number(s: str, m: openez.re.Match, group: u64) -> u64 { std.num.parse_u64(m.get(s, group)) ?? 0 }
+
+fn status(reg: openez.workspace.Registry, a: openez.command.Args) needs { openez.db.Sqlite, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { openez.Fail } {
+    let path = openez.workspace.absolute(if a.words.is_empty() { "." } else { a.words[0] })
+    let .Some(e) = openez.registry.at(reg, path)? else { say("No workspace registered at $path\nRun 'openez init <path>' to create one."); return }
+    let w = e.workspace.clone()
+    let db = openez.store.open(w.root)?
+    defer openez.db.close(db)
+    let out: Vec<str> = [
+        "Workspace: ${w.name} (${w.id})",
+        "  Path:      ${w.root}",
+        "  Status:    ${e.status}",
+        "  Index:     ${e.indexing}",
+        "  Documents: ${openez.store.count_rows(db, "documents")?}",
+        "  Chunks:    ${openez.store.count_rows(db, "chunks")?}",
+        "  Nodes:     ${openez.store.count_rows(db, "graph_nodes")?}",
+        "  Edges:     ${openez.store.count_rows(db, "graph_edges")?}",
+        "  Max file:  ${openez.workspace.max_file_bytes(reg)?} bytes (index.max_file_bytes)",
+        "  Max code:  ${openez.workspace.max_code_bytes(reg)?} bytes (index.max_code_file_bytes)",
+        "  Serial parse: ${openez.workspace.byte_setting(reg, "index.serial_parse_bytes", 524288)?} bytes (index.serial_parse_bytes)",
+    ]
+    if !e.last_indexed.is_empty() { out.push("  Last indexed: ${e.last_indexed}") }
+    let version = openez.store.meta(db, "openez_version")?
+    out.push("  Indexed by:   ${if version.is_empty() { "an older openez that did not record its version" } else { "openez $version" }}")
+    if is_stale(version) { out.push("  Note: this index was last updated by an older release; 'openez reindex ${w.root}' rebuilds it with ${openez.index.VERSION}.") }
+    if !e.last_error.is_empty() { out.push("  Last error: ${e.last_error}") }
+    say(std.text.join(out, "\n"))
+}
+
+fn list(reg: openez.workspace.Registry) needs { openez.db.Sqlite, std.sys.Clock, std.sys.Stdio } fails { openez.Fail } {
+    let entries = openez.registry.all(reg)?
+    if entries.is_empty() { say("No workspaces registered.\nRun 'openez init <path>' to create one."); return }
+    let out: Vec<str> = ["Registered workspaces:"]
+    for e in entries {
+        let mark = match e.status { "indexed" => "✓", "error" => "✗", _ => "○" }
+        out.push("  $mark${if e.pinned { " 📌" } else { "" }} ${e.workspace.name} (${e.workspace.id})\n       ${e.workspace.root}")
+    }
+    say(std.text.join(out, "\n"))
+}
+
+fn remove(reg: openez.workspace.Registry, a: openez.command.Args) -> u8 needs { openez.db.Sqlite, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { openez.Fail } {
+    let path = openez.workspace.absolute(if a.words.is_empty() { "." } else { a.words[0] })
+    let id = a.text("--id")
+    let found = if id.is_empty() { openez.registry.at(reg, path)? } else { openez.registry.by_id(reg, id)? }
+    let .Some(e) = found else { fail stopped("no registered workspace found for ${if id.is_empty() { path } else { id }}") }
+    let w = e.workspace.clone()
+    let dir = std.path.join(w.root, ".openez")
+    let about = if openez.registry.is_shared(dir) { "This removes the registry entry and deletes this workspace's index files from $dir. The folder itself holds OpenEZ's registry and is kept. Source code is not touched." }
+        else { "This removes the registry entry and deletes the data directory. Source code is not touched." }
+    say("Workspace: ${w.name} (${w.id})\n  Path:     ${w.root}\n  Data dir: $dir\n  Indexed:  ${e.documents} docs, ${e.chunks} chunks\n$about")
+    if !a.has("--yes") && !openez.command.confirm("Proceed?")? { say("Aborted."); return 0 }
+    let r = openez.registry.remove(reg, e)?
+    say(if r.unregistered { "✓ Unregistered workspace ${w.id}" } else { "✗ Workspace ${w.id} could not be unregistered (see warnings)" })
+    if r.deleted { say(if r.shared { "✓ Deleted this workspace's index files from ${r.dir} (the folder is kept)" } else { "✓ Deleted ${r.dir}" }) }
+    for text in r.warnings { say("! $text") }
+    0
+}
+
+/// Entries whose folder is gone, such as a deleted worktree.
+fn prune(reg: openez.workspace.Registry, a: openez.command.Args) needs { openez.db.Sqlite, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { openez.Fail } {
+    let stale: u64 = 0
+    let pruned: u64 = 0
+    for e in openez.registry.all(reg)? {
+        let root: view str = e.workspace.root
+        if root != "/" && (try { let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(root))?; true } catch { std.sys.IoError { .. } => false }) { continue }
+        stale = stale + 1
+        say("  ✗ ${e.workspace.name} (${e.workspace.id})\n       $root")
+        if !a.has("--yes") { continue }
+        let r = openez.registry.remove(reg, e)?
+        if r.unregistered { pruned = pruned + 1 } else { for text in r.warnings { say("    ! $text") } }
+    }
+    say(if stale == 0 { "No workspaces with a missing root." } else if a.has("--yes") { "Pruned $pruned of $stale workspace(s)." }
+        else { "$stale workspace(s) with a missing root. Run 'openez prune -y' to remove them." })
+}
+
+pub fn run(command: str, args: [str]) -> u8
+    needs { openez.db.Sqlite, openez.tree.Ts, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let a = match openez.command.read(command, args) { .Ok(a) => a, .Err(status) => return status }
+    try {
+        let reg = openez.workspace.open_registry_write()?
+        defer openez.db.close(reg.db)
+        match command {
+            "init" => init(reg, a)?,
+            "index" => refresh(reg, a)?,
+            "watch" => watch_files(reg, a)?,
+            "reindex" => rebuild(reg, a)?,
+            "status" => status(reg, a)?,
+            "list" => list(reg)?,
+            "remove" => return remove(reg, a)?,
+            _ => prune(reg, a)?,
+        }
+        0
+    } catch { openez.Fail { message } => openez.command.refuse(false, "error", message) }
+}

@@ -1,0 +1,276 @@
+/// New releases: `openez upgrade`, and the one line that tells a user about a newer version.
+/// Downloads go through the system's `curl`, as in install.sh.
+namespace openez.release
+
+const REPO: str = "asta-nguyen/openez-graph"
+const DAY_MS: i64 = 86400000
+
+fn wrong(message: str) -> openez.Fail { openez.Fail { message: message.clone() } }
+
+/// Runs a program and gives back what it printed, or `.None` when it cannot be started.
+fn output(program: str, args: Vec<str>) -> Option<std.sys.Output> needs { std.sys.Process } {
+    let c = std.sys.command(program)
+    for a in args { std.sys.arg(mut c, a) }
+    try { .Some(std.sys.Process.run_status(c)?) } catch { std.sys.IoError { .. } => .None }
+}
+
+fn worked(o: Option<std.sys.Output>) -> bool { if o is .Some(o) { o.status == .Code(0) } else { false } }
+
+const VERSION: openez.re.Regex = openez.re.compile(r#"^v?(\d{1,9})\.(\d{1,9})\.(\d{1,9})(-|\+|$)"#)
+// A version goes into a URL and into arguments of other programs, so nothing else may get in.
+const SAFE: openez.re.Regex = openez.re.compile(r#"^\d{1,9}\.\d{1,9}\.\d{1,9}(?:-[0-9A-Za-z.-]{1,64})?(?:\+[0-9A-Za-z.-]{1,64})?$"#)
+const PLAIN: openez.re.Regex = openez.re.compile(r#"^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$"#)
+
+/// Major, minor and patch, and 1 for a release or 0 for a pre-release, which comes before it.
+fn parts(version: str) -> Option<Vec<u64>> {
+    let v = openez.text.trim(version)
+    let m = VERSION.exec(v, 0) ?? return .None
+    let out: Vec<u64> = []
+    for i in 1..4 { out.push(std.num.parse_u64(m.get(v, i)) ?? 0) }
+    out.push(if m.get(v, 4) == "-" { 0 } else { 1 })
+    .Some(out)
+}
+
+/// Whether `a` is a newer version than `b`; never when either is not a version.
+pub fn is_newer(a: str, b: str) -> bool {
+    let x = parts(a) ?? return false
+    let y = parts(b) ?? return false
+    for i in 0..4 { if x[i] != y[i] { return x[i] > y[i] } }
+    false
+}
+
+/// Asks where releases come from for the latest one: npm for npm installs, else GitHub.
+fn latest(on_npm: bool, seconds: str) -> str needs { std.sys.Process } fails { openez.Fail } {
+    let url = if on_npm { "https://registry.npmjs.org/${openez.install.PACKAGE}/latest" } else { "https://github.com/$REPO/releases/latest" }
+    let args: Vec<str> = ["-sS", "--proto", "=https", "--max-time", seconds.clone(), "-w", "\n%{http_code} %{redirect_url}", url]
+    let .Some(o) = output("curl", args) else { fail wrong("curl is needed to look up releases, and it was not found.") }
+    if o.status != .Code(0) { fail wrong("Could not look up the latest release. ${openez.text.trim(o.stderr)}") }
+    let cut = o.stdout.rfind("\n") ?? 0
+    let end = openez.text.trim(o.stdout[cut..])
+    if on_npm {
+        if !end.starts_with("200") { fail wrong("npm registry answered $end for ${openez.install.PACKAGE}.") }
+        return try { std.json.Cursor.new(o.stdout[..cut]).field("version")?.as_str()? } catch { std.json.Bad { .. } => fail wrong("npm registry gave no version for ${openez.install.PACKAGE}.") }
+    }
+    let mark = "/releases/tag/v"
+    let at = end.find(mark) ?? fail wrong("Could not find the latest release of $REPO.")
+    end[at + mark.len()..].clone()
+}
+
+pub enum Status {
+    Off { why: str },
+    /// The lookup failed, now or on the last try.
+    Unknown,
+    Current { latest: str },
+    Outdated { latest: str, command: str },
+}
+
+fn is_set(name: str) -> bool needs { std.sys.Env } {
+    let value = openez.text.lower(openez.text.trim(std.sys.Env.var(name) ?? ""))
+    !value.is_empty() && value != "0" && value != "false"
+}
+
+/// Why no lookup may run here.
+fn off() -> Option<str> needs { std.sys.Env } {
+    for name in ["OPENEZ_NO_UPDATE_CHECK", "NO_UPDATE_NOTIFIER"] { if is_set(name) { return .Some("$name is set") } }
+    for name in ["CI", "CONTINUOUS_INTEGRATION", "BUILD_NUMBER", "RUN_ID", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "CIRCLECI", "TRAVIS", "TF_BUILD", "JENKINS_URL", "TEAMCITY_VERSION", "BITBUCKET_BUILD_NUMBER", "CODEBUILD_BUILD_ID"] {
+        if is_set(name) { return .Some("running in CI ($name is set)") }
+    }
+    .None
+}
+
+/// The answer of the last lookup, kept next to the registry.
+struct Seen { at: i64, source: str, latest: str }
+
+fn last(file: str) -> Option<Seen> needs { std.sys.Fs } {
+    try {
+        let c = std.json.Cursor.new(std.sys.Fs.read(file)?)
+        let version = c.str_or("latest", "") ?? ""
+        .Some(Seen { at: c.field("checkedAt")?.as_i64()?, source: c.field("source")?.as_str()?, latest: if PLAIN.matches(version) { version } else { "" } })
+    } catch { std.sys.IoError { .. } | std.json.Bad { .. } => .None }
+}
+
+/// Compares this version with the latest release, looked up at most once a day: an offline
+/// machine tries once a day too.
+pub fn check(seconds: str) -> Status needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if off() is .Some(why) { return .Off(why.clone()) }
+    let here = openez.install.here()
+    let on_npm = here.channel == "npm" || here.channel == "npx"
+    let source = if on_npm { "npm" } else { "github" }
+    let file = std.path.join(openez.workspace.parent(openez.workspace.registry_path()), "update-check.json")
+    let now = openez.clock.now_ms()
+    let seen: Option<Seen> = if last(file) is .Some(s) && s.source == source { .Some(s.clone()) } else { .None }
+    let newest: str = if seen is .Some(s) { s.latest.clone() } else { "" }
+    if !(seen is .Some(s) && s.at <= now && now - s.at < DAY_MS) {
+        let found = try { latest(on_npm, seconds)? } catch { openez.Fail { .. } => "" }
+        // Anything but a plain release number never reaches the screen or a suggested command.
+        if PLAIN.matches(found) { newest = found }
+        let shown = if newest.is_empty() { "null" } else { "\"$newest\"" }
+        let _ = try {
+            std.sys.Fs.make_dir_all(openez.workspace.parent(file))?
+            openez.plan.replace(file, "{\"checkedAt\":$now,\"source\":\"$source\",\"latest\":$shown}\n", 0o644)?
+        }
+    }
+    if newest.is_empty() { .Unknown } else if is_newer(newest, openez.index.VERSION) { .Outdated { latest: newest, command: here.update_hint() } } else { .Current { latest: newest } }
+}
+
+/// Tells a person at a terminal about a newer release, after the command they ran.
+pub fn notice(command: str, args: [str]) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if !std.sys.Stdio.is_tty(2) || openez.text.listed(" serve watch hook upgrade doctor help ", command) { return }
+    for a in args { if a == "--json" || a == "-j" || a == "--mcp" || a == "-h" || a == "--help" { return } }
+    if check("1.2") is .Outdated { latest, command } { std.sys.Stdio.eprintln("\nopenez $latest is available (you have ${openez.index.VERSION}). Update: $command") }
+}
+
+/// Which release last updated a project's index, or `.None` when there is no index. `stale` when
+/// that was an older minor or major release; a patch never changes what an index holds.
+pub struct Built { pub by: str, pub known: bool, pub stale: bool }
+
+pub fn built(root: str, version: str) -> Option<Built> needs { openez.db.Sqlite, std.sys.Fs } {
+    let file = std.path.join(root, ".openez/index.sqlite")
+    if openez.workspace.real(file) is .None { return .None }
+    let by = try {
+        let db = openez.db.open(file)?
+        defer openez.db.close(db)
+        openez.store.meta(db, "openez_version")?
+    } catch { openez.Fail { .. } => return .None }
+    if by.is_empty() { return .Some(Built { by: "an older openez that did not record its version", known: false, stale: true }) }
+    let stale = if parts(by) is .Some(a) && parts(version) is .Some(b) { a[0] < b[0] || a[0] == b[0] && a[1] < b[1] } else { false }
+    .Some(Built { by: "openez $by", known: true, stale })
+}
+
+fn show_stale(version: str) needs { openez.db.Sqlite, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { openez.Fail } {
+    let .Some(reg) = openez.workspace.open_registry()? else { return }
+    defer openez.db.close(reg.db)
+    let lines: Vec<str> = []
+    for e in openez.registry.all(reg)? {
+        if built(e.workspace.root, version) is .Some(b) && b.stale { lines.push("  ${e.workspace.root} (${b.by})") }
+    }
+    if lines.is_empty() { return }
+    openez.command.print("\nThese project indexes were last updated by an older release than $version:\n${std.text.join(lines, "\n")}")
+    openez.command.print("They update changed files the next time an agent opens them or you run 'openez index'. Run 'openez reindex <path>' for a full rebuild when the CHANGELOG asks for one.")
+}
+
+/// `linux-x64`, when a release has a program for it.
+fn target() -> Option<str> needs { std.sys.Env } {
+    let system = if std.os.linux() { "linux" } else if std.os.macos() { "darwin" } else { return .None }
+    let .Some(cpu) = std.os.host_arch() else { return .None }
+    .Some("$system-${if cpu == .X86_64 { "x64" } else { "arm64" }}")
+}
+
+pub fn download(url: str, file: str, own_server: bool) needs { std.sys.Process } fails { openez.Fail } {
+    let args: Vec<str> = ["-fsSL", "-o", file.clone(), url.clone()]
+    if !own_server { args.append_move(["--proto", "=https"]) }
+    let .Some(o) = output("curl", args) else { fail wrong("curl is needed to download a release, and it was not found.") }
+    if o.status != .Code(0) { fail wrong("Download failed: $url\n${openez.text.trim(o.stderr)}") }
+}
+
+/// The hash SHA256SUMS lists for a file.
+fn listed_hash(sums: str, file: str) -> str {
+    for line in sums.split("\n") {
+        let words = openez.text.collapse(openez.text.trim(line)).split(" ")
+        if words.len() == 2 && words[0].len() == 64 && (words[1] == file || words[1] == "*$file") { return openez.text.lower(words[0]) }
+    }
+    ""
+}
+
+/// Checks where the archive was built, as install.sh does. A failed check stops the upgrade;
+/// without a signed-in `gh` that can check it, the hash stands alone.
+fn provenance(archive: str, version: str) -> str needs { std.sys.Process } fails { openez.Fail } {
+    if !worked(output("gh", ["--version"])) { return "GitHub CLI (gh) not found; build provenance not checked (SHA-256 only)." }
+    if !is_newer(version, "1.8.0") { return "v$version predates build attestations; checked SHA-256 only." }
+    if !worked(output("gh", ["auth", "status", "--hostname", "github.com"])) { return "gh is not signed in to github.com; build provenance not checked (SHA-256 only)." }
+    let help = output("gh", ["attestation", "verify", "--help"])
+    if !(help is .Some(h) && h.status == .Code(0) && "${h.stdout}${h.stderr}".contains("--source-ref")) { return "gh is too old to verify build provenance; checked SHA-256 only." }
+    let checked = output("gh", ["attestation", "verify", archive.clone(), "--hostname", "github.com", "--repo", REPO.clone(), "--signer-workflow", "$REPO/.github/workflows/release.yml", "--source-ref=refs/tags/v$version"])
+    if worked(checked) { return "Build provenance verified (gh attestation verify)." }
+    fail wrong("Build provenance check failed for ${std.path.file_name(archive) ?? archive.clone()}; not installing.\n${if checked is .Some(c) { openez.text.trim(c.stderr) } else { "" }}")
+}
+
+/// Puts the program of a release in place of the one at `at`.
+fn install(version: str, at: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { openez.Fail } {
+    let .Some(name) = target() else { fail wrong("There is no standalone executable for this system. Install with npm: npm install -g ${openez.install.PACKAGE}") }
+    let archive = "openez-$name.tar.gz"
+    let folder = openez.workspace.parent(at)
+    try { std.sys.AtomicFile.create(std.path.join(folder, ".openez-upgrade"), 0o600)?.abort() } catch { std.sys.IoError { .. } =>
+        fail wrong("Cannot write to $folder. Rerun the install script with OPENEZ_INSTALL_DIR=$folder, or run openez upgrade as the user who owns that folder.") }
+    let own = std.sys.Env.var("OPENEZ_DOWNLOAD_BASE") ?? ""
+    while own.ends_with("/") { own = own[..own.len() - 1].clone() }
+    let base = if own.is_empty() { "https://github.com/$REPO/releases/download/v$version" } else { own }
+
+    // Creating the folder fails when someone made one with this name before.
+    let work = std.path.join(std.sys.temp_dir(), "openez-upgrade-${std.sys.Process.pid()}-${std.sys.Clock.wall().ns}")
+    try { std.sys.Fs.create_dir_mode(work, 0o700)? } catch { std.sys.IoError { kind, .. } => fail wrong("Cannot create $work: ${kind.message()}") }
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    let file = std.path.join(work, archive)
+    openez.command.print("Downloading $archive (v$version)...")
+    download("$base/$archive", file, !own.is_empty())?
+    download("$base/SHA256SUMS", std.path.join(work, "SHA256SUMS"), !own.is_empty())?
+    try {
+        let wanted = listed_hash(std.text.from_utf8_lossy(std.sys.Fs.read(std.path.join(work, "SHA256SUMS"))?), archive)
+        if wanted.is_empty() || wanted != std.text.to_hex(std.crypto.sha256(std.sys.Fs.read(file)?).to_vec()) { fail wrong("SHA-256 mismatch for $archive; not installing.") }
+        openez.command.print("✓ Checksum verified")
+        openez.command.print(provenance(file, version)?)
+
+        let out = std.path.join(work, "out")
+        std.sys.Fs.create_dir_mode(out, 0o700)?
+        let tar = output("tar", ["-xf", file.clone(), "-C", out.clone()])
+        if !worked(tar) { fail wrong("Could not extract $archive: ${if tar is .Some(t) { openez.text.trim(t.stderr) } else { "tar was not found" }}") }
+        let program = std.path.join(out, "openez")
+        if !(try { std.sys.Fs.lstat(program)?.kind == .File } catch { std.sys.IoError { .. } => false }) { fail wrong("$archive holds no openez.") }
+        // One that does not run here, or is another version, never replaces the one that works.
+        let said = output(program, ["--version"])
+        if !(said is .Some(s) && s.status == .Code(0) && openez.text.trim(s.stdout) == version) {
+            fail wrong("The downloaded openez did not report version $version (${if said is .Some(s) { openez.text.trim("${s.stdout}${s.stderr}") } else { "it does not run" }}); not installing.")
+        }
+        openez.plan.replace(at, std.sys.Fs.read(program)?, 0o755)?
+    } catch {
+        std.sys.IoError { path, kind } => fail wrong("$path: ${kind.message()}"),
+        openez.Fail { message } => fail wrong(message),
+    }
+    openez.command.print("✓ Installed openez $version to $at")
+}
+
+pub fn upgrade(args: [str]) -> u8 needs { openez.db.Sqlite, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let a = match openez.command.read("upgrade", args) { .Ok(a) => a, .Err(status) => return status }
+    let current = openez.index.VERSION
+    let here = openez.install.here()
+    try {
+        let asked = a.text("--to")
+        if asked.starts_with("v") { asked = asked[1..].clone() }
+        if a.has("--to") && (!SAFE.matches(asked) || asked.contains("..")) { fail wrong("'${a.text("--to")}' is not a version such as 1.10.0.") }
+        let version = if a.has("--to") { asked } else { latest(here.channel == "npm" || here.channel == "npx", "30")? }
+        if !SAFE.matches(version) || version.contains("..") { fail wrong("the latest version was reported as '$version', which is not a release version; not upgrading.") }
+        openez.command.print("Installed: openez $current (${here.described()}, ${here.location})")
+        openez.command.print("${if a.has("--to") { "Requested:" } else { "Latest:   " }} openez $version")
+        if !a.has("--to") && !is_newer(version, current) {
+            openez.command.print("Already up to date.")
+            show_stale(current)?
+            return 0
+        }
+        let run: Vec<str> = match here.channel { "npm" => here.command(version), "scoop" => ["scoop", "update", "openez"], _ => [] }
+        let line = std.text.join(run, " ")
+        if here.channel == "npx" { openez.command.print("npx runs the version you ask for: npx -y ${openez.install.PACKAGE}@$version <command>") }
+        if a.has("--check") {
+            if !run.is_empty() { openez.command.print("Upgrade runs: $line") } else if here.channel == "binary" { openez.command.print("Upgrade replaces ${here.location}.") }
+            show_stale(version)?
+            return 0
+        }
+        if here.channel == "npx" { return 0 }
+        if run.is_empty() { install(version, here.location)? } else {
+            openez.command.print("Running: $line")
+            let c = std.sys.command(run[0])
+            for word in run[1..] { std.sys.arg(mut c, word) }
+            c.stdout = .Inherit
+            c.stderr = .Inherit
+            if !(try { std.sys.Process.run_status(c)?.status == .Code(0) } catch { std.sys.IoError { .. } => false }) { fail wrong("'$line' failed.") }
+        }
+        openez.command.print("Restart your agents so they start the new openez.")
+        show_stale(version)?
+        0
+    } catch { openez.Fail { message } => openez.command.refuse(false, "error", message) }
+}
+
+test "versions" {
+    assert(is_newer("1.12.0", "1.11.9") && is_newer("1.12.0", "1.12.0-beta.2") && !is_newer("1.12.0", "1.12.0") && !is_newer("latest", "1.0.0"))
+    assert(!SAFE.matches("1.2.3/../../x") && !SAFE.matches("1.2.3 & rm") && SAFE.matches("1.2.3-beta.1"))
+    assert(listed_hash("${std.text.repeat("A", 64)}  openez-linux-x64.tar.gz\r\n", "openez-linux-x64.tar.gz") == std.text.repeat("a", 64))
+}

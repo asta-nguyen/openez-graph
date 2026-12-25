@@ -1,0 +1,548 @@
+/// The agents `openez setup` knows: where each keeps its MCP servers, hooks and instructions, and
+/// what setup writes there, so that `doctor` can check it and `uninstall` can take it out again.
+namespace openez.agents
+
+pub const IDS: [str; 9] = ["claude", "codex", "opencode", "devin", "gemini", "antigravity", "cursor", "kiro", "copilot"]
+const LABEL: str = "openez"
+const START: str = "<!-- openez:start -->"
+const END: str = "<!-- openez:end -->"
+
+const RULES: str = r#"<!-- openez:start -->
+
+## OpenEZ workflow
+
+This project is indexed by OpenEZ (a search index plus a symbol and call graph).
+
+- For any question about where code lives, how it works or what calls what, call `code_query` before grep, find or reading whole files. A symbol name, `path#symbol` or `what calls X` returns the definition with numbered source, callers with call-site lines, and callees in one call.
+- Read only the line ranges it returns. Do not repeat its search with grep, and do not hand the same lookup to a search subagent (such as Explore).
+- Use `code_outline` for the functions, classes and exports of one file before reading it in full.
+- Use `code_routes` to find which handler serves a web route (`POST /orders/42`) (Express, Hono, Next.js, NestJS, FastAPI, Flask, Django, Django REST framework).
+- Before code work in a new session, call `memory_recall` with 1–3 keywords from the task. Call `memory_write` after a decision or non-obvious constraint is confirmed.
+- If the OpenEZ MCP tools are not loaded (or you are a subagent without them), use the shell: `openez query "<question>"` (code_query), `openez callers <symbol>`, `openez callees <symbol>`, `openez outline <file>` (code_outline), `openez context <symbol>` (code_context), `openez impact <symbol>` (code_impact), `openez tests <symbol|file>` (affected_tests), `openez path <from> <to>` (call_path) and `openez routes "<METHOD /path>"` (code_routes). Add `--json` for JSON. Exit code 2 means nothing matched; 3 means several symbols matched and the others are listed, so pass `path:line` to pick one.
+- If a tool says the project is not indexed, or results are clearly unrelated, use your normal tools. Grep is still right for exact strings and regexes.
+<!-- openez:end -->"#
+
+/// Tools that only read, and the shell commands that do the same, run without a question in Claude Code.
+const ALLOWED: [str; 23] = [
+    "mcp__openez__code_query",
+    "mcp__openez__code_outline",
+    "mcp__openez__code_context",
+    "mcp__openez__code_routes",
+    "mcp__openez__graph_neighbors",
+    "mcp__openez__diff_context",
+    "mcp__openez__code_impact",
+    "mcp__openez__affected_tests",
+    "mcp__openez__call_path",
+    "mcp__openez__architecture_report",
+    "mcp__openez__memory_recall",
+    "mcp__openez__list_workspaces",
+    "Bash(openez query *)",
+    "Bash(openez callers *)",
+    "Bash(openez callees *)",
+    "Bash(openez outline *)",
+    "Bash(openez context *)",
+    "Bash(openez impact *)",
+    "Bash(openez tests *)",
+    "Bash(openez path *)",
+    "Bash(openez report)",
+    "Bash(openez report *)",
+    "Bash(openez routes *)",
+]
+
+/// What a hook command of ours holds: the arguments it runs openez with, or the script openez 1.x wrote.
+const ON_SEARCH: [str; 2] = ["hook search-reminder", "claude-search-reminder.mjs"]
+const ON_PROMPT: [str; 2] = ["hook prompt-reminder", "claude-prompt-reminder.mjs"]
+const ON_SESSION: [str; 2] = ["hook session-reminder", "session-start-reminder.mjs"]
+const PROMPT_CONTEXT: [str; 1] = ["hook prompt-context"]
+const SEARCH_CONTEXT: [str; 1] = ["hook search-context"]
+const OLD_SCRIPTS: [str; 4] = ["claude-search-reminder.mjs", "session-start-reminder.mjs", "claude-prompt-reminder.mjs", "search-context-filter.mjs"]
+
+/// Where an agent lists its MCP servers: under `keys` in a JSON or TOML file.
+pub struct Place {
+    pub path: str,
+    pub toml: bool = false,
+    pub keys: Vec<str>,
+    /// An older openez wrote there, and setup now cleans it up.
+    pub old: bool = false,
+}
+
+@derive(std.Eq, Copy)
+pub enum HookKind {
+    /// The agent's own settings, for every project.
+    User,
+    /// Claude Code's personal settings in one project.
+    Project,
+    /// A file that holds nothing but our hook.
+    Whole,
+}
+
+pub struct HookFile { pub path: str, pub kind: HookKind }
+
+pub struct Agent {
+    pub id: str,
+    pub name: str,
+    /// The agent's own command.
+    pub command: str,
+    /// The instruction file it reads in a project.
+    pub rules: str,
+    pub places: Vec<Place>,
+    pub hooks: Vec<HookFile>,
+}
+
+fn wrong(message: str) -> openez.Fail { openez.Fail { message: message.clone() } }
+
+fn home(rest: str) -> str needs { std.sys.Env, std.sys.Fs } { std.path.join(openez.workspace.home(), rest) }
+
+/// An agent's settings folder, which the environment variable `name` can move.
+fn folder(name: str, usual: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if openez.workspace.env(name) is .Some(dir) { openez.workspace.absolute(dir) } else { home(usual) }
+}
+
+fn claude_settings() -> str needs { std.sys.Env, std.sys.Fs } { std.path.join(folder("CLAUDE_CONFIG_DIR", ".claude"), "settings.json") }
+
+fn make(id: str, name: str, command: str, rules: str, path: str, move hooks: Vec<HookFile>) -> Agent {
+    Agent { id: id.clone(), name: name.clone(), command: command.clone(), rules: rules.clone(), places: [Place { path: path.clone(), keys: ["mcpServers"] }], hooks }
+}
+
+pub fn agent(id: str, project: Option<str>) -> Agent needs { std.sys.Env, std.sys.Fs } {
+    match id {
+        "claude" => {
+            let a = make(id, "Claude Code", "claude", "CLAUDE.md", if openez.workspace.env("CLAUDE_CONFIG_DIR") is .Some(dir) { std.path.join(openez.workspace.absolute(dir), ".claude.json") } else { home(".claude.json") }, [])
+            a.places.push(Place { path: home(".claude/settings.json"), keys: ["mcpServers"], old: true })
+            if project is .Some(p) { a.hooks.push(HookFile { path: std.path.join(p, ".claude/settings.local.json"), kind: .Project }) }
+            a
+        }
+        "codex" => {
+            let dir = folder("CODEX_HOME", ".codex")
+            let a = make(id, "Codex", "codex", "AGENTS.md", "", [HookFile { path: std.path.join(dir, "hooks.json"), kind: .User }])
+            a.places = [Place { path: std.path.join(dir, "config.toml"), toml: true, keys: ["mcp_servers"] }]
+            a
+        }
+        "opencode" => {
+            let a = make(id, "OpenCode", "opencode", "AGENTS.md", "", [])
+            a.places = []
+            for file in ["opencode.json", "opencode.jsonc"] {
+                a.places.push(Place { path: home(".config/opencode/$file"), keys: ["mcp"] })
+                a.places.push(Place { path: home(".config/opencode/$file"), keys: ["mcp", "servers"] })
+            }
+            a
+        }
+        "devin" => {
+            let a = make(id, "Devin CLI", "devin", "AGENTS.md", home(".config/devin/mcp_config.json"), [HookFile { path: home(".config/devin/config.json"), kind: .User }])
+            a.places.push(Place { path: home(".config/devin/config.json"), keys: ["mcpServers"], old: true })
+            a
+        }
+        "gemini" => make(id, "Gemini CLI", "gemini", "GEMINI.md", home(".gemini/settings.json"), [HookFile { path: home(".gemini/settings.json"), kind: .User }]),
+        "antigravity" => make(id, "Antigravity", "agy", "AGENTS.md", home(".gemini/config/mcp_config.json"), []),
+        "cursor" => make(id, "Grok Build (Cursor)", "grok", "AGENTS.md", home(".cursor/mcp.json"), []),
+        "kiro" => make(id, "Kiro", "kiro-cli", "AGENTS.md", home(".kiro/settings/mcp.json"), []),
+        _ => {
+            let dir = folder("COPILOT_HOME", ".copilot")
+            make(id, "GitHub Copilot CLI", "copilot", "AGENTS.md", std.path.join(dir, "mcp-config.json"), [HookFile { path: std.path.join(dir, "hooks/openez.json"), kind: .Whole }])
+        }
+    }
+}
+
+// ── The MCP server entry ──
+
+pub enum Entry {
+    Absent,
+    /// The command line it starts, empty when it names no command.
+    Present { line: Vec<str> },
+    Unreadable { why: str },
+}
+
+fn toml_doc(path: str, text: str) -> openez.jsonc.Doc fails { openez.Fail } {
+    try { openez.jsonc.read(toml.encode_json(toml.parse(text)?, false))? } catch {
+        toml.Error { .. } => fail wrong("Could not parse $path as TOML; fix it, then rerun."),
+        openez.jsonc.Bad { .. } => fail wrong("Could not read $path as TOML; fix it, then rerun."),
+    }
+}
+
+fn settings(p: openez.plan.Plan, place: Place) -> openez.jsonc.Doc needs { std.sys.Fs } fails { openez.Fail } {
+    if place.toml { toml_doc(place.path, p.text(place.path)? ?? "")? } else { p.settings(place.path)? }
+}
+
+/// Our entry in `d`. OpenCode 1.x lists servers next to `servers`, so there only one with a command is one.
+fn entry_in(d: openez.jsonc.Doc, place: Place) -> Option<u64> {
+    let .Some(list) = d.find(place.keys) else { return .None }
+    let .Some(at) = d.under(list, LABEL) else { return .None }
+    if !d.is_object(at) || place.keys.len() == 1 && place.keys[0] == "mcp" && d.under(at, "command") is .None { return .None }
+    .Some(at)
+}
+
+pub fn read_entry(p: openez.plan.Plan, place: Place) -> Entry needs { std.sys.Fs } {
+    try {
+        let d = settings(p, place)?
+        let .Some(at) = entry_in(d, place) else { return .Absent }
+        let line: Vec<str> = []
+        let words: Vec<u64> = []
+        if d.under(at, "command") is .Some(c) { if d.is_list(c) { words = d.kids(c) } else { words.push(c); if d.under(at, "args") is .Some(a) { words.append_move(d.kids(a)) } } }
+        for w in words { line.push(d.string(w) ?? d.json(w)) }
+        .Present { line }
+    } catch { openez.Fail { message } => .Unreadable { why: message.clone() } }
+}
+
+pub fn is_set_up(p: openez.plan.Plan, a: Agent) -> bool needs { std.sys.Fs } {
+    for place in a.places { if !place.old && read_entry(p, place) is .Present { .. } { return true } }
+    false
+}
+
+/// Takes our entry out, and the list too when nothing else is in it. `false` when there was none.
+fn drop_entry(mut p: openez.plan.Plan, place: Place) -> bool needs { std.sys.Fs } fails { openez.Fail } {
+    let d = settings(p, place)?
+    if entry_in(d, place) is .None { return false }
+    let path = place.keys.clone()
+    path.push(LABEL.clone())
+    try {
+        // `mcp.servers` stays, as it says which layout the user chose.
+        if place.keys.len() == 1 { d.prune(path)? } else { d.drop(path)? }
+    } catch { openez.jsonc.Bad { .. } => fail wrong("Could not edit ${place.path}; remove the '$LABEL' server by hand.") }
+    if !place.toml { p.save(place.path, d)?; return true }
+    p.write(place.path, .Some(without_server(p.text(place.path)? ?? "", place.path, d)?))?
+    true
+}
+
+/// A Codex config without our server, which must then read as `wanted`.
+fn without_server(text: str, path: str, wanted: openez.jsonc.Doc) -> str fails { openez.Fail } {
+    let next = try {
+        let cut = toml.delete_path_with(text, "mcp_servers.$LABEL", true, .V1_1)?
+        if wanted.find(["mcp_servers"]) is .None { toml.delete_path_with(cut, "mcp_servers", true, .V1_1)? } else { cut }
+    } catch { _ => fail wrong("Could not remove [mcp_servers.$LABEL] from $path; remove that table by hand.") }
+    if !openez.jsonc.same(toml_doc(path, next)?, wanted) { fail wrong("Could not remove [mcp_servers.$LABEL] from $path without other changes; remove that table by hand.") }
+    next
+}
+
+/// A Codex config with our server as its last table.
+fn with_server(text: str, path: str, command: str) -> str fails { openez.Fail } {
+    let run = toml.format_toml_string(command)
+    let wanted = toml_doc(path, text)?
+    let bare = wanted.clone()
+    try {
+        bare.drop(["mcp_servers", LABEL])?
+        wanted.put(["mcp_servers", LABEL], "{\"command\":${openez.chunks.quoted(command)},\"args\":[\"serve\",\"--mcp\"],\"startup_timeout_sec\":120}")?
+        let kept = std.text.trim_end(toml.delete_path_with(text, "mcp_servers.$LABEL", true, .V1_1)?).clone()
+        let next = "$kept${if kept.is_empty() { "" } else { "\n\n" }}[mcp_servers.$LABEL]\ncommand = $run\nargs = [ \"serve\", \"--mcp\" ]\nstartup_timeout_sec = 120\n"
+        if text.contains("\r\n") { next = next.replace("\r\n", "\n").replace("\n", "\r\n") }
+        // Servers written inline cannot be followed by a table.
+        let fits = try { openez.jsonc.same(toml_doc(path, next)?, wanted) } catch { openez.Fail { .. } => false }
+        if !fits { next = toml.set_value(text, "mcp_servers.$LABEL", "{ command = $run, args = [\"serve\", \"--mcp\"], startup_timeout_sec = 120 }")? }
+        if openez.jsonc.same(toml_doc(path, next)?, wanted) { return next }
+    } catch { _ => {} }
+    fail wrong("Could not add [mcp_servers.$LABEL] to $path without other changes; add it by hand (openez setup codex --print-config shows it).")
+}
+
+// ── Hooks ──
+
+fn is_ours(command: str, marks: [str]) -> bool { for m in marks { if command.contains(m) { return true } }; false }
+
+/// The commands of one hook group; Copilot lists its handlers without groups.
+fn commands(d: openez.jsonc.Doc, group: u64) -> Vec<str> {
+    let handlers: Vec<u64> = [group]
+    if d.under(group, "hooks") is .Some(list) && d.is_list(list) { handlers = d.kids(list) }
+    let out: Vec<str> = []
+    for h in handlers { for key in ["command", "bash"] { if d.under(h, key) is .Some(c) { if d.string(c) is .Some(s) { out.push(s.clone()); break } } } }
+    out
+}
+
+/// The groups of an event as JSON, without those that hold one of our commands.
+fn others(d: openez.jsonc.Doc, event: str, marks: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(list) = d.find(["hooks", event.clone()]) else { return out }
+    for g in d.kids(list) {
+        let ours = false
+        for c in commands(d, g) { ours = ours || is_ours(c, marks) }
+        if !ours { out.push(d.json(g)) }
+    }
+    out
+}
+
+/// Our groups of an event replaced by `add`; an event without groups, and no hooks at all, go.
+fn set_hooks(mut d: openez.jsonc.Doc, event: str, marks: [str], add: Vec<str>) fails { openez.jsonc.Bad } {
+    let all = others(d, event, marks)
+    all.append_move(add.clone())
+    if !all.is_empty() { d.put(["hooks", event.clone()], "[${std.text.join(all, ",")}]")?; return }
+    d.prune(["hooks", event.clone()])?
+}
+
+fn has_hook(d: openez.jsonc.Doc, event: str, marks: [str]) -> bool {
+    let .Some(list) = d.find(["hooks", event.clone()]) else { return false }
+    others(d, event, marks).len() != d.kids(list).len()
+}
+
+fn marks_of(kind: HookKind) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in ON_SESSION { if kind != .Project { out.push(m.clone()) } }
+    for m in ON_SEARCH { if kind == .Project { out.push(m.clone()) } }
+    for m in ON_PROMPT { if kind == .Project { out.push(m.clone()) } }
+    if kind != .Whole { out.push(PROMPT_CONTEXT[0].clone()); out.push(SEARCH_CONTEXT[0].clone()) }
+    out
+}
+
+/// The hook commands of ours in a file.
+pub fn read_hooks(p: openez.plan.Plan, file: HookFile) -> Vec<str> needs { std.sys.Fs } fails { openez.Fail } {
+    let out: Vec<str> = []
+    let d = p.settings(file.path)?
+    let .Some(hooks) = d.find(["hooks"]) else { return out }
+    if !d.is_object(hooks) { return out }
+    for event in d.kids(hooks) {
+        if !d.is_list(event) { continue }
+        for g in d.kids(event) { for c in commands(d, g) { if is_ours(c, marks_of(file.kind)) { out.push(c.clone()) } } }
+    }
+    out
+}
+
+fn drop_hooks(mut p: openez.plan.Plan, file: HookFile) -> bool needs { std.sys.Fs } fails { openez.Fail } {
+    if read_hooks(p, file)?.is_empty() { return false }
+    if file.kind == .Whole { p.write(file.path, .None)?; return true }
+    let d = p.settings(file.path)?
+    let .Some(hooks) = d.find(["hooks"]) else { return false }
+    try { for event in d.keys(hooks) { if has_hook(d, event, marks_of(file.kind)) { set_hooks(mut d, event, marks_of(file.kind), [])? } } } catch {
+        openez.jsonc.Bad { .. } => fail wrong("Could not edit ${file.path}; remove the OpenEZ hooks by hand.")
+    }
+    // Setup made this personal file, so one left empty goes.
+    if file.kind == .Project && d.keys(0).is_empty() { p.write(file.path, .None)? } else { p.save(file.path, d)? }
+    true
+}
+
+// ── The instruction file ──
+
+/// Where our block starts and ends, if the file has one.
+fn block_in(text: str, file: str) -> Option<(u64, u64)> fails { openez.Fail } {
+    let (start, end) = (text.find(START) ?? text.len(), text.find(END) ?? text.len())
+    if start == text.len() && end == text.len() { return .None }
+    if start == text.len() || end == text.len() || end < start { fail wrong("Unmatched or misordered OpenEZ managed-block markers in $file. Fix the file manually or remove both markers.") }
+    .Some((start, end + END.len()))
+}
+
+fn rules_text(p: openez.plan.Plan, path: str) -> str needs { std.sys.Fs } fails { openez.Fail } {
+    let linked = try { std.sys.Fs.lstat(path)?.kind == .Symlink } catch { std.sys.IoError { .. } => false }
+    if linked { fail wrong("Refusing to manage symlinked instruction file: $path") }
+    p.text(path)? ?? ""
+}
+
+pub fn has_rules(p: openez.plan.Plan, path: str) -> bool needs { std.sys.Fs } {
+    let text = try { rules_text(p, path)? } catch { openez.Fail { .. } => "" }
+    text.contains(START) && text.contains(END)
+}
+
+fn add_rules(mut p: openez.plan.Plan, project: str, file: str) -> str needs { std.sys.Fs } fails { openez.Fail } {
+    let path = std.path.join(project, file)
+    let text = rules_text(p, path)?
+    let next = if block_in(text, file)? is .Some(at) { "${text[..at.0]}$RULES${text[at.1..]}" } else {
+        "$text${if text.is_empty() { "" } else if text.ends_with("\n") { "\n" } else { "\n\n" }}$RULES\n"
+    }
+    if next != text { p.write(path, .Some(next), true)? }
+    path
+}
+
+/// Takes the block out with the blank line setup put before it; a file with nothing else goes.
+fn drop_rules(mut p: openez.plan.Plan, project: str, file: str) -> Option<str> needs { std.sys.Fs } fails { openez.Fail } {
+    let path = std.path.join(project, file)
+    let text = rules_text(p, path)?
+    let .Some(at) = block_in(text, file)? else { return .None }
+    let (before, after) = (text[..at.0].clone(), text[at.1..].clone())
+    if after.starts_with("\r\n") { after = after[2..].clone() } else if after.starts_with("\n") { after = after[1..].clone() }
+    if after.is_empty() { if before.ends_with("\n\r\n") { before = before[..before.len() - 2].clone() } else if before.ends_with("\n\n") { before = before[..before.len() - 1].clone() } }
+    let next = "$before$after"
+    p.write(path, if openez.text.trim(next).is_empty() { .None } else { .Some(next) }, true)?
+    .Some(path)
+}
+
+// ── Setup ──
+
+pub struct Choice {
+    /// `None` keeps a hook that is there and adds none.
+    pub prompt: Option<bool>,
+    pub search: Option<bool>,
+}
+
+struct Setup { program: str, choice: Choice, said: Vec<str>, entry: str }
+
+/// A hook handler as JSON, with more fields given as text.
+fn Setup.handler(s: Setup, arguments: str, timeout: u64, more: str = "") -> str {
+    let command = "\"${s.program}\" hook $arguments"
+    "{\"type\":\"command\",\"command\":${openez.chunks.quoted(command)},\"timeout\":$timeout$more}"
+}
+
+/// The groups that run a hook before a search: the Grep tool, and shell commands that start with one of `starts`.
+fn Setup.on_search(s: Setup, arguments: str, starts: Vec<str>) -> Vec<str> {
+    let shell: Vec<str> = [s.handler(arguments, 5, ",\"if\":\"Bash($w *)\"") for w in starts]
+    ["{\"matcher\":\"Grep\",\"hooks\":[${s.handler(arguments, 5)}]}", "{\"matcher\":\"Bash\",\"hooks\":[${std.text.join(shell, ",")}]}"]
+}
+
+/// Adds, renews or removes a hook the user has to ask for; `true` when it is on afterwards.
+fn set_optional(mut d: openez.jsonc.Doc, event: str, marks: [str], choice: Option<bool>, groups: Vec<str>) -> bool fails { openez.jsonc.Bad } {
+    let on = choice ?? has_hook(d, event, marks)
+    if on || has_hook(d, event, marks) { set_hooks(mut d, event, marks, if on { groups.clone() } else { [] })? }
+    on
+}
+
+fn Setup.hooks(mut s: Setup, mut p: openez.plan.Plan, id: str, file: HookFile, project: str) needs { std.sys.Fs } fails { openez.Fail } {
+    if file.kind == .Whole {
+        let command = "\"${s.program}\" hook session-reminder --flat"
+        let text = "{\"version\":1,\"hooks\":{\"sessionStart\":[{\"type\":\"command\",\"bash\":${openez.chunks.quoted(command)},\"powershell\":${openez.chunks.quoted("& $command")},\"timeoutSec\":5}]}}"
+        p.write(file.path, .Some("${openez.json.laid_out(text)}\n"))?
+        return
+    }
+    if file.kind == .Project { openez.plan.inside(project, file.path)? }
+    let d = p.settings(file.path)?
+    // Gemini CLI counts in milliseconds.
+    let unit: u64 = if id == "gemini" { 1000 } else { 1 }
+    try {
+        if file.kind == .Project {
+            set_hooks(mut d, "UserPromptSubmit", ON_PROMPT, ["{\"hooks\":[${s.handler("prompt-reminder", 5)}]}"])?
+            set_hooks(mut d, "PreToolUse", ON_SEARCH, s.on_search("search-reminder", ["grep", "rg"]))?
+        } else { set_hooks(mut d, "SessionStart", ON_SESSION, ["{\"hooks\":[${s.handler("session-reminder", 5 * unit)}]}"])? }
+        if id != "devin" {
+            let event = if id == "gemini" { "BeforeAgent" } else { "UserPromptSubmit" }
+            let on = set_optional(mut d, event, PROMPT_CONTEXT, s.choice.prompt, ["{\"hooks\":[${s.handler("prompt-context --agent $id", 5 * unit)}]}"])?
+            s.said.push(if on { "  Context: on, index lookups for the symbols and files a prompt names (--no-prompt-context turns it off)" } else { "  Context: off (--prompt-context adds index lookups for the names in each prompt)" })
+        }
+        if id == "claude" || id == "codex" {
+            let run = "search-context --agent $id"
+            let groups = if id == "claude" { s.on_search(run, ["grep", "rg", "git grep"]) } else { let one: Vec<str> = ["{\"matcher\":\"Bash\",\"hooks\":[${s.handler(run, 5)}]}"]; one }
+            let on = set_optional(mut d, "PreToolUse", SEARCH_CONTEXT, s.choice.search, groups)?
+            s.said.push(if !on { "  Search:  off (--search-context adds them before a search for a name)" } else { "  Search:  on, the definition, callers and callees of a name before ${if id == "claude" { "Grep, grep" } else { "grep" }} or rg looks for it (--no-search-context turns it off)" })
+        }
+    } catch { openez.jsonc.Bad { .. } => fail wrong("Could not edit ${file.path}; fix it, then rerun setup.") }
+    p.save(file.path, d)?
+}
+
+/// Plans what makes `id` use this openez in `project`, and gives back what to tell the user and, for
+/// `--print-config`, the server entry with the file it goes into.
+pub fn setup(mut p: openez.plan.Plan, id: str, project: str, choice: Choice) -> (Vec<str>, str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { openez.Fail } {
+    let program = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => fail wrong("Cannot tell where the openez program is") }
+    let a = agent(id, .Some(project.clone()))
+    let s = Setup { program: program.clone(), choice: choice.clone(), said: [], entry: "" }
+    let place = a.places[0].clone()
+    let quoted = openez.chunks.quoted(program)
+    let run = "\"command\":$quoted,\"args\":[\"serve\",\"--mcp\"]"
+    let value = match id {
+        "claude" => "{\"type\":\"stdio\",$run,\"env\":{}}",
+        "cursor" => "{\"type\":\"stdio\",$run}",
+        "copilot" => "{\"type\":\"local\",$run,\"tools\":[\"*\"]}",
+        // Kiro's own limit, in milliseconds, is too short for a first index.
+        "kiro" => "{$run,\"timeout\":120000}",
+        "opencode" => "{\"type\":\"local\",\"command\":[$quoted,\"serve\",\"--mcp\"],\"enabled\":true}",
+        _ => "{$run}",
+    }
+    if place.toml {
+        let text = p.text(place.path)? ?? ""
+        p.write(place.path, .Some(with_server(text, place.path, program)?))?
+        s.entry = openez.text.trim(with_server("", place.path, program)?)
+    } else {
+        // OpenCode reads either file; a second one next to the user's own would only confuse.
+        if id == "opencode" && p.text(place.path)? is .None && p.text(a.places[2].path)? is .Some(_) { place = a.places[2].clone() }
+        let d = p.settings(place.path)?
+        try {
+            if id == "opencode" && d.find(["mcp", "servers"]) is .Some(list) && d.is_object(list) {
+                place.keys.push("servers")
+                d.drop(["mcp", LABEL])?
+                value = "{\"type\":\"local\",\"command\":[$quoted,\"serve\",\"--mcp\"]}"
+            }
+            let path = place.keys.clone()
+            path.push(LABEL.clone())
+            d.put(path, value)?
+        } catch { openez.jsonc.Bad { .. } => fail wrong("Could not edit ${place.path}; fix it, then rerun setup.") }
+        p.save(place.path, d)?
+        for i in 0..place.keys.len() { if i == 0 { value = "{\"$LABEL\":$value}" }; value = "{\"${place.keys[place.keys.len() - 1 - i]}\":$value}" }
+        s.entry = openez.json.laid_out(value)
+    }
+
+    let title = if id == "copilot" { "GitHub Copilot" } else { a.name.clone() }
+    s.said.push("$title MCP server configured: '$LABEL'")
+    let reach = match id { "claude" | "devin" | "gemini" => " (user scope)", "antigravity" | "cursor" => " (global)", "kiro" | "copilot" => " (user level)", _ => "" }
+    s.said.push("  Mode:    shared multi-workspace MCP$reach")
+    s.said.push("  Project: $project")
+    s.said.push("  Server:  $program serve --mcp")
+    s.said.push("  Config:  ${place.path}${match id { "opencode" => " (${std.text.join(place.keys, ".")})", "copilot" => " (Copilot CLI)", _ => "" }}")
+    for old in a.places { if old.old && drop_entry(mut p, old)? { s.said.push(if id == "claude" { "  Cleanup: removed the unused '$LABEL' entry from ${old.path}" } else { "  Cleanup: moved the '$LABEL' entry out of ${old.path}" }) } }
+    s.said.push("  Rules:   ${add_rules(mut p, project, a.rules)?}")
+    for file in a.hooks {
+        s.said.push(match id {
+            "claude" => "  Hooks:   ${file.path} (code_query reminder before each prompt and before grep)",
+            "copilot" => "  Hook:    ${file.path} (code_query reminder at session start, Copilot CLI)",
+            _ => "  Hook:    ${file.path} (code_query reminder at session start)",
+        })
+        s.hooks(mut p, id, file, project)?
+    }
+    if id == "claude" {
+        p.keep_out_of_git(project, ".claude/settings.local.json")?
+        let path = claude_settings()
+        let d = p.settings(path)?
+        let rules: Vec<str> = []
+        if d.find(["permissions", "allow"]) is .Some(list) { for k in d.kids(list) { rules.push(d.json(k)) } }
+        let had = rules.len()
+        for r in ALLOWED { openez.text.push_new(mut rules, openez.chunks.quoted(r)) }
+        try { d.put(["permissions", "allow"], "[${std.text.join(rules, ",")}]")? } catch { openez.jsonc.Bad { .. } => fail wrong("Could not edit $path; fix it, then rerun setup.") }
+        p.save(path, d)?
+        s.said.push("  Allow:   $path (${if rules.len() > had { "added ${rules.len() - had} rules" } else { "rules already present" }}: read-only OpenEZ tools, openez query/callers/callees/outline/context)")
+    }
+    if id == "codex" { s.said.push("           Codex runs hooks only after you trust them: open Codex and run /hooks.") }
+    s.said.push("")
+    s.said.push(if id == "copilot" { "Restart Copilot CLI for the changes to take effect." } else { "Restart ${match id { "antigravity" | "cursor" | "kiro" => a.command.clone(), _ => a.name.clone() }} or open a new session for the changes to take effect." })
+    if id == "cursor" {
+        s.said.push("Check with: grok mcp list (grok inspect shows it comes from [cursor])")
+        s.said.push("If grok does not list it, check that [compat.cursor] mcps is not false in ~/.grok/config.toml.")
+    } else if id != "devin" { s.said.push("Check with: ${a.command} mcp list") }
+    (s.said, "# ${openez.plan.shown(place.path)}\n${s.entry}")
+}
+
+// ── Uninstall ──
+
+/// Plans the removal of what setup wrote for `ids` in `projects`. Gives back what is done, and what
+/// is kept: an instruction file is shared, so its block stays while another agent uses OpenEZ.
+pub fn uninstall(mut p: openez.plan.Plan, ids: Vec<str>, projects: Vec<str>) -> (Vec<str>, Vec<str>) needs { std.sys.Env, std.sys.Fs } fails { openez.Fail } {
+    let (done, kept): (Vec<str>, Vec<str>) = ([], [])
+    let users: Vec<(str, str)> = []
+    for id in IDS { if !ids.contains(id) { let a = agent(id, .None); if is_set_up(p, a) { users.push((a.rules.clone(), id.clone())) } } }
+    let files: Vec<str> = []
+    for id in ids {
+        let a = agent(id, .None)
+        for place in a.places { if drop_entry(mut p, place)? { done.push("remove the '$LABEL' MCP server from ${place.path}") } }
+        for project in projects { if id == "claude" { a.hooks.append_move(agent(id, .Some(project.clone())).hooks.clone()) } }
+        for file in a.hooks {
+            if file.kind == .Project && (try { openez.plan.inside(openez.workspace.parent(openez.workspace.parent(file.path)), file.path)?; false } catch { openez.Fail { .. } => true }) { continue }
+            if drop_hooks(mut p, file)? { done.push(if file.kind == .Whole { "delete ${file.path}" } else { "remove the OpenEZ hooks from ${file.path}" }) }
+        }
+        if id == "claude" { let n = drop_allowed(mut p)?; if n > 0 { done.push("remove $n allow rules from ${claude_settings()}") } }
+        openez.text.push_new(mut files, a.rules.clone())
+    }
+    for file in files {
+        let still: Vec<str> = [u.1.clone() for u in users if u.0 == file]
+        for project in projects {
+            let path = std.path.join(project, file)
+            if !has_rules(p, path) { continue }
+            if !still.is_empty() { kept.push("keeping the OpenEZ block in $path: still used by ${std.text.join(still, ", ")}"); continue }
+            if drop_rules(mut p, project, file)? is .Some(_) { done.push("remove the OpenEZ block from $path") }
+        }
+    }
+    if ids.len() == IDS.len() {
+        for file in OLD_SCRIPTS {
+            let path = home(".openez/hooks/$file")
+            if p.text(path)? is .Some(_) { p.write(path, .None)?; done.push("delete $path") }
+        }
+    }
+    (done, kept)
+}
+
+fn drop_allowed(mut p: openez.plan.Plan) -> u64 needs { std.sys.Env, std.sys.Fs } fails { openez.Fail } {
+    let path = claude_settings()
+    let d = p.settings(path)?
+    let .Some(list) = d.find(["permissions", "allow"]) else { return 0 }
+    let left: Vec<str> = []
+    let gone: Vec<str> = []
+    for k in d.kids(list) {
+        let ours = false
+        for r in ALLOWED { ours = ours || d.string(k) == .Some(r.clone()) }
+        if ours { openez.text.push_new(mut gone, d.json(k)) } else { left.push(d.json(k)) }
+    }
+    if gone.is_empty() { return 0 }
+    try {
+        if !left.is_empty() { d.put(["permissions", "allow"], "[${std.text.join(left, ",")}]")? } else { d.prune(["permissions", "allow"])? }
+    } catch { openez.jsonc.Bad { .. } => fail wrong("Could not edit $path; remove the OpenEZ allow rules by hand.") }
+    p.save(path, d)?
+    gone.len()
+}

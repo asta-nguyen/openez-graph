@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<base href="/">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenEZ Graph</title>
+<link rel="icon" href="logo.png">
+<style>
+  :root { --bg:#0a0a0a; --ink:#fafafa; --muted:#a1a1a1; color-scheme:dark; background:var(--bg); color:var(--ink); font:14px/1.45 system-ui,sans-serif }
+  :root.light { --bg:#fff; --ink:#0a0a0a; --muted:#737373; color-scheme:light }
+  * { box-sizing:border-box }
+  body { margin:0 }
+  #surface { position:relative; width:100vw; height:100svh; overflow:hidden; user-select:none; touch-action:none; outline:none }
+  #surface > .slot { position:absolute; margin:0; border:0; padding:8px 12px; background:transparent; color:var(--ink); font:13px/1.45 ui-monospace,monospace; resize:none; border-radius:6px; z-index:5 }
+  #surface > .slot:focus-visible { outline:2px solid #3bcfcf }
+  #surface > .slot::placeholder { color:var(--muted); opacity:.8 }
+  #surface > .slot.secret { font:14px system-ui,sans-serif }
+  #surface > .slot[hidden] { display:none }
+  #surface > img.slot { padding:0; pointer-events:none }
+  #picture { position:absolute; pointer-events:none }
+  :is(#access,#access-overlay) input { color:var(--ink); font:14px system-ui,sans-serif; padding:0 12px; caret-color:var(--ink) }
+  :is(#access,#access-overlay) :is(button,input):focus-visible { outline:2px solid #3bcfcf; outline-offset:-1px }
+  #error { position:fixed; inset:auto 16px 16px; padding:12px 16px; border-radius:8px; background:#7f1d1d; color:#fff; margin:0; z-index:9 }
+</style>
+</head>
+<body>
+<div id="surface" data-height="auto" data-capture-scroll="true" role="group" aria-label="OpenEZ Graph dashboard">
+  <canvas id="back" aria-hidden="true"></canvas>
+  <canvas id="labels" aria-hidden="true"></canvas>
+  <div id="access"></div>
+</div>
+<p id="error" role="alert" hidden></p>
+<noscript>The dashboard needs JavaScript and WebAssembly.</noscript>
+<script type="module" src="page.js"></script>
+</body>
+</html>

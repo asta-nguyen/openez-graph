@@ -1,0 +1,5 @@
+namespace openez
+
+/// An error the user sees: `Error: <message>`.
+@derive(Show)
+pub struct Fail { pub message: str }

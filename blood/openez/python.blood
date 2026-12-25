@@ -1,0 +1,690 @@
+/// Python.
+namespace openez.python
+
+pub fn rule(kind: str) -> Option<openez.walk.Rule> {
+    match kind {
+        "function_definition" => openez.walk.Rule.symbol("function", true),
+        "class_definition" => openez.walk.Rule.symbol("class", true, .Class),
+        _ => .None,
+    }
+}
+
+/// `from a import b` counts as importing both `a` and `a.b`: `b` may be a module.
+pub fn imports(t: openez.tree.Tree, n: u64, mut out: Vec<str>) {
+    let from = t.field(n, "module_name")
+    let base: str = ""
+    if t.kind(n) == "import_from_statement" {
+        if from != openez.tree.NONE { base = t.code(from).to_owned() }
+        if base.is_empty() { return }
+        out.push(base.clone())
+        if !base.ends_with(".") { base.push(".") }
+    }
+    for c in t.children(n) {
+        if c == from { continue }
+        let name = if t.kind(c) == "aliased_import" { t.field(c, "name") } else if t.kind(c) == "dotted_name" { c } else { openez.tree.NONE }
+        if name != openez.tree.NONE { out.push("$base${t.code(name)}") }
+    }
+}
+
+const OWN: str = " if for while with return yield print len range str int float list dict set tuple bool isinstance issubclass super self cls type abs min max sum sorted enumerate zip map filter open input format getattr setattr hasattr delattr property staticmethod classmethod abstractmethod "
+
+pub fn ignored(name: str) -> bool { openez.text.listed(OWN, name) }
+
+// ── The text pass ──
+//
+// The syntax tree gives symbols and calls. What names stand for is read from the text: imports,
+// the class of a receiver (`self.store.save()` becomes `Store.save` when `store` can only be a
+// `Store`), and calls of local variables, which reach no import.
+
+/// Comments and strings become spaces, so offsets stay. An escaped line break in a string does too.
+fn blank(text: str) -> str {
+    let b = openez.text.as_bytes(text)
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '#' {
+            while i < b.len() && b[i] != '\n' { out.push(' '); i = i + 1 }
+            continue
+        }
+        let j = i
+        let raw = false
+        let in_word = i > 0 && openez.text.is_word(b[i - 1])
+        while !in_word && j < b.len() && is_prefix(b[j]) { raw = raw || b[j] == 'r' || b[j] == 'R'; j = j + 1 }
+        if in_word || j == b.len() || (b[j] != '"' && b[j] != '\'') { out.push(b[i]); i = i + 1; continue }
+        let quote = b[j]
+        let size: u64 = if tripled(b, j) { 3 } else { 1 }
+        for _ in i..j + size { out.push(' ') }
+        i = j + size
+        while i < b.len() {
+            if !raw && b[i] == '\\' {
+                out.push(' ')
+                if i + 1 < b.len() { out.push(' ') }
+                i = i + 2
+                continue
+            }
+            if b[i] == quote && (size == 1 || tripled(b, i)) {
+                for _ in 0..size { out.push(' ') }
+                i = i + size
+                break
+            }
+            if b[i] == '\n' && size == 1 { break }
+            out.push(if b[i] == '\n' { '\n' } else { ' ' })
+            i = i + 1
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+fn is_prefix(c: u8) -> bool { match c { 'r' | 'R' | 'b' | 'B' | 'u' | 'U' | 'f' | 'F' => true, _ => false } }
+
+fn tripled(b: [u8], i: u64) -> bool { i + 2 < b.len() && b[i + 1] == b[i] && b[i + 2] == b[i] }
+
+struct Statement { text: str, line: u64 }
+
+/// Splits blanked text at line ends and `;`, except inside brackets and after a backslash.
+fn statements(code: str) -> Vec<Statement> {
+    let out: Vec<Statement> = []
+    let now = Statement { text: "", line: 0 }
+    let depth: u64 = 0
+    let line: u64 = 0
+    for row in std.text.split_views(code, "\n") {
+        line = line + 1
+        let from: u64 = 0
+        for i in 0..row.len() {
+            match row.byte(i) {
+                '(' | '[' | '{' => depth = depth + 1,
+                ')' | ']' | '}' => if depth > 0 { depth = depth - 1 },
+                ';' => if depth == 0 {
+                    now.add(row[from..i], line)
+                    now.finish(mut out)
+                    from = i + 1
+                },
+                _ => {}
+            }
+        }
+        let rest = row[from..]
+        let kept = std.text.trim_end_view(rest)
+        if kept.ends_with("\\") {
+            if now.line == 0 { now.line = line }
+            now.text.push(kept[0..kept.len() - 1])
+            now.text.push(" ")
+        } else {
+            now.add(rest, line)
+            if depth == 0 { now.finish(mut out) } else { now.text.push("\n") }
+        }
+    }
+    now.finish(mut out)
+    out
+}
+
+fn Statement.add(mut s: Statement, piece: str, line: u64) {
+    if s.line == 0 && openez.text.skip_space(piece, 0) < piece.len() { s.line = line }
+    s.text.push(piece)
+}
+
+fn Statement.finish(mut s: Statement, mut out: Vec<Statement>) {
+    if s.line > 0 { out.push(Statement { text: openez.text.trim(s.text), line: s.line }) }
+    s.text = ""
+    s.line = 0
+}
+
+// ── Names a function binds ──
+
+const DEF: openez.re.Regex = openez.re.compile(r#"^(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\("#)
+const CLASS: openez.re.Regex = openez.re.compile(r#"^class\s+([A-Za-z_]\w*)"#)
+const IMPORTS: openez.re.Regex = openez.re.compile(r#"^(?:import|from)\s"#)
+const FOR: openez.re.Regex = openez.re.compile(r#"\bfor\s+([^=]+?)\s+in\s"#)
+const WITH: openez.re.Regex = openez.re.compile(r#"\bwith\b|\bexcept\b"#)
+const AS: openez.re.Regex = openez.re.compile(r#"\bas\s+([A-Za-z_]\w*)"#)
+const WALRUS: openez.re.Regex = openez.re.compile(r#"\b([A-Za-z_]\w*)\s*:="#)
+const LAMBDA: openez.re.Regex = openez.re.compile(r#"\blambda\b"#)
+const CASE: openez.re.Regex = openez.re.compile(r#"^case\b"#)
+const WORDS: openez.re.Regex = openez.re.compile(r#"\b([A-Za-z_]\w*)"#)
+
+/// The identifier `s` starts with, or nothing.
+fn first_name(s: str) -> view str from { s } {
+    let end = std.text.skip_bytes(s, 0, openez.text.is_word)
+    if end > 0 && (s.byte(0) < '0' || s.byte(0) > '9') { s[0..end] } else { s[0..0] }
+}
+
+/// What is inside the round brackets that open at `open`.
+fn inside(s: str, open: u64) -> Option<view str> from { s } {
+    let depth: u64 = 0
+    for i in open..s.len() {
+        if s.byte(i) == '(' { depth = depth + 1 }
+        if s.byte(i) == ')' {
+            depth = depth - 1
+            if depth == 0 { return .Some(s[open + 1..i]) }
+        }
+    }
+    .None
+}
+
+/// Names in `a, (b, *c), d: int`; `x.y` and `x[0]` bind nothing.
+fn targets(text: str, mut out: Set<str>) {
+    let t = openez.text.trim(text)
+    while (t.starts_with("(") && t.ends_with(")")) || (t.starts_with("[") && t.ends_with("]")) { t = openez.text.trim(t[1..t.len() - 1]) }
+    for item in std.text.split_views(t, ",") {
+        let piece = openez.text.trim(item)
+        let from = std.text.skip_bytes(piece, 0, { b => b == '*' })
+        let name = openez.text.trim(piece[from..std.num.max(from, piece.find(":") ?? piece.len())])
+        if openez.text.is_identifier(name) { let _ = out.insert(name) }
+    }
+}
+
+fn params(text: str, mut out: Set<str>) {
+    for item in std.text.split_views(text, ",") {
+        let piece = openez.text.trim(item)
+        let name = first_name(piece[stars(piece)..])
+        if !name.is_empty() { let _ = out.insert(name.to_owned()) }
+    }
+}
+
+/// Length of the `*` or `**` before a parameter.
+fn stars(s: str) -> u64 { if s.starts_with("**") { 2 } else if s.starts_with("*") { 1 } else { 0 } }
+
+fn binds(s: str, mut out: Set<str>) {
+    if IMPORTS.matches(s) { return }
+    if DEF.exec(s, 0) is .Some(m) {
+        let _ = out.insert(m.get(s, 1).to_owned())
+        if inside(s, m.end - 1) is .Some(list) { params(list, mut out) }
+        return
+    }
+    if CLASS.exec(s, 0) is .Some(m) { let _ = out.insert(m.get(s, 1).to_owned()); return }
+    if s.contains("for") { for m in FOR.all(s) { targets(m.get(s, 1), mut out) } }
+    if WITH.matches(s) { for m in AS.all(s) { let _ = out.insert(m.get(s, 1).to_owned()) } }
+    if s.contains(":=") { for m in WALRUS.all(s) { let _ = out.insert(m.get(s, 1).to_owned()) } }
+    if s.contains("lambda") {
+        for m in LAMBDA.all(s) {
+            let end = top_level(s, m.end, ':') ?? s.len()
+            params(s[m.end..end], mut out)
+        }
+    }
+    if CASE.matches(s) {
+        // `case Point(x=0) as p`: names that are called, dotted or keywords are no captures.
+        for m in WORDS.all(s) {
+            let name = m.get(s, 1)
+            let next = if m.end < s.len() { s.byte(m.end) } else { ' ' }
+            if next == '(' || next == '.' || next == '=' || (m.start > 0 && s.byte(m.start - 1) == '.') { continue }
+            if !openez.text.listed(" case as if and or not in is None True False ", name) { let _ = out.insert(name.to_owned()) }
+        }
+        return
+    }
+    // Every `a = b = value` and `a += value`, but no comparison, `:=` or keyword argument.
+    let from: u64 = 0
+    let depth: i64 = 0
+    for i in 1..std.num.max(s.len(), 1) {
+        depth = depth + bracket(s.byte(i - 1))
+        if s.byte(i) != '=' || depth != 0 || (i + 1 < s.len() && s.byte(i + 1) == '=') { continue }
+        let end = match s.byte(i - 1) {
+            '=' | '!' | ':' => continue,
+            '<' | '>' => if i >= 2 && s.byte(i - 2) == s.byte(i - 1) { i - 2 } else { continue },
+            '*' | '/' => if i >= 2 && s.byte(i - 2) == s.byte(i - 1) { i - 2 } else { i - 1 },
+            '+' | '-' | '%' | '@' | '&' | '|' | '^' => i - 1,
+            _ => i,
+        }
+        targets(s[from..end], mut out)
+        from = i + 1
+    }
+}
+
+fn bracket(c: u8) -> i64 { match c { '(' | '[' | '{' => 1, ')' | ']' | '}' => -1, _ => 0 } }
+
+/// Where `c` first stands outside brackets, from `at` on.
+fn top_level(s: str, at: u64, c: u8) -> Option<u64> {
+    let depth: i64 = 0
+    for i in at..s.len() {
+        if s.byte(i) == c && depth == 0 { return .Some(i) }
+        depth = depth + bracket(s.byte(i))
+    }
+    .None
+}
+
+fn split_top(s: str, c: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    while top_level(s, from, c) is .Some(at) { out.push(s[from..at].clone()); from = at + 1 }
+    out.push(s[from..].clone())
+    out
+}
+
+// ── Types ──
+
+/// The class an annotation names: `T`, `mod.T`, `Optional[T]`, `T | None`. Classes start with a capital.
+fn annotated(text: str) -> Option<str> {
+    let t = openez.text.trim(text)
+    let from: u64 = if t.starts_with("typing.Optional[") { 16 } else if t.starts_with("Optional[") { 9 } else { 0 }
+    if from > 0 && t.ends_with("]") && t.len() > from + 1 { t = openez.text.trim(t[from..t.len() - 1]) }
+    let head = if t.ends_with("None") { openez.text.trim(t[0..t.len() - 4]) } else { "" }
+    if head.len() > 1 && head.ends_with("|") {
+        t = openez.text.trim(head[0..head.len() - 1])
+    } else if t.starts_with("None") {
+        let bar = openez.text.skip_space(t, 4)
+        if bar + 1 < t.len() && t.byte(bar) == '|' { t = openez.text.trim(t[bar + 1..]) }
+    }
+    if !is_dotted(t) { return .None }
+    let last = t.byte(if t.contains(".") { (t.rfind(".") ?? 0) + 1 } else { 0 })
+    if last >= 'A' && last <= 'Z' { .Some(t) } else { .None }
+}
+
+fn is_dotted(s: str) -> bool {
+    for part in std.text.split_views(s, ".") { if !openez.text.is_identifier(part) { return false } }
+    true
+}
+
+/// The annotation in `T = default`.
+fn before_default(s: str) -> view str from { s } { if plain_assign(s) is .Some(at) { s[0..at] } else { s } }
+
+/// The first `=` outside brackets, when it assigns and is no `==`, `<=`, `:=` or `+=`.
+fn plain_assign(s: str) -> Option<u64> {
+    let .Some(i) = top_level(s, 0, '=') else { return .None }
+    if i == 0 || (i + 1 < s.len() && s.byte(i + 1) == '=') { return .None }
+    match s.byte(i - 1) { '!' | '<' | '>' | ':' | '+' | '-' | '*' | '/' | '%' | '@' | '&' | '|' | '^' => .None, _ => .Some(i) }
+}
+
+/// What one binding says about a target: its class, a parameter it is copied from, or nothing certain.
+enum Value { Class(str), Copy(str), Unknown }
+
+/// Reads `target = T(...)`, `target: T` and `target = parameter`, where `s` starts with `target`.
+fn value_of(s: str, target: str) -> Value {
+    let at = openez.text.skip_space(s, target.len())
+    if at >= s.len() { return .Unknown }
+    let rest = s[at + 1..]
+    if s.byte(at) == ':' { return if annotated(before_default(rest)) is .Some(t) { .Class(t) } else { .Unknown } }
+    if s.byte(at) != '=' || rest.starts_with("=") || !(plain_assign(rest) is .None) { return .Unknown }
+    let value = openez.text.trim(rest)
+    if openez.text.is_identifier(value) { return .Copy(value) }
+    if value.is_empty() { return .Unknown }
+    let end = openez.text.name_end(value, 0, false)
+    let open = openez.text.skip_space(value, end)
+    if open == value.len() || value.byte(open) != '(' { return .Unknown }
+    let .Some(args) = inside(value, open) else { return .Unknown }
+    if open + args.len() + 2 != value.len() { return .Unknown }
+    if annotated(value[0..end]) is .Some(t) { .Class(t) } else { .Unknown }
+}
+
+/// A place where `target` may get a new value; `leading` when the statement starts with it.
+struct Change { leading: bool }
+
+const BINDS_ALL: openez.re.Regex = openez.re.compile(r#"^(?:(?:async\s+)?def|class|case|import|from|global|nonlocal|del)\b|\blambda\b"#)
+const FOR_IN: openez.re.Regex = openez.re.compile(r#"\bfor\s+([^=]+?)\s+in\b"#)
+const ASSIGNS: openez.re.Regex = openez.re.compile(r#"\s*(?:=(?!=)|(?:\/\/|\*\*|>>|<<|[-+*/%@&|^])=|,)"#)
+const WALRUS_NEXT: openez.re.Regex = openez.re.compile(r#"\s*:="#)
+const COLON_NEXT: openez.re.Regex = openez.re.compile(r#"\s*:"#)
+
+/// Where statement `s` may rebind `target` (`x` or `self.x`). Reading it (`x.a`, `x()`, `x[0]`) does not.
+fn changes(s: str, target: str) -> Vec<Change> {
+    let out: Vec<Change> = []
+    let all: Option<bool> = .None
+    let loops: Vec<(u64, u64)> = []
+    let depth: i64 = 0
+    let scanned: u64 = 0
+    let from: u64 = 0
+    while from < s.len() {
+        let at = std.text.find_from(s, target, from) ?? s.len()
+        if at == s.len() { break }
+        let end = at + target.len()
+        from = at + 1
+        if (at > 0 && (s.byte(at - 1) == '.' || openez.text.is_word(s.byte(at - 1)))) || (end < s.len() && openez.text.is_word(s.byte(end))) { continue }
+        from = end
+        if all is .None {
+            all = .Some(BINDS_ALL.matches(s))
+            for m in FOR_IN.all(s) {
+                let start = m.start + (s[m.start..m.end].find(m.get(s, 1)) ?? 0)
+                loops.push((start, start + m.get(s, 1).len()))
+            }
+        }
+        for i in scanned..at { depth = depth + bracket(s.byte(i)) }
+        scanned = at
+        let rebinds = all == .Some(true) || after_keyword(s, at) || (at > 0 && s.byte(at - 1) == '*')
+        for l in loops { rebinds = rebinds || (at >= l.0 && at < l.1) }
+        rebinds = rebinds || WALRUS_NEXT.here(s, end) is .Some(_)
+        if !rebinds && depth <= 0 { rebinds = ASSIGNS.here(s, end) is .Some(_) || (at == 0 && COLON_NEXT.here(s, end) is .Some(_)) }
+        if rebinds { out.push(Change { leading: at == 0 }) }
+    }
+    out
+}
+
+/// The word before `at` binds what follows it: `for x`, `as x`, `del x`.
+fn after_keyword(s: str, at: u64) -> bool {
+    let end = std.text.rskip_bytes(s, at, { b => b == ' ' || (b >= 9 && b <= 13) })
+    let from = std.text.rskip_bytes(s, end, { b => b > 127 || openez.text.is_word(b) })
+    openez.text.listed(" for as del global nonlocal import def class ", s[from..end]) && (from == 0 || s.byte(from - 1) != '.')
+}
+
+/// The one class every binding agrees on.
+struct Agreed { count: u64 = 0, type: Option<str> = .None }
+
+fn Agreed.add(mut a: Agreed, move t: Option<str>) {
+    a.type = if a.count == 0 || a.type == t { t } else { .None }
+    a.count = a.count + 1
+}
+
+// ── The file ──
+
+struct File { symbols: Vec<openez.code.Symbol>, by_name: Map<str, u64>, list: Vec<Statement>, bases: Map<str, Vec<str>> }
+
+struct Header { next: u64, params: Vec<(str, Option<str>)> }
+
+/// Statements of a class and the method each is in; `dynamic` when it sets attributes by name.
+struct Body { dynamic: bool, owners: Vec<(u64, Option<u64>)> }
+
+/// Answers already found, by name.
+struct Known {
+    bound: Vec<Set<str>> = [],
+    callers: Map<str, u64> = Map.new(),
+    headers: Map<str, Header> = Map.new(),
+    locals: Map<str, Option<str>> = Map.new(),
+    bodies: Vec<Body> = [],
+    classes: Map<str, u64> = Map.new(),
+    attributes: Map<str, Option<str>> = Map.new(),
+}
+
+/// The last symbol of that name, when it has lines and is of that kind.
+fn File.symbol(f: File, name: str, kind: str) -> Option<u64> {
+    let .Some(i) = f.by_name.lookup_str(name) else { return .None }
+    if f.symbols[i].kind == kind && f.symbols[i].first > 0 { .Some(i) } else { .None }
+}
+
+fn File.is_class(f: File, name: str) -> bool { if f.by_name.lookup_str(name) is .Some(i) { f.symbols[i].kind == "class" } else { false } }
+
+/// The statements that start in lines `first` to `last`.
+fn File.range(f: File, first: u64, last: u64) -> (u64, u64) {
+    let low: u64 = 0
+    let high = f.list.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if f.list[middle].line < first { low = middle + 1 } else { high = middle }
+    }
+    let end = low
+    while end < f.list.len() && f.list[end].line <= last { end = end + 1 }
+    (low, end)
+}
+
+fn File.lines(f: File, symbol: u64) -> (u64, u64) { f.range(f.symbols[symbol].first, f.symbols[symbol].last) }
+
+/// Names bound in the outermost function around `caller`, itself included: a slot in `k.bound`.
+fn bound(f: File, mut k: Known, caller: str) -> u64 {
+    if k.callers.lookup_str(caller) is .Some(slot) { return slot }
+    let owner = f.by_name.lookup_str(caller)
+    let at = caller.find("::") ?? caller.len()
+    while at < caller.len() {
+        if f.by_name.lookup_str(caller[0..at]) is .Some(i) { if f.symbols[i].kind == "function" { owner = .Some(i); break } }
+        at = std.text.find_from(caller, "::", at + 2) ?? caller.len()
+    }
+    let names: Set<str> = Set.new()
+    if owner is .Some(i) { if f.symbols[i].first > 0 {
+        let r = f.lines(i)
+        let from = r.0
+        while from < r.1 && f.list[from].text.starts_with("@") { from = from + 1 }
+        // The function's own header binds its name outside, so a recursive call is no local.
+        if from < r.1 { if DEF.exec(f.list[from].text, 0) is .Some(m) {
+            if inside(f.list[from].text, m.end - 1) is .Some(list) { params(list, mut names) }
+            from = from + 1
+        } }
+        for s in from..r.1 { binds(f.list[s].text, mut names) }
+    } }
+    k.bound.push(names)
+    k.callers.insert(caller.clone(), k.bound.len() - 1)
+    k.bound.len() - 1
+}
+
+/// The class of a local or parameter of function `symbol`.
+fn local(f: File, mut k: Known, symbol: u64, name: str) -> Option<str> {
+    if name == "self" || name == "cls" { return .None }
+    let key = "${f.symbols[symbol].name} $name"
+    if k.locals.lookup_str(key) is .Some(t) { return t }
+    let r = f.lines(symbol)
+    let h = header(f, mut k, symbol, r)
+    let a = Agreed {}
+    let given: Option<u64> = .None
+    for i in 0..h.params.len() { if h.params[i].0 == name { given = .Some(i) } }
+    if given is .Some(i) { a.add(h.params[i].1.clone()) }
+    for i in h.next..r.1 {
+        for c in changes(f.list[i].text, name) { a.add(if c.leading { class_of(value_of(f.list[i].text, name)) } else { .None }) }
+    }
+    k.locals.insert(key, a.type.clone())
+    a.type
+}
+
+fn class_of(move v: Value) -> Option<str> { match v { .Class(t) => .Some(t), _ => .None } }
+
+/// The typed parameters of a function, and where its body starts.
+fn header(f: File, mut k: Known, symbol: u64, r: (u64, u64)) -> Header {
+    if k.headers.lookup_str(f.symbols[symbol].name) is .Some(h) { return h }
+    let h = Header { next: r.0, params: [] }
+    for i in r.0..r.1 {
+        let s = f.list[i].text
+        if !IS_DEF.matches(s) { continue }
+        h.next = i + 1
+        let .Some(m) = DEF.exec(s, 0) else { break }
+        let .Some(list) = inside(s, m.end - 1) else { break }
+        for item in split_top(list, ',') {
+            let whole = openez.text.trim(item)
+            let piece = whole[stars(whole)..]
+            let name = first_name(piece).to_owned()
+            if name.is_empty() { continue }
+            let colon = openez.text.skip_space(piece, name.len())
+            let typed = piece.len() == whole.len() && colon < piece.len() && piece.byte(colon) == ':'
+            h.params.push((name, if typed { annotated(before_default(piece[colon + 1..])) } else { .None }))
+        }
+        break
+    }
+    k.headers.insert(f.symbols[symbol].name.clone(), h.clone())
+    h
+}
+
+const IS_DEF: openez.re.Regex = openez.re.compile(r#"^(?:async\s+)?def\b"#)
+const DYNAMIC: openez.re.Regex = openez.re.compile(r#"\bsetattr\s*\(|__dict__|\bvars\s*\(|__setattr__"#)
+
+/// The statements of class `symbol` and its methods, without those of classes inside it.
+fn body(f: File, mut k: Known, symbol: u64) -> u64 {
+    let class = f.symbols[symbol]
+    if k.classes.lookup_str(class.name) is .Some(slot) { return slot }
+    let prefix = "${class.name}::"
+    let inner: Vec<u64> = []
+    for i in 0..f.symbols.len() { if f.symbols[i].first > 0 && f.symbols[i].name.starts_with(prefix) { inner.push(i) } }
+    inner.sort_by { a, b => f.symbols[a].first.cmp(f.symbols[b].first).then(f.symbols[b].last.cmp(f.symbols[a].last)) }
+    let out = Body { dynamic: false, owners: [] }
+    let open: Vec<u64> = []
+    let next: u64 = 0
+    let r = f.lines(symbol)
+    for i in r.0..r.1 {
+        let s = f.list[i]
+        if DYNAMIC.matches(s.text) { out.dynamic = true }
+        while next < inner.len() && f.symbols[inner[next]].first <= s.line { open.push(inner[next]); next = next + 1 }
+        open.retain { o => f.symbols[o].last >= s.line }
+        let owner = smallest(f.symbols, open)
+        let method: Option<u64> = .None
+        if owner is .Some(o) {
+            let name = f.symbols[o].name.clone()
+            let at = prefix.len()
+            let nested = false
+            while at < name.len() && !nested {
+                at = std.text.find_from(name, "::", at) ?? name.len()
+                nested = f.is_class(name[0..at])
+                at = at + 2
+            }
+            if nested { continue }
+            if f.symbols[o].kind == "function" { method = owner }
+        }
+        if method is .Some(m) { if s.line == f.symbols[m].first && IS_DEF.matches(s.text) { continue } } else if s.line == class.first { continue }
+        out.owners.push((i, method))
+    }
+    k.bodies.push(out)
+    k.classes.insert(class.name.clone(), k.bodies.len() - 1)
+    k.bodies.len() - 1
+}
+
+/// The first of the symbols in `list` with the fewest lines.
+fn smallest(symbols: Vec<openez.code.Symbol>, list: Vec<u64>) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in list {
+        if best is .Some(b) { if symbols[i].last - symbols[i].first >= symbols[b].last - symbols[b].first { continue } }
+        best = .Some(i)
+    }
+    best
+}
+
+/// Every binding of `self.name`, or `name` in the class body. `.None` for a dynamic class.
+fn attribute_bindings(f: File, mut k: Known, class: u64, name: str) -> Option<Agreed> {
+    let slot = body(f, mut k, class)
+    if k.bodies[slot].dynamic { return .None }
+    let a = Agreed {}
+    let mine = "self.$name"
+    for i in 0..k.bodies[slot].owners.len() {
+        let owner = k.bodies[slot].owners[i]
+        let s = f.list[owner.0].text
+        if !s.contains(name) { continue }
+        let .Some(method) = owner.1 else {
+            for c in changes(s, name) { a.add(if c.leading { class_of(value_of(s, name)) } else { .None }) }
+            continue
+        }
+        // A class method that sets `cls.name` changes it for every object.
+        for _ in changes(s, "cls.$name") { a.add(.None) }
+        for c in changes(s, mine) {
+            let value = if c.leading { value_of(s, mine) } else { Value.Unknown }
+            a.add(match value { .Class(t) => .Some(t), .Copy(p) => local(f, mut k, method, p), .Unknown => .None })
+        }
+    }
+    .Some(a)
+}
+
+/// A base class in this file binds the attribute too, so the class itself does not decide its type.
+fn base_binds(f: File, mut k: Known, class: u64, name: str, mut seen: Set<str>) -> bool {
+    for base in f.bases.lookup_str(f.symbols[class].name) ?? [] {
+        let .Some(i) = f.symbol(base, "class") else { continue }
+        if !seen.insert(base.clone()) { continue }
+        let .Some(a) = attribute_bindings(f, mut k, i, name) else { return true }
+        if a.count > 0 || base_binds(f, mut k, i, name, mut seen) { return true }
+    }
+    false
+}
+
+fn attribute(f: File, mut k: Known, class: u64, name: str) -> Option<str> {
+    let owner = f.symbols[class].name.clone()
+    let key = "$owner $name"
+    if k.attributes.lookup_str(key) is .Some(t) { return t }
+    let type: Option<str> = .None
+    // A method or property of that name wins.
+    if !f.by_name.contains_str("$owner::$name") {
+        if attribute_bindings(f, mut k, class, name) is .Some(a) { type = a.type.clone() }
+        let seen: Set<str> = Set.new()
+        let _ = seen.insert(owner)
+        if type is .Some(_) { if base_binds(f, mut k, class, name, mut seen) { type = .None } }
+    }
+    k.attributes.insert(key, type.clone())
+    type
+}
+
+/// The class of a call's receiver: a local in `x.m()`, an attribute in `self.x.m()`.
+fn receiver(f: File, mut k: Known, call: openez.code.Call) -> Option<str> {
+    let parts = std.text.split(call.callee, ".")
+    if parts.len() < 2 || parts.len() > 3 || !is_dotted(call.callee) { return .None }
+    let .Some(caller) = f.symbol(call.caller, "function") else { return .None }
+    if parts.len() == 2 {
+        let slot = bound(f, mut k, call.caller)
+        return if k.bound[slot].contains(parts[0]) { local(f, mut k, caller, parts[0]) } else { .None }
+    }
+    if parts[0] != "self" { return .None }
+    let owner = call.caller.clone()
+    while owner.contains("::") {
+        owner = owner[0..owner.rfind("::") ?? 0].clone()
+        if f.is_class(owner) { return if f.symbol(owner, "class") is .Some(c) { attribute(f, mut k, c, parts[1]) } else { .None } }
+    }
+    .None
+}
+
+// ── Imports and bases ──
+
+const FROM: openez.re.Regex = openez.re.compile(r#"^from\s+([.\w]+)\s+import\s+([\s\S]+)$"#)
+const IMPORT: openez.re.Regex = openez.re.compile(r#"^import\s+([\s\S]+)$"#)
+const RENAMED: openez.re.Regex = openez.re.compile(r#"^([\w.]+)\s+as\s+(\w+)$"#)
+
+fn bindings(f: File, mut out: Vec<openez.code.Binding>) {
+    for s in f.list {
+        let module: str = ""
+        let names: str = ""
+        if FROM.exec(s.text, 0) is .Some(m) {
+            module = m.get(s.text, 1).to_owned()
+            names = openez.text.trim(m.get(s.text, 2))
+            if names.starts_with("(") && names.ends_with(")") { names = names[1..names.len() - 1].clone() }
+        } else if IMPORT.exec(s.text, 0) is .Some(m) {
+            names = m.get(s.text, 1).to_owned()
+        } else { continue }
+        // An import inside a function or class counts only there.
+        let around: Vec<u64> = []
+        for i in 0..f.symbols.len() { if f.symbols[i].first > 0 && f.symbols[i].first <= s.line && f.symbols[i].last >= s.line { around.push(i) } }
+        let scope: Option<(u64, u64)> = if smallest(f.symbols, around) is .Some(i) { .Some((f.symbols[i].first, f.symbols[i].last)) } else { .None }
+        for item in std.text.split_views(names, ",") {
+            let part = openez.text.trim(item)
+            let name = part.clone()
+            let local: str = ""
+            if RENAMED.exec(part, 0) is .Some(m) {
+                name = m.get(part, 1).to_owned()
+                local = m.get(part, 2).to_owned()
+            } else if openez.text.all_bytes(part, { b => b == '.' || openez.text.is_word(b) }) {
+                let words = std.text.split(part, ".")
+                local = if module.is_empty() { words[0].clone() } else { words[words.len() - 1].clone() }
+            } else if part != "*" || module.is_empty() { continue }
+            out.push(if module.is_empty() { openez.code.Binding { local, module: name, imported: "*", scope } } else { openez.code.Binding { local, module: module.clone(), imported: name, scope } })
+        }
+    }
+}
+
+const BASES: openez.re.Regex = openez.re.compile(r#"^class\s+([A-Za-z_]\w*)\s*\("#)
+const KEYWORD: openez.re.Regex = openez.re.compile(r#"^\*|^[A-Za-z_]\w*\s*=(?!=)"#)
+
+/// Named base classes per class symbol: `class A(m.B, Generic[T], metaclass=M)` has `m.B` and `Generic`.
+fn find_bases(symbols: Vec<openez.code.Symbol>, list: Vec<Statement>) -> Map<str, Vec<str>> {
+    let out: Map<str, Vec<str>> = Map.new()
+    let classes: Vec<u64> = []
+    for i in 0..symbols.len() { if symbols[i].kind == "class" && symbols[i].first > 0 { classes.push(i) } }
+    if classes.is_empty() { return out }
+    for s in list {
+        let .Some(m) = BASES.exec(s.text, 0) else { continue }
+        let end = m.end
+        let depth: i64 = 1
+        while end < s.text.len() { depth = depth + bracket(s.text.byte(end)); if depth == 0 { break }; end = end + 1 }
+        let names: Vec<str> = []
+        for item in split_top(s.text[m.end..end], ',') {
+            let arg = openez.text.trim(item)
+            if KEYWORD.matches(arg) { continue }
+            let name = openez.text.trim(arg[0..arg.find("[") ?? arg.len()])
+            if is_dotted(name) && name != "object" { names.push(name) }
+        }
+        if names.is_empty() { continue }
+        let name = m.get(s.text, 1)
+        let owners: Vec<u64> = []
+        for i in classes {
+            let c = symbols[i]
+            if s.line >= c.first && s.line <= c.last && (c.name == name || c.name.ends_with("::$name")) { owners.push(i) }
+        }
+        if smallest(symbols, owners) is .Some(i) { out.insert(symbols[i].name.clone(), names) }
+    }
+    out
+}
+
+/// Completes what the syntax tree gave: receivers, locals, base classes and imported names.
+pub fn finish(text: str, mut c: openez.code.Code) {
+    let list = statements(blank(text))
+    let f = File { symbols: c.symbols.clone(), by_name: Map.new(), bases: find_bases(c.symbols, list), list }
+    for i in 0..f.symbols.len() { f.by_name.insert(f.symbols[i].name.clone(), i) }
+    let k = Known {}
+    for i in 0..c.calls.len() {
+        if receiver(f, mut k, c.calls[i]) is .Some(type) {
+            let at = c.calls[i].callee.rfind(".") ?? 0
+            c.calls[i].callee = "$type${c.calls[i].callee[at..]}"
+        }
+        let root = c.calls[i].callee[0..c.calls[i].callee.find(".") ?? c.calls[i].callee.len()]
+        if root == "self" || root == "cls" { continue }
+        let slot = bound(f, mut k, c.calls[i].caller)
+        if k.bound[slot].contains(root) { c.calls[i].shadowed = true }
+    }
+    let seen: Set<str> = Set.new()
+    for i in 0..c.symbols.len() {
+        if !seen.insert(c.symbols[i].name.clone()) { continue }
+        for target in f.bases.lookup_str(c.symbols[i].name) ?? [] { c.symbols[i].bases.push(openez.code.Base { target: target.clone() }) }
+    }
+    bindings(f, mut c.bindings)
+}

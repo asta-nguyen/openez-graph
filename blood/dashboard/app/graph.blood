@@ -1,0 +1,522 @@
+/// The picture of a workspace's graph. Blood's UI draws boxes and text in a browser, not lines, so this lays the graph
+/// out and paints it into pixels itself; the page copies them onto a canvas under the UI.
+namespace dashboard
+
+pub enum Move { Hover(f32, f32), Press(f32, f32), Release, Leave, Wheel(f32, f32, f32), Zoom(f32), Fit, Choose(u64), Close, Kind(str), Link(str), Search(str), Focus(str) }
+
+struct Dot { id: str, label: str, lower: str, kind: str, degree: f32, path: str, start: i64, end: i64, meta: str }
+@derive(Copy) struct Link { from: u64, to: u64, kind: u64 }
+
+/// Above this many nodes the layout leaves out the forces that compare all of them.
+const LARGE: u64 = 5000
+const LABELS: u64 = 250
+const BACKGROUND: u32 = 0xff2e1a1a
+
+pub struct Picture {
+    /// The address the nodes came from, and the node whose neighbours were asked for by a click.
+    pub from: str, pub wanted: str,
+    nodes: Vec<Dot>, links: Vec<Link>, kinds: Vec<str>, link_kinds: Vec<str>, total_nodes: i64, total_links: i64,
+    search: str, hidden: Set<str>, hidden_links: Set<str>,
+    /// The nodes and links that pass the filters; everything below is about these.
+    seen: Vec<u64>, pairs: Vec<Link>,
+    x: Vec<f32>, y: Vec<f32>, vx: Vec<f32>, vy: Vec<f32>, r: Vec<f32>, degree: Vec<f32>, count: Vec<f32>,
+    alpha: f32, warm: bool, fitted: bool,
+    /// How far the picture is moved and enlarged, and its size on the screen.
+    tx: f32, ty: f32, k: f32, w: f32, h: f32,
+    /// An entry of `nodes`.
+    chosen: Option<u64>,
+    /// Entries of `seen`.
+    hover: Option<u64>, held: Option<u64>,
+    panning: bool, moved: bool, down: (f32, f32), last: (f32, f32),
+    dirty: bool, pixels: Vec<u32>, wide: u64, high: u64,
+}
+
+pub fn Picture.new() -> Picture {
+    Picture {
+        from: "", wanted: "", nodes: [], links: [], kinds: [], link_kinds: [], total_nodes: 0, total_links: 0, search: "", hidden: Set.new(), hidden_links: Set.new(),
+        seen: [], pairs: [], x: [], y: [], vx: [], vy: [], r: [], degree: [], count: [], alpha: 0.0, warm: false, fitted: false,
+        tx: 0.0, ty: 0.0, k: 1.0, w: 800.0, h: 600.0, chosen: .None, hover: .None, held: .None, panning: false, moved: false, down: (0.0, 0.0), last: (0.0, 0.0),
+        dirty: true, pixels: [], wide: 0, high: 0,
+    }
+}
+
+fn Picture.clear(mut p: Picture) { let (w, h) = (p.w, p.h); p = Picture.new(); p.w = w; p.h = h }
+
+fn lower(s: str) -> str { let out = ""; for c in s.chars() { out.push_scalar(std.text.lower_char(c)) }; out }
+fn place_of(names: [str], name: str) -> Option<u64> { for i in 0..names.len() { if names[i] == name { return .Some(i) } }; .None }
+
+/// Takes the nodes and edges of an answer of the API.
+fn Picture.show(mut p: Picture, from: str, v: std.json.Value) {
+    p.clear()
+    p.from = from.clone()
+    p.kinds = words(v, "nodeTypes")
+    p.link_kinds = words(v, "edgeTypes")
+    p.total_nodes = number(v, "totalNodes")
+    p.total_links = number(v, "totalEdges")
+    let at = Map.new<str, u64>()
+    if v.get_view("nodes") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(n) = list.at_view(i) else { continue }
+            let label = text(n, "label")
+            let _ = at.put(text(n, "id"), i)
+            let meta = part(n, "metadata")
+            p.nodes.push(Dot { id: text(n, "id"), lower: lower(label), label, kind: text(n, "type"), degree: number(n, "degree").to_f32(), path: text(n, "path"), start: number(n, "startLine"), end: number(n, "endLine"), meta: if meta.is_object() && meta.len() > 0 { meta.encode() } else { "" } })
+        }
+    }
+    if v.get_view("edges") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(e) = list.at_view(i) else { continue }
+            let (.Some(a), .Some(b)) = (at.lookup(text(e, "source")), at.lookup(text(e, "target"))) else { continue }
+            let kind = text(e, "type")
+            p.links.push(Link { from: a, to: b, kind: place_of(p.link_kinds, kind) ?? p.link_kinds.len() })
+        }
+    }
+    let first = words(part(v, "focus"), "seedIds")
+    if !first.is_empty() { p.chosen = at.lookup(first[0]) }
+    p.arrange()
+}
+
+/// Starts the layout over with what passes the filters.
+fn Picture.arrange(mut p: Picture) {
+    let want = lower(std.text.trim(p.search))
+    let at: Vec<u64> = []
+    p.seen = []; p.pairs = []; p.x = []; p.y = []; p.vx = []; p.vy = []; p.r = []; p.degree = []; p.count = []
+    p.hover = .None
+    p.held = .None
+    for i in 0..p.nodes.len() {
+        let n = p.nodes[i]
+        if p.hidden.contains(n.kind) || !want.is_empty() && !n.lower.contains(want) { at.push(0); continue }
+        // Around the middle in the pattern of a sunflower, as d3 starts.
+        let j = p.seen.len().to_f32()
+        let (far, turn) = (10.0 * std.f32.sqrt(0.5 + j), j * 2.3999632)
+        p.x.push(far * std.f32.cos(turn))
+        p.y.push(far * std.f32.sin(turn))
+        p.vx.push(0.0)
+        p.vy.push(0.0)
+        p.r.push(4.0 + std.f32.min(std.f32.sqrt(n.degree) * 1.2, 10.0))
+        p.degree.push(n.degree)
+        p.count.push(0.0)
+        p.seen.push(i)
+        at.push(p.seen.len())
+    }
+    for l in p.links {
+        if at[l.from] == 0 || at[l.to] == 0 || l.kind < p.link_kinds.len() && p.hidden_links.contains(p.link_kinds[l.kind]) { continue }
+        let (a, b) = (at[l.from] - 1, at[l.to] - 1)
+        p.pairs.push(Link { from: a, to: b, kind: l.kind })
+        p.count[a] = p.count[a] + 1.0
+        p.count[b] = p.count[b] + 1.0
+    }
+    p.alpha = if p.seen.is_empty() { 0.0 } else { 1.0 }
+    p.fitted = false
+    p.dirty = true
+}
+
+fn Picture.moving(p: Picture) -> bool { p.alpha >= 0.001 || p.warm }
+
+// ── Layout ──
+
+/// A square of the plane: what its nodes push with together, and from where.
+@derive(Copy) struct Cell { x: f32, y: f32, push: f32, weight: f32, child: u64, body: u64 }
+const NOBODY: u64 = 0xffffffff
+
+fn Picture.push(p: Picture, i: u64) -> f32 { -30.0 - p.degree[i] * 2.0 }
+
+/// Every node pushes every other away. Far groups count as one, which keeps this fast.
+fn Picture.repel(mut p: Picture) {
+    let (left, right, top, bottom) = p.extent()
+    let size = std.f32.max(std.f32.max(right - left, bottom - top), 1.0) * 1.0001
+    let empty = Cell { x: 0.0, y: 0.0, push: 0.0, weight: 0.0, child: 0, body: NOBODY }
+    let cells: Vec<Cell> = [empty]
+    for i in 0..p.seen.len() {
+        let (at, x, y, side): (u64, f32, f32, f32) = (0, left, top, size)
+        for depth in 0..32u64 {
+            if cells[at].child == 0 {
+                if cells[at].body == NOBODY { cells[at].body = i; break }
+                // Nodes in the very same place share the smallest square.
+                if depth == 31 { let q = p.push(i); cells[at].push = cells[at].push + q; cells[at].weight = cells[at].weight - q; break }
+                let old = cells[at].body
+                cells[at].body = NOBODY
+                cells[at].child = cells.len()
+                for _ in 0..4 { cells.push(empty) }
+                let half = side / 2.0
+                cells[cells[at].child + quarter(p.x[old] >= x + half, p.y[old] >= y + half)].body = old
+            }
+            side = side / 2.0
+            let (east, south) = (p.x[i] >= x + side, p.y[i] >= y + side)
+            at = cells[at].child + quarter(east, south)
+            if east { x = x + side }
+            if south { y = y + side }
+        }
+    }
+    // Children come after their parent, so going backwards adds them up first.
+    for back in 0..cells.len() {
+        let c = cells.len() - 1 - back
+        if cells[c].body != NOBODY {
+            let q = p.push(cells[c].body)
+            cells[c].push = cells[c].push + q
+            cells[c].weight = cells[c].weight - q
+            cells[c].x = p.x[cells[c].body]
+            cells[c].y = p.y[cells[c].body]
+        } else if cells[c].child != 0 {
+            let (push, weight, x, y): (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
+            for j in cells[c].child..cells[c].child + 4 { let d = cells[j]; push = push + d.push; weight = weight + d.weight; x = x + d.x * d.weight; y = y + d.y * d.weight }
+            cells[c].push = push
+            cells[c].weight = weight
+            if weight > 0.0 { cells[c].x = x / weight; cells[c].y = y / weight }
+        }
+    }
+    let todo: Vec<(u64, f32)> = []
+    for i in 0..p.seen.len() {
+        todo.push((0, size))
+        while !todo.is_empty() {
+            let (at, side) = todo.pop() ?? (0, 0.0)
+            let c = cells[at]
+            if c.weight == 0.0 || c.body == i { continue }
+            let (dx, dy) = (c.x - p.x[i], c.y - p.y[i])
+            let far = dx * dx + dy * dy
+            if c.child != 0 && side * side / 0.81 >= far { for j in 0..4u64 { todo.push((c.child + j, side / 2.0)) }; continue }
+            if far == 0.0 { dx = 0.001 * (i % 7 + 1).to_f32(); dy = 0.001 * (i % 5 + 1).to_f32(); far = dx * dx + dy * dy }
+            if far < 1.0 { far = std.f32.sqrt(far) }
+            let f = c.push * p.alpha / far
+            p.vx[i] = p.vx[i] + dx * f
+            p.vy[i] = p.vy[i] + dy * f
+        }
+    }
+}
+
+fn quarter(east: bool, south: bool) -> u64 { (if east { 1u64 } else { 0u64 }) + (if south { 2u64 } else { 0u64 }) }
+
+fn Picture.extent(p: Picture) -> (f32, f32, f32, f32) {
+    if p.seen.is_empty() { return (0.0, 1.0, 0.0, 1.0) }
+    let (left, right, top, bottom) = (p.x[0], p.x[0], p.y[0], p.y[0])
+    for i in 0..p.seen.len() { left = std.f32.min(left, p.x[i]); right = std.f32.max(right, p.x[i]); top = std.f32.min(top, p.y[i]); bottom = std.f32.max(bottom, p.y[i]) }
+    (left, right, top, bottom)
+}
+
+/// Links are springs.
+fn Picture.pull(mut p: Picture) {
+    let strength: f32 = if p.seen.len() > LARGE { 0.08 } else { 0.3 }
+    for l in p.pairs {
+        let (a, b) = (l.from, l.to)
+        if a == b { continue }
+        let (dx, dy) = (p.x[b] + p.vx[b] - p.x[a] - p.vx[a], p.y[b] + p.vy[b] - p.y[a] - p.vy[a])
+        let far = std.f32.max(std.f32.sqrt(dx * dx + dy * dy), 0.001)
+        let f = (far - 30.0 - 60.0 / std.f32.max(1.0, p.degree[a] + p.degree[b])) / far * p.alpha * strength
+        let share = p.count[a] / (p.count[a] + p.count[b])
+        p.vx[b] = p.vx[b] - dx * f * share
+        p.vy[b] = p.vy[b] - dy * f * share
+        p.vx[a] = p.vx[a] + dx * f * (1.0 - share)
+        p.vy[a] = p.vy[a] + dy * f * (1.0 - share)
+    }
+}
+
+/// Keeps nodes from lying on each other, comparing only those in neighbouring squares of a grid.
+fn Picture.part_ways(mut p: Picture) {
+    let (left, right, top, bottom) = p.extent()
+    let side = std.f32.max(36.0, std.f32.max(right - left, bottom - top) / 250.0)
+    let across = ((right - left) / side).to_u64() + 1
+    let down = ((bottom - top) / side).to_u64() + 1
+    let n = p.seen.len()
+    let square = [((p.y[i] - top) / side).to_u64() * across + ((p.x[i] - left) / side).to_u64() for i in 0..n]
+    let start = Vec.filled(across * down + 1, 0u64)
+    for s in square { start[s + 1] = start[s + 1] + 1 }
+    for s in 0..across * down { start[s + 1] = start[s + 1] + start[s] }
+    let next = start.clone()
+    let order = Vec.filled(n, 0u64)
+    for i in 0..n { order[next[square[i]]] = i; next[square[i]] = next[square[i]] + 1 }
+    for i in 0..n {
+        let (column, row) = (square[i] % across, square[i] / across)
+        for r in (if row > 0 { row - 1 } else { 0 })..std.num.min(row + 2, down) {
+            for c in (if column > 0 { column - 1 } else { 0 })..std.num.min(column + 2, across) {
+                for o in start[r * across + c]..start[r * across + c + 1] {
+                    let j = order[o]
+                    if j <= i { continue }
+                    let (dx, dy) = (p.x[i] + p.vx[i] - p.x[j] - p.vx[j], p.y[i] + p.vy[i] - p.y[j] - p.vy[j])
+                    let (ri, rj) = (p.r[i] + 4.0, p.r[j] + 4.0)
+                    let far = dx * dx + dy * dy
+                    if far >= (ri + rj) * (ri + rj) { continue }
+                    far = std.f32.max(std.f32.sqrt(far), 0.001)
+                    let f = (ri + rj - far) / far
+                    let share = rj * rj / (ri * ri + rj * rj)
+                    p.vx[i] = p.vx[i] + dx * f * share
+                    p.vy[i] = p.vy[i] + dy * f * share
+                    p.vx[j] = p.vx[j] - dx * f * (1.0 - share)
+                    p.vy[j] = p.vy[j] - dy * f * (1.0 - share)
+                }
+            }
+        }
+    }
+}
+
+fn Picture.tick(mut p: Picture) {
+    let n = p.seen.len()
+    let large = n > LARGE
+    let goal: f32 = if p.warm { 0.3 } else { 0.0 }
+    p.alpha = p.alpha + (goal - p.alpha) * (if large { 0.08 } else { 0.02 })
+    p.pull()
+    if !large { p.repel() }
+    let (x, y): (f32, f32) = (0.0, 0.0)
+    for i in 0..n { x = x + p.x[i]; y = y + p.y[i] }
+    x = x / n.to_f32()
+    y = y / n.to_f32()
+    for i in 0..n {
+        p.x[i] = p.x[i] - x
+        p.y[i] = p.y[i] - y
+        if !large { p.vx[i] = p.vx[i] - p.x[i] * 0.04 * p.alpha; p.vy[i] = p.vy[i] - p.y[i] * 0.04 * p.alpha }
+    }
+    if !large { p.part_ways() }
+    for i in 0..n {
+        p.vx[i] = p.vx[i] * 0.6
+        p.vy[i] = p.vy[i] * 0.6
+        if p.held == .Some(i) { p.vx[i] = 0.0; p.vy[i] = 0.0; let (hx, hy) = p.plane(p.last.0, p.last.1); p.x[i] = hx; p.y[i] = hy; continue }
+        p.x[i] = p.x[i] + p.vx[i]
+        p.y[i] = p.y[i] + p.vy[i]
+    }
+}
+
+/// Moves the layout on by about a frame's worth of work. True while there is more to come.
+pub fn Picture.settle(mut p: Picture) -> bool {
+    if !p.moving() { return false }
+    let n = p.seen.len()
+    for _ in 0..(if n < 400 { 4u64 } else if n < 1500 { 2u64 } else { 1u64 }) { if p.moving() { p.tick() } }
+    if !p.fitted && (p.alpha < 0.35 || !p.moving()) { p.fitted = true; p.fit() }
+    p.dirty = true
+    p.moving()
+}
+
+// ── Looking around ──
+
+/// The whole graph in view.
+fn Picture.fit(mut p: Picture) {
+    let (left, right, top, bottom) = p.extent()
+    p.k = std.f32.max(0.1, std.f32.min(4.0, std.f32.min((p.w - 80.0) / std.f32.max(1.0, right - left), (p.h - 80.0) / std.f32.max(1.0, bottom - top))))
+    p.tx = p.w / 2.0 - (left + right) / 2.0 * p.k
+    p.ty = p.h / 2.0 - (top + bottom) / 2.0 * p.k
+}
+
+fn Picture.zoom(mut p: Picture, x: f32, y: f32, by: f32) {
+    let k = std.f32.max(0.1, std.f32.min(8.0, p.k * by))
+    p.tx = x - (x - p.tx) * k / p.k
+    p.ty = y - (y - p.ty) * k / p.k
+    p.k = k
+}
+
+/// A place on the screen as a place in the graph.
+fn Picture.plane(p: Picture, x: f32, y: f32) -> (f32, f32) { ((x - p.tx) / p.k, (y - p.ty) / p.k) }
+
+fn Picture.at(p: Picture, x: f32, y: f32) -> Option<u64> {
+    let (px, py) = p.plane(x, y)
+    for back in 0..p.seen.len() {
+        let i = p.seen.len() - 1 - back
+        let (dx, dy, r) = (p.x[i] - px, p.y[i] - py, p.r[i] + 3.0)
+        if dx * dx + dy * dy <= r * r { return .Some(i) }
+    }
+    .None
+}
+
+fn turn(mut set: Set<str>, name: str) { if set.contains(name) { let _ = set.remove(name) } else { let _ = set.insert(name.clone()) } }
+
+fn Picture.on(mut p: Picture, move m: Move) {
+    match move m {
+        .Press(x, y) => {
+            p.down = (x, y)
+            p.last = (x, y)
+            p.moved = false
+            p.held = p.at(x, y)
+            p.panning = p.held is .None
+        }
+        .Hover(x, y) => {
+            if std.f32.abs(x - p.down.0) + std.f32.abs(y - p.down.1) > 3.0 { p.moved = true }
+            if p.held is .Some(i) && p.moved {
+                p.warm = true
+                let (px, py) = p.plane(x, y)
+                p.x[i] = px
+                p.y[i] = py
+            } else if p.panning { p.tx = p.tx + x - p.last.0; p.ty = p.ty + y - p.last.1 } else if p.held is .None {
+                let found = p.at(x, y)
+                if found == p.hover { return }
+                p.hover = found
+            }
+            p.last = (x, y)
+        }
+        .Release => {
+            if !p.moved { p.chosen = match p.held { .Some(i) => .Some(p.seen[i]), .None => .None } }
+            p.held = .None
+            p.panning = false
+            p.warm = false
+        }
+        .Leave => { if p.hover is .None { return }; p.hover = .None }
+        .Wheel(x, y, by) => p.zoom(x, y, std.f32.exp(by * 0.001)),
+        .Zoom(by) => { let (x, y) = (p.w / 2.0, p.h / 2.0); p.zoom(x, y, by) }
+        .Fit => p.fit(),
+        .Choose(i) => { p.chosen = .Some(i) }
+        .Close => { p.chosen = .None }
+        .Kind(name) => { turn(mut p.hidden, name); p.arrange() }
+        .Link(name) => { turn(mut p.hidden_links, name); p.arrange() }
+        .Search(what) => { p.search = what; p.arrange() }
+        .Focus(what) => { p.wanted = what }
+    }
+    p.dirty = true
+}
+
+// ── Painting ──
+
+/// Colours as the canvas keeps them: red in the lowest byte.
+fn node_color(kind: str) -> u32 { match kind { "file" => 0xfaa560, "chunk" => 0x99d334, "symbol" => 0x24bffb, "memory" => 0xb672f4, "entity" => 0xfc84c0, "document" => 0xeed322, _ => 0xb8a394 } }
+fn link_color(kind: str) -> u32 { match kind { "imports" => 0xfaa560, "defines" => 0x24bffb, "contains" => 0x99d334, "mentions" => 0xfc84c0, "represented_by" => 0xb672f4, "calls" => 0x1673f9, "links_to" => 0xeed322, "related_to" => 0xb8a394, _ => 0x8b7464 } }
+
+/// `color` over a pixel, `a` parts of 256 strong.
+fn over(under: u32, color: u32, a: u32) -> u32 {
+    let b = 256u32 - a
+    0xff000000 | (((under & 0xff00ff) * b + (color & 0xff00ff) * a) >> 8u32 & 0xff00ff) | (((under & 0xff00) * b + (color & 0xff00) * a) >> 8u32 & 0xff00)
+}
+
+fn Picture.dab(mut p: Picture, x: i64, y: i64, color: u32, strength: f32) {
+    if x < 0 || y < 0 || x >= p.wide.to_i64() || y >= p.high.to_i64() || strength <= 0.0 { return }
+    let at = y.to_u64() * p.wide + x.to_u64()
+    p.pixels[at] = over(p.pixels[at], color, (std.f32.min(strength, 1.0) * 256.0).to_u32())
+}
+
+/// A smooth line, walked along its longer side.
+fn Picture.stroke(mut p: Picture, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: u32, strength: f32) {
+    let steep = std.f32.abs(y1 - y0) > std.f32.abs(x1 - x0)
+    let (a0, b0, a1, b1) = if steep { (y0, x0, y1, x1) } else { (x0, y0, x1, y1) }
+    if a0 > a1 { let (a, b) = (a0, b0); a0 = a1; b0 = b1; a1 = a; b1 = b }
+    let end = if steep { p.high.to_f32() } else { p.wide.to_f32() }
+    let slope = if a1 - a0 > 0.0001 { (b1 - b0) / (a1 - a0) } else { 0.0 }
+    // A slanted line is thinner across than along the axis.
+    let half = width * std.f32.sqrt(1.0 + slope * slope) / 2.0
+    let side = if steep { p.wide.to_f32() } else { p.high.to_f32() }
+    let from = std.f32.max(a0, 0.0).to_i64()
+    let to = std.f32.min(a1, end - 1.0).to_i64()
+    if a1 < 0.0 { return }
+    for a in from..to + 1 {
+        let mid = b0 + (a.to_f32() + 0.5 - a0) * slope
+        let (low, high) = (mid - half, mid + half)
+        if high < 0.0 || low > side { continue }
+        for b in std.f32.floor(low).to_i64()..std.f32.floor(high).to_i64() + 1 {
+            let cover = std.f32.min(high, b.to_f32() + 1.0) - std.f32.max(low, b.to_f32())
+            if steep { p.dab(b, a, color, cover * strength) } else { p.dab(a, b, color, cover * strength) }
+        }
+    }
+}
+
+/// The part of a ring between two distances from its middle; from 0 it is a disc.
+fn Picture.ring(mut p: Picture, x: f32, y: f32, inner: f32, outer: f32, color: u32, strength: f32) {
+    if x + outer < 0.0 || y + outer < 0.0 || x - outer > p.wide.to_f32() || y - outer > p.high.to_f32() { return }
+    for row in std.f32.floor(y - outer).to_i64()..std.f32.floor(y + outer).to_i64() + 2 {
+        for column in std.f32.floor(x - outer).to_i64()..std.f32.floor(x + outer).to_i64() + 2 {
+            let (dx, dy) = (column.to_f32() + 0.5 - x, row.to_f32() + 0.5 - y)
+            let far = std.f32.sqrt(dx * dx + dy * dy)
+            let cover = std.f32.min(outer - far + 0.5, 1.0)
+            if inner > 0.0 { cover = std.f32.min(cover, far - inner + 0.5) }
+            p.dab(column, row, color, cover * strength)
+        }
+    }
+}
+
+/// The node that stands out: the chosen one, else the one under the pointer.
+fn Picture.lit(p: Picture) -> Option<u64> {
+    if p.chosen is .Some(c) { for i in 0..p.seen.len() { if p.seen[i] == c { return .Some(i) } }; return .None }
+    p.hover
+}
+
+/// The lit node and its neighbours; empty when none is lit.
+fn Picture.near(p: Picture) -> Vec<bool> {
+    let .Some(lit) = p.lit() else { return [] }
+    let out = Vec.filled(p.seen.len(), false)
+    out[lit] = true
+    for l in p.pairs { if l.from == lit { out[l.to] = true }; if l.to == lit { out[l.from] = true } }
+    out
+}
+
+/// Paints the graph for a place of `w` by `h` points with `scale` pixels each. False when nothing changed.
+pub fn Picture.paint(mut p: Picture, w: f32, h: f32, scale: f32) -> bool {
+    let (wide, high) = ((w * scale).to_u64(), (h * scale).to_u64())
+    if !p.dirty && wide == p.wide && high == p.high { return false }
+    if w != p.w || h != p.h { p.w = w; p.h = h; p.fit() }
+    p.dirty = false
+    if wide != p.wide || high != p.high { p.wide = wide; p.high = high; p.pixels = Vec.filled(wide * high, BACKGROUND) } else { for i in 0..p.pixels.len() { p.pixels[i] = BACKGROUND } }
+    let k = p.k * scale
+    let (tx, ty) = (p.tx * scale, p.ty * scale)
+    let near = p.near()
+    let any = !near.is_empty()
+    for pass in 0..(if any { 2u64 } else { 1u64 }) {
+        for l in p.pairs {
+            let strong = !any || near[l.from] && near[l.to]
+            if any && strong != (pass == 1) { continue }
+            let color = if any { 0x8b7464u32 } else if l.kind < p.link_kinds.len() { link_color(p.link_kinds[l.kind]) } else { 0x8b7464u32 }
+            let (width, strength): (f32, f32) = if !any { (1.2, 0.4) } else if strong { (1.5, 0.6) } else { (1.0, 0.03) }
+            p.stroke(p.x[l.from] * k + tx, p.y[l.from] * k + ty, p.x[l.to] * k + tx, p.y[l.to] * k + ty, width * scale, color, strength)
+        }
+    }
+    let chosen: Option<u64> = if p.chosen is .Some(_) { p.lit() } else { .None }
+    for i in 0..p.seen.len() {
+        let color = node_color(p.nodes[p.seen[i]].kind)
+        let (x, y) = (p.x[i] * k + tx, p.y[i] * k + ty)
+        let (is_chosen, is_hover) = (chosen == .Some(i), p.hover == .Some(i))
+        let r = p.r[i] * k * (if is_chosen { 1.7f32 } else if is_hover { 1.35f32 } else { 1.0f32 })
+        if is_chosen || is_hover { p.ring(x, y, 0.0, r * 2.8, color, if is_chosen { 0.35 } else { 0.22 }) }
+        let strength: f32 = if any && !near[i] { 0.1 } else { 1.0 }
+        p.ring(x, y, 0.0, r, color, strength)
+        p.ring(x, y, r - 0.5 * scale, r + 0.5 * scale, 0xffffff, 0.24 * strength)
+        if is_chosen { p.ring(x, y, r - scale, r + scale, 0xffffff, 1.0) }
+    }
+    true
+}
+
+fn first_chars(s: str, n: u64) -> str { let out = ""; let i: u64 = 0; for c in s.chars() { if i == n { break }; out.push_scalar(c); i += 1 }; out }
+
+struct Tag { x: f32, y: f32, w: f32, text: str, strong: bool }
+
+/// The names to write over the picture: of the nodes with many links, and of all once they are large enough. A name that
+/// would cover another one waits until there is room.
+fn Picture.tags(p: Picture, letters: Letters) -> Vec<Tag> {
+    let n = p.seen.len()
+    let hub: f32 = if n > LARGE { 30.0 } else if n > 1000 { 8.0 } else { 3.0 }
+    let all = p.k > 1.8 && n < 3000
+    let near = p.near()
+    let chosen = p.lit()
+    let out: Vec<Tag> = []
+    // The best connected first, so that these stay when there are too many.
+    let order = [i for i in 0..n if p.degree[i] >= hub || all || chosen == .Some(i) || p.hover == .Some(i)]
+    order.sort_by { a, b => if p.degree[a] > p.degree[b] { .Less } else if p.degree[a] < p.degree[b] { .Greater } else { .Equal } }
+    for i in order {
+        if out.len() == LABELS { break }
+        let strong = chosen == .Some(i) || p.hover == .Some(i)
+        if !near.is_empty() && !near[i] && !strong { continue }
+        let (x, y) = (p.x[i] * p.k + p.tx, (p.y[i] - p.r[i]) * p.k + p.ty - 8.0)
+        if x < 0.0 || y < 8.0 || x > p.w || y > p.h { continue }
+        let label = p.nodes[p.seen[i]].label.clone()
+        if label.char_count() > 48 { label = "${first_chars(label, 45)}…" }
+        let w = letters.width(label, 11.0, ui.FACE_REGULAR) + 10.0
+        let covered = false
+        for o in out { if (o.y - y).abs() < 15.0 && (o.x - x).abs() < (o.w + w) / 2.0 { covered = true; break } }
+        if strong || !covered { out.push(Tag { x, y, w, text: label, strong }) }
+    }
+    out
+}
+
+test "a graph settles without two nodes on the same spot, linked ones close together" {
+    let p = Picture.new()
+    let nodes = [object { w => w.field_str("id", "$i"); w.field_str("label", "n$i"); w.field_str("type", "file"); w.field_i64("degree", 1) } for i in 0..60u64]
+    let links = [object { w => w.field_str("source", "${i * 2}"); w.field_str("target", "${i * 2 + 1}"); w.field_str("type", "calls") } for i in 0..30u64]
+    p.show("x", std.json.Value.parse("{\"nodes\":[${std.text.join(nodes, ",")}],\"edges\":[${std.text.join(links, ",")}],\"nodeTypes\":[\"file\"],\"edgeTypes\":[\"calls\"]}") ?? .Null)
+    assert(p.seen.len() == 60)
+    assert(p.pairs.len() == 30)
+    let rounds: u64 = 0
+    while p.settle() { rounds += 1 }
+    assert(rounds > 50 && rounds < 200)
+    for i in 0..60u64 { for j in i + 1..60 { let (dx, dy) = (p.x[i] - p.x[j], p.y[i] - p.y[j]); assert(dx * dx + dy * dy > 100.0) } }
+    for l in p.pairs { let (dx, dy) = (p.x[l.from] - p.x[l.to], p.y[l.from] - p.y[l.to]); assert(dx * dx + dy * dy < 6400.0) }
+    assert(p.paint(400.0, 300.0, 1.0))
+    assert(!p.paint(400.0, 300.0, 1.0))
+    assert(p.pixels.view_of().any { c => c != BACKGROUND })
+    // Pressing a node without moving chooses it.
+    let (x, y) = (p.x[7] * p.k + p.tx, p.y[7] * p.k + p.ty)
+    p.on(.Press(x, y))
+    p.on(.Release)
+    assert(p.chosen == .Some(7))
+    p.on(.Kind("file"))
+    assert(p.seen.is_empty())
+}

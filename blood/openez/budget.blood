@@ -1,0 +1,183 @@
+/// Cuts a tool's answer down to the token budget the caller gave, and reports what it did in `metrics`.
+namespace openez.budget
+
+/// These lists keep one entry: an empty one would leave the rest of the answer without a subject.
+const KEEP_ONE: str = " nodes results callers callees relatedChunks sources files workspaces "
+
+pub struct Fitted {
+    pub text: str,
+    pub truncated: bool,
+    /// The budget that would have held the whole answer; 0 when nothing was cut.
+    pub whole: u64,
+}
+
+struct Fit { v: openez.value.Values, root: u64, metrics: u64, budget: u64, method: bool, cut: bool }
+
+struct List { node: u64, least: u64, last: u64 }
+
+struct Text { node: u64, size: u64 }
+
+fn Fit.count(f: Fit, name: str) -> Option<u64> {
+    let .Some(at) = f.v.get(f.metrics, name) else { return .None }
+    let n = std.num.parse_u64(f.v.nodes[at].text) ?? 0
+    .Some(n)
+}
+
+/// Writes the counts into `metrics`. They are part of the text they describe, so this goes on until
+/// they stop changing.
+fn Fit.measure(mut f: Fit) -> u64 {
+    for _ in 0..10 {
+        let tokens = openez.tokens.count(f.v.json(f.root))
+        let before = f.v.json(f.metrics)
+        f.v.set(f.metrics, "responseTokens", f.v.number(tokens))
+        if f.count("selectedFullFileTokens") is .Some(full) {
+            f.v.set(f.metrics, "estimatedTokensSaved", f.v.number(if f.cut || full < tokens { 0 } else { full - tokens }))
+            if f.method { f.v.set(f.metrics, "method", f.v.add(openez.value.Node { kind: .Text, text: "selected-full-files-minus-serialized-response" })) } else { f.v.drop(f.metrics, "method") }
+        }
+        if f.v.json(f.metrics) == before { return tokens }
+    }
+    openez.tokens.count(f.v.json(f.root))
+}
+
+/// Text made from the rest of the answer goes before any of the rest does.
+fn Fit.drop_summaries(mut f: Fit, at: u64) -> bool {
+    let found = f.v.get(at, "formattedSummary").is_some()
+    if found { f.v.drop(at, "formattedSummary") }
+    for i in f.v.nodes[at].items.clone() { found = f.drop_summaries(i) || found }
+    found
+}
+
+fn Fit.size(f: Fit, at: u64) -> u64 { openez.text.js_len(f.v.json(at)) }
+
+fn Fit.last(f: Fit, list: u64) -> u64 { f.size(f.v.nodes[list].items[f.v.nodes[list].items.len() - 1]) }
+
+fn Fit.visit(f: Fit, at: u64, name: str, mut lists: Vec<List>, mut texts: Vec<Text>) {
+    let n: view openez.value.Node = f.v.nodes[at]
+    if n.kind == .List {
+        let least: u64 = if openez.text.listed(KEEP_ONE, name) { 1 } else { 0 }
+        if n.items.len() > least { lists.push(List { node: at, least, last: f.last(at) }) }
+        for i in n.items { f.visit(i, "", mut lists, mut texts) }
+    }
+    if n.kind != .Object { return }
+    for i in 0..n.items.len() {
+        let child: view openez.value.Node = f.v.nodes[n.items[i]]
+        // An error is what the caller has to read, so it stays whole.
+        if child.kind == .Text && n.names[i] != "method" && n.names[i] != "error" { texts.push(Text { node: n.items[i], size: openez.text.js_len(child.text) }) }
+        else { f.visit(n.items[i], n.names[i], mut lists, mut texts) }
+    }
+}
+
+/// Takes off about as much as is over the budget: the largest last entries of the lists first, and
+/// the longest texts only when no list can give more. False when nothing is left to take.
+fn Fit.trim(mut f: Fit) -> bool {
+    let text = f.v.json(f.root)
+    let tokens = openez.tokens.count(text)
+    let per_token = openez.text.js_len(text).to_f64() / tokens.to_f64()
+    let over = tokens.to_f64() - f.budget.to_f64()
+    let lists: Vec<List> = []
+    let texts: Vec<Text> = []
+    f.visit(f.root, "", mut lists, mut texts)
+    let changed = false
+    while over > 0.0 && !lists.is_empty() {
+        let best: u64 = 0
+        for i in 1..lists.len() { if lists[i].last > lists[best].last { best = i } }
+        let node = lists[best].node
+        let _ = f.v.nodes[node].items.pop() ?? 0
+        over = over - (lists[best].last + 1).to_f64() / per_token
+        if f.v.nodes[node].items.len() > lists[best].least { lists[best].last = f.last(node) } else { let _ = try lists.remove(best) }
+        changed = true
+    }
+    if over <= 0.0 { return changed }
+    texts.sort_by { (a: Text, b: Text) -> Ordering => b.size.cmp(a.size) }
+    for t in texts {
+        if over <= 0.0 { break }
+        let old = f.v.nodes[t.node].text.clone()
+        let left = openez.tokens.count(old).to_f64() - over.ceil() - 8.0
+        let new = openez.tokens.truncate(old, if left > 0.0 { left.to_u64() } else { 0 })
+        if new == old { continue }
+        over = over - (t.size - openez.text.js_len(new)).to_f64() / per_token
+        f.v.nodes[t.node].text = new
+        changed = true
+    }
+    changed
+}
+
+/// `json` is an object. Everything stays when it fits `budget` tokens.
+pub fn fit(json: str, budget: u64) -> Fitted {
+    let v = openez.value.Values {}
+    let root = try { v.read(std.json.Cursor.new(json))? } catch { std.json.Bad { .. } => return Fitted { text: json.clone(), truncated: false, whole: 0 } }
+    if v.get(root, "metrics").is_none() { v.set(root, "metrics", v.add(openez.value.Node { kind: .Object })) }
+    let metrics = v.get(root, "metrics") ?? 0
+    v.set(metrics, "tokenBudget", v.number(budget))
+    v.set(metrics, "truncated", v.flag(false))
+    let f = Fit { v, root, metrics, budget, method: true, cut: false }
+    let whole = f.measure()
+    if whole <= budget { return Fitted { text: f.v.json(root), truncated: false, whole: 0 } }
+    if f.drop_summaries(root) { if f.measure() <= budget { return Fitted { text: f.v.json(root), truncated: false, whole: 0 } } }
+
+    f.cut = true
+    f.v.set(metrics, "truncated", f.v.flag(true))
+    f.v.set(metrics, "fullResponseTokens", f.v.number(whole))
+    while openez.tokens.count(f.v.json(root)) > budget { if !f.trim() { break } }
+    let tokens = f.measure()
+    while tokens > budget {
+        if f.v.get(metrics, "method").is_some() { f.method = false; f.v.drop(metrics, "method") } else if !f.trim() { break }
+        tokens = f.measure()
+    }
+    Fitted { text: if tokens > budget { f.least() } else { f.v.json(root) }, truncated: true, whole }
+}
+
+// ── A budget too small for anything ──
+
+fn counted(before: str, budget: u64) -> str {
+    let text = ""
+    let tokens: u64 = 0
+    for _ in 0..4 {
+        text = "{$before\"metrics\":{\"responseTokens\":$tokens,\"tokenBudget\":$budget,\"truncated\":true}}"
+        let now = openez.tokens.count(text)
+        if now == tokens { break }
+        tokens = now
+    }
+    text
+}
+
+/// Only the metrics, and for an answer about workspaces the first one with as much of its error as fits.
+fn Fit.least(f: Fit) -> str {
+    let .Some(list) = f.v.get(f.root, "workspaces") else { return counted("", f.budget) }
+    if f.v.nodes[list].items.is_empty() { return counted("", f.budget) }
+    let first = f.v.nodes[list].items[0]
+    let error: Option<str> = if f.v.get(first, "error") is .Some(e) { .Some(openez.text.js_cut(f.v.nodes[e].text, 200)) } else { .None }
+    let size = if error is .Some(e) { openez.tokens.count(e) } else { 0 }
+    for level in 0..4 {
+        for cut in 0..size + 1 {
+            let fields: Vec<str> = []
+            if level < 3 { f.field(mut fields, first, "workspaceId") }
+            if level < 1 { f.field(mut fields, first, "workspaceName") }
+            if error is .Some(e) { fields.push("\"error\":${openez.chunks.quoted(openez.tokens.truncate(e, size - cut))}") }
+            if level < 2 { f.field(mut fields, first, "ref"); f.field(mut fields, first, "staged") }
+            let text = counted("\"workspaces\":[{${std.text.join(fields, ",")}}],", f.budget)
+            if openez.tokens.count(text) <= f.budget || (level == 3 && cut == size) { return text }
+        }
+    }
+    ""
+}
+
+fn Fit.field(f: Fit, mut out: Vec<str>, object: u64, name: str) {
+    let .Some(at) = f.v.get(object, name) else { return }
+    let n: view openez.value.Node = f.v.nodes[at]
+    if n.kind == .Text && n.text.is_empty() { return }
+    out.push("\"$name\":${if name == "ref" { openez.chunks.quoted(openez.text.js_cut(n.text, 100)) } else { f.v.json(at) }}")
+}
+
+test "a list is cut from its end and the answer says so" {
+    let items: Vec<str> = []
+    for i in 0..200 { items.push("{\"name\":\"item number $i\"}") }
+    let json = "{\"results\":[${std.text.join(items, ",")}]}"
+    let all = fit(json, 100000)
+    assert !all.truncated
+    let some = fit(json, 200)
+    assert some.truncated
+    assert openez.tokens.count(some.text) <= 200
+    assert some.text.starts_with("{\"results\":[{\"name\":\"item number 0\"}")
+    assert some.text.contains("\"fullResponseTokens\":${some.whole}")
+}

@@ -1,0 +1,781 @@
+/// Web routes of JavaScript and TypeScript: Express, Hono and NestJS, and what Next.js reads.
+namespace openez.routes_script
+
+const NONE: u64 = openez.tree.NONE
+const METHODS: str = " get post put patch delete options head all "
+const REQUIRES_EXPRESS: openez.re.Regex = openez.re.compile(r#"\brequire\(\s*["']express["']\s*\)"#)
+const NAMES: openez.re.Regex = openez.re.compile(r#"^[\w$.]+$"#)
+const EXPORTS: openez.re.Regex = openez.re.compile(r#"^(?:module\.)?exports\.([A-Za-z_$][\w$]*)$"#)
+const OWN_MODULE: openez.re.Regex = openez.re.compile(r#"^(?:\.|\/|@\/|~\/|#)"#)
+
+/// An exported name of a module: `default`, or `*` for the whole module. No module means this file.
+struct Import { module: str, name: str }
+
+struct Route { hono: bool, router: str, method: str, path: str, line: u64, handler: openez.routes.Handler, code: str, middleware: Vec<str> }
+
+struct Mount { parent: str, prefix: str, child: Import }
+
+/// What one file says about routes, before other files are taken into account.
+pub struct Facts {
+    /// Names the module exports.
+    pub exports: Set<str>,
+    /// Router variables; true for an app, which needs no mount.
+    routers: Map<str, bool>,
+    /// Hono's `basePath` of a router.
+    prefixes: Map<str, str>,
+    routes: Vec<Route>,
+    mounts: Vec<Mount>,
+    /// Export name → local variable.
+    exported: Map<str, str>,
+    /// NestJS routes: method, path, line and `Class.method`.
+    nest: Vec<(str, str, u64, str)>,
+    globals: Vec<str>,
+}
+
+// ── Syntax ──
+
+/// The first child that is not a comment.
+fn inner(t: openez.tree.Tree, n: u64) -> u64 { t.pick(n) { k => k != "comment" } }
+
+/// `a.b` and `a["b"]`.
+fn is_member(t: openez.tree.Tree, n: u64) -> bool { t.is(n, "member_expression") || t.is(n, "subscript_expression") }
+
+/// A plain call; this grammar gives the same kind to `import(x)` and to tagged templates.
+fn is_call(t: openez.tree.Tree, n: u64) -> bool {
+    t.is(n, "call_expression") && t.is(t.field(n, "arguments"), "arguments") && !t.is(t.field(n, "function"), "import")
+}
+
+fn is_new(t: openez.tree.Tree, n: u64) -> bool { t.is(n, "new_expression") }
+
+/// `n` without parentheses, casts and `!`.
+fn bare(t: openez.tree.Tree, n: u64) -> u64 {
+    let at = n
+    while at != NONE {
+        at = match t.kind(at) {
+            "parenthesized_expression" | "as_expression" | "satisfies_expression" | "non_null_expression" => inner(t, at),
+            "type_assertion" => { let c = t.children(at); if c.is_empty() { NONE } else { c[c.len() - 1] } }
+            _ => return if is_optional(t, at) { NONE } else { at },
+        }
+    }
+    NONE
+}
+
+/// A whole `a?.b` chain, which is neither a plain member nor a plain call. Its parts are.
+fn is_optional(t: openez.tree.Tree, n: u64) -> bool {
+    let p = t.parent(n)
+    if p != NONE && (t.field(p, "object") == n || t.field(p, "function") == n) { return false }
+    let at = n
+    while is_member(t, at) || t.is(at, "call_expression") {
+        if t.child(at, "optional_chain") != NONE { return true }
+        at = t.field(at, if is_member(t, at) { "object" } else { "function" })
+    }
+    false
+}
+
+/// The identifier `n` is, or nothing.
+fn name(t: openez.tree.Tree, n: u64) -> view str {
+    let at = bare(t, n)
+    if at == NONE { return "" }
+    match t.kind(at) {
+        "identifier" | "undefined" | "property_identifier" | "type_identifier" | "shorthand_property_identifier" | "shorthand_property_identifier_pattern" => t.code(at),
+        _ => "",
+    }
+}
+
+fn object(t: openez.tree.Tree, member: u64) -> u64 { bare(t, t.field(member, "object")) }
+
+/// `b` of `a.b`; nothing for `a["b"]` and `a.#b`.
+fn property(t: openez.tree.Tree, member: u64) -> view str { name(t, t.field(member, "property")) }
+
+fn callee(t: openez.tree.Tree, call: u64) -> u64 { bare(t, t.field(call, if is_new(t, call) { "constructor" } else { "function" })) }
+
+fn arguments(t: openez.tree.Tree, call: u64) -> Vec<u64> {
+    let list = t.field(call, "arguments")
+    if list == NONE { return [] }
+    let out = t.children(list)
+    out.retain { n => t.kind(n) != "comment" }
+    out
+}
+
+fn first_argument(t: openez.tree.Tree, call: u64) -> u64 { arguments(t, call).get_cloned(0) ?? NONE }
+
+/// The text a string stands for, given without its quotes.
+pub fn unescape(raw: str) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    while i < raw.len() {
+        let c = std.text.decode_char(raw, i)
+        i = i + c.len
+        if c.c != '\\' || i >= raw.len() { out.push_scalar(c.c); continue }
+        let e = std.text.decode_char(raw, i)
+        i = i + e.len
+        match e.c {
+            'n' => out.push("\n"), 't' => out.push("\t"), 'r' => out.push("\r"), 'b' => out.push_scalar(8), 'f' => out.push_scalar(12), 'v' => out.push_scalar(11),
+            '0' => out.push_scalar(0),
+            '\n' => {}
+            'x' => { out.push_scalar(hex(raw, i, i + 2)); i = i + 2 }
+            'u' => {
+                let braced = raw[i..].starts_with("{")
+                let from = if braced { i + 1 } else { i }
+                let to = if braced { raw.find_from("}", i) ?? raw.len() } else { i + 4 }
+                let value = hex(raw, from, to)
+                i = if braced { to + 1 } else { to }
+                // Two units make one character outside the basic plane.
+                if value >= 0xD800 && value < 0xDC00 && i < raw.len() && raw[i..].starts_with("\\u") {
+                    value = 0x10000 + (value - 0xD800) * 0x400 + (hex(raw, i + 2, i + 6) & 0x3FF)
+                    i = i + 6
+                }
+                out.push_scalar(if value >= 0xD800 && value < 0xE000 { 0xFFFD } else { value })
+            }
+            other => out.push_scalar(other),
+        }
+        if i > raw.len() { break }
+    }
+    out
+}
+
+/// Hexadecimal digits of `s`, or U+FFFD when they are missing or too large.
+fn hex(s: str, from: u64, to: u64) -> u32 {
+    if to > s.len() || from >= to || to - from > 6 { return 0xFFFD }
+    let n: u32 = 0
+    for i in from..to {
+        let b = s.byte(i)
+        let d = if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else if b >= 'A' && b <= 'F' { b - 'A' + 10 } else { return 0xFFFD }
+        n = n * 16 + d.to_u32()
+    }
+    if n > 0x10FFFF { 0xFFFD } else { n }
+}
+
+/// The value of a string, or of a template without expressions.
+pub fn literal(t: openez.tree.Tree, n: u64) -> Option<str> {
+    let raw = if t.is(n, "string") || (t.is(n, "template_string") && t.child(n, "template_substitution") == NONE) { t.code(n) } else { return .None }
+    if raw.len() < 2 { .None } else { .Some(unescape(raw[1..raw.len() - 1])) }
+}
+
+/// The strings of an array, or one string.
+fn literals(t: openez.tree.Tree, n: u64) -> Option<Vec<str>> {
+    if literal(t, n) is .Some(s) { return .Some([s.clone()]) }
+    if !t.is(n, "array") { return .None }
+    let out: Vec<str> = []
+    for c in t.children(n) { if t.kind(c) != "comment" { out.push(literal(t, c) ?? return .None) } }
+    .Some(out)
+}
+
+/// A path prefix: a string, or a template or (with `names`) a dotted name with placeholders for what the code computes.
+fn prefix(t: openez.tree.Tree, n: u64, names: bool) -> Option<str> {
+    if literal(t, n) is .Some(s) { return .Some(s.clone()) }
+    let at = bare(t, n)
+    if t.is(at, "template_string") {
+        let out: str = ""
+        for c in t.children(at) {
+            if t.kind(c) == "template_substitution" { let e = inner(t, c); if e != NONE { out.push(openez.routes.computed(t.code(e))) } } else { out.push(unescape(t.code(c))) }
+        }
+        return .Some(out)
+    }
+    if names && (is_member(t, at) || !name(t, at).is_empty()) && NAMES.matches(t.code(at)) { return .Some(openez.routes.computed(t.code(at))) }
+    .None
+}
+
+/// The module of `require("x")`.
+fn required(t: openez.tree.Tree, n: u64) -> Option<str> {
+    let call = bare(t, n)
+    if !is_call(t, call) || name(t, callee(t, call)) != "require" { return .None }
+    let args = arguments(t, call)
+    if args.len() == 1 { literal(t, args[0]) } else { .None }
+}
+
+/// Code on one line, a function body shown as `{…}`.
+fn short(code: str, max: u64) -> str {
+    let line = openez.text.collapse(code)
+    let arrow = line.find("=> {") ?? line.len()
+    let body = if arrow < line.len() { arrow + 3 } else { (line.find(") {") ?? line.len()) + 2 }
+    let compact = if body < line.len() && line.ends_with("}") { "${line[..body]}{…}" } else { line }
+    if openez.text.js_len(compact) > max { "${openez.routes.cut(compact, max - 1)}…" } else { compact }
+}
+
+// ── Reading one file ──
+
+struct Reader {
+    t: openez.tree.Tree,
+    facts: Facts,
+    imports: Map<str, Import>,
+    /// Variables made with `new C()` → `C`, for handlers such as `controller.list`.
+    instances: Map<str, str>,
+    classes: Set<str>,
+    /// Variables another package made (`createClient()`): their `get("/key", fn)` is no route.
+    clients: Set<str>,
+    /// Router variables → made by Hono.
+    hono: Map<str, bool>,
+    /// The call at the start of a chain that makes a router → the router's name.
+    makers: Map<u64, str>,
+    uses_express: bool,
+    uses_hono: bool,
+}
+
+/// The route facts of one file, or nothing when its language has no grammar.
+pub fn facts(language: str, text: str) -> Option<Facts> needs { openez.tree.Ts } {
+    let .Some(t) = openez.tree.parse(if language == "jsx" { "javascript" } else { language }, text, text) else { return .None }
+    let r = Reader {
+        t, facts: Facts { exports: Set.new(), routers: Map.new(), prefixes: Map.new(), routes: [], mounts: [], exported: Map.new(), nest: [], globals: [] },
+        imports: Map.new(), instances: Map.new(), classes: Set.new(), clients: Set.new(), hono: Map.new(), makers: Map.new(), uses_express: false, uses_hono: false,
+    }
+    for s in r.t.children(0) { r.statement(s) }
+    let uses_nest = false
+    r.uses_express = REQUIRES_EXPRESS.matches(text)
+    for i in r.imports.values_view() {
+        if i.module == "express" { r.uses_express = true }
+        if is_hono(i.module) { r.uses_hono = true }
+        if i.module.starts_with("@nestjs/") { uses_nest = true }
+    }
+    for n in 0..r.t.len() {
+        if !r.t.named(n) { continue }
+        match r.t.kind(n) {
+            "variable_declarator" => r.variable(n),
+            "export_statement" => {
+                let made = r.t.field(n, "value")
+                if made != NONE && r.uses_express && r.router("<default export>", made) { r.facts.exported.insert("default", "<default export>") }
+            }
+            "assignment_expression" => r.assignment(n),
+            "call_expression" => if is_call(r.t, n) { r.call(n, uses_nest) },
+            "class_declaration" | "abstract_class_declaration" | "class" => if uses_nest { r.controller(n) },
+            _ => {}
+        }
+    }
+    .Some(r.facts)
+}
+
+fn is_hono(module: str) -> bool { module == "hono" || module.starts_with("hono/") }
+
+fn Reader.note_import(mut r: Reader, local: str, module: str, name: str) {
+    if !local.is_empty() { r.imports.insert(local.clone(), Import { module: module.clone(), name: name.clone() }) }
+}
+
+/// An imported or exported name, which may be a string.
+fn spelled(t: openez.tree.Tree, n: u64) -> str { if literal(t, n) is .Some(s) { s.clone() } else if n == NONE { "" } else { t.code(n).to_owned() } }
+
+/// Imports, exports and classes at the top level.
+fn Reader.statement(mut r: Reader, n: u64) {
+    match r.t.kind(n) {
+        "import_statement" => {
+            let .Some(module) = literal(r.t, r.t.field(n, "source")) else { return }
+            let clause = r.t.child(n, "import_clause")
+            if clause == NONE { return }
+            for c in r.t.children(clause) {
+                match r.t.kind(c) {
+                    "identifier" => { let local = r.t.code(c).to_owned(); r.note_import(local, module, "default") }
+                    "namespace_import" => { let local = name(r.t, inner(r.t, c)).to_owned(); r.note_import(local, module, "*") }
+                    "named_imports" => for s in r.t.inside(c, "import_specifier") {
+                        let from = spelled(r.t, r.t.field(s, "name"))
+                        let alias = r.t.field(s, "alias")
+                        r.note_import(if alias == NONE { from } else { spelled(r.t, alias) }, module, from)
+                    },
+                    _ => {}
+                }
+            }
+        }
+        "lexical_declaration" | "variable_declaration" => r.declaration(n, false),
+        "class_declaration" | "abstract_class_declaration" => { let _ = r.classes.insert(name(r.t, r.t.field(n, "name")).to_owned()) }
+        "export_statement" => r.export(n),
+        _ => {}
+    }
+}
+
+fn Reader.export(mut r: Reader, n: u64) {
+    let made = r.t.field(n, "declaration")
+    let class_name: str = ""
+    let made_name: str = ""
+    if made != NONE {
+        made_name = name(r.t, r.t.field(made, "name")).to_owned()
+        let kind = r.t.kind(made)
+        if kind == "class_declaration" || kind == "abstract_class_declaration" { class_name = made_name.clone() }
+    }
+    if !class_name.is_empty() { r.classes.insert(class_name) }
+    for p in r.t.parts(n) {
+        if r.t.kind(p) == "default" {
+            r.facts.exports.insert("default")
+            let local = name(r.t, r.t.field(n, "value")).to_owned()
+            if !local.is_empty() { r.facts.exported.insert("default", local) }
+            return
+        }
+    }
+    if made != NONE {
+        if r.t.child(made, "variable_declarator") != NONE { r.declaration(made, true) } else if !made_name.is_empty() { r.facts.exports.insert(made_name) }
+        return
+    }
+    let clause = r.t.child(n, "export_clause")
+    if clause == NONE { return }
+    for s in r.t.inside(clause, "export_specifier") {
+        let local = r.t.field(s, "name")
+        let alias = r.t.field(s, "alias")
+        let public = spelled(r.t, if alias == NONE { local } else { alias })
+        if r.t.field(n, "source") == NONE { r.facts.exported.insert(public.clone(), spelled(r.t, local)) }
+        r.facts.exports.insert(public)
+    }
+}
+
+fn Reader.declaration(mut r: Reader, n: u64, exported: bool) {
+    for d in r.t.children(n) {
+        if r.t.kind(d) != "variable_declarator" { continue }
+        let target = r.t.field(d, "name")
+        let local = name(r.t, target).to_owned()
+        let value = r.t.field(d, "value")
+        if required(r.t, value) is .Some(module) {
+            r.note_import(local, module, "*")
+            if !r.t.is(target, "object_pattern") { continue }
+            for p in r.t.children(target) {
+                let short = name(r.t, p).to_owned()
+                if r.t.kind(p) == "pair_pattern" { let to = name(r.t, r.t.field(p, "value")).to_owned(); r.note_import(to, module, spelled(r.t, r.t.field(p, "key"))) }
+                else { r.note_import(short, module, short) }
+            }
+            continue
+        }
+        if local.is_empty() { continue }
+        if exported { r.facts.exports.insert(local.clone()); r.facts.exported.insert(local.clone(), local.clone()) }
+        let made = bare(r.t, value)
+        if is_new(r.t, made) {
+            let class_name = name(r.t, callee(r.t, made)).to_owned()
+            if !class_name.is_empty() { r.instances.insert(local, class_name) }
+        }
+    }
+}
+
+// ── Express and Hono ──
+
+/// `local` is bound to `name` of express, or to express itself for `default`.
+fn Reader.from_express(r: Reader, local: str, name: str) -> bool {
+    let .Some(i) = r.imports.get_view_str(local) else { return false }
+    i.module == "express" && (name.is_empty() || i.name == name || (name == "default" && i.name == "*"))
+}
+
+/// True for a call that makes an Express app (`express()`), false for one that makes a router (`express.Router()`).
+fn Reader.makes(r: Reader, n: u64) -> Option<bool> {
+    if !is_call(r.t, n) && !is_new(r.t, n) { return .None }
+    let f = callee(r.t, n)
+    if (required(r.t, f) ?? "") == "express" { return .Some(true) }
+    let local = name(r.t, f)
+    if r.from_express(local, "default") { return .Some(true) }
+    if r.from_express(local, "Router") { return .Some(false) }
+    if !is_member(r.t, f) || property(r.t, f) != "Router" { return .None }
+    let from = object(r.t, f)
+    if (required(r.t, from) ?? "") == "express" || r.from_express(name(r.t, from), "") { .Some(false) } else { .None }
+}
+
+/// The call at the start of `Router().use(a).use(b)`.
+fn chain_start(t: openez.tree.Tree, n: u64) -> u64 {
+    let at = bare(t, n)
+    while is_call(t, at) {
+        let f = callee(t, at)
+        if !is_member(t, f) || property(t, f) != "use" { return at }
+        at = object(t, f)
+    }
+    at
+}
+
+/// Notes the Express router that `n` makes, if it makes one.
+fn Reader.router(mut r: Reader, name: str, n: u64) -> bool {
+    let start = chain_start(r.t, n)
+    let .Some(app) = r.makes(start) else { return false }
+    r.facts.routers.insert(name.clone(), app)
+    r.makers.insert(start, name.clone())
+    true
+}
+
+fn Reader.variable(mut r: Reader, n: u64) {
+    let local = name(r.t, r.t.field(n, "name")).to_owned()
+    if local.is_empty() || !(r.uses_express || r.uses_hono) { return }
+    let value = r.t.field(n, "value")
+    if r.uses_hono && r.hono_router(local, value) { return }
+    if r.uses_express && r.router(local, value) { r.hono.insert(local, false); return }
+    let made = bare(r.t, value)
+    if r.t.is(made, "await_expression") { made = bare(r.t, inner(r.t, made)) }
+    if !is_call(r.t, made) && !is_new(r.t, made) { return }
+    let f = callee(r.t, made)
+    while is_member(r.t, f) { f = object(r.t, f) }
+    let .Some(i) = r.imports.get_view_str(name(r.t, f)) else { return }
+    if i.module != "express" && i.module != "hono" && !OWN_MODULE.matches(i.module) { let _ = r.clients.insert(local) }
+}
+
+/// Notes `new Hono().basePath("/api")`, a router with a prefix, or `app.basePath("/v1")`, a view of `app` kept as a mount.
+fn Reader.hono_router(mut r: Reader, local: str, value: u64) -> bool {
+    let at = bare(r.t, value)
+    let path: str = ""
+    while is_call(r.t, at) {
+        let f = callee(r.t, at)
+        if !is_member(r.t, f) || property(r.t, f) != "basePath" { return false }
+        path = openez.routes.join(prefix(r.t, first_argument(r.t, at), true) ?? return false, path)
+        at = object(r.t, f)
+    }
+    if is_new(r.t, at) {
+        let .Some(i) = r.imports.get_view_str(name(r.t, callee(r.t, at))) else { return false }
+        if i.name != "Hono" || !is_hono(i.module) { return false }
+        if !path.is_empty() { r.facts.prefixes.insert(local.clone(), path) }
+        r.facts.routers.insert(local.clone(), true)
+    } else {
+        let parent = name(r.t, at).to_owned()
+        if path.is_empty() || !(r.hono.lookup_str(parent) ?? false) { return false }
+        r.facts.routers.insert(local.clone(), false)
+        r.facts.mounts.push(Mount { parent, prefix: path, child: Import { module: "", name: local.clone() } })
+    }
+    r.hono.insert(local.clone(), true)
+    true
+}
+
+/// `app` of `app.get("/a", h).post("/b", h)` when it is a Hono app.
+fn Reader.hono_chain(r: Reader, n: u64) -> str {
+    let at = bare(r.t, n)
+    while is_call(r.t, at) {
+        let f = callee(r.t, at)
+        if !is_member(r.t, f) || !openez.text.listed(" on use route basePath$METHODS", property(r.t, f)) { return "" }
+        at = object(r.t, f)
+    }
+    let local = name(r.t, at)
+    if r.hono.lookup_str(local) ?? false { local.to_owned() } else { "" }
+}
+
+/// `module.exports = router`, `exports.orders = router`, `module.exports = { orders }`.
+fn Reader.assignment(mut r: Reader, n: u64) {
+    let left = bare(r.t, r.t.field(n, "left"))
+    if !is_member(r.t, left) { return }
+    let right = r.t.field(n, "right")
+    let to = openez.text.squeeze(r.t.code(left))
+    let local = name(r.t, right).to_owned()
+    if to != "module.exports" {
+        if EXPORTS.exec(to, 0) is .Some(m) { if !local.is_empty() { r.facts.exported.insert(m.get(to, 1).to_owned(), local) } }
+        return
+    }
+    r.facts.exports.insert("default")
+    if r.uses_express && r.router("<module.exports>", right) { local = "<module.exports>" }
+    if !local.is_empty() { r.facts.exported.insert("default", local.clone()); r.facts.exported.insert("*", local); return }
+    let list = bare(r.t, right)
+    if !r.t.is(list, "object") { return }
+    for p in r.t.children(list) {
+        let pair = r.t.kind(p) == "pair"
+        let key = if pair { spelled(r.t, r.t.field(p, "key")) } else { name(r.t, p).to_owned() }
+        let value = if pair { name(r.t, r.t.field(p, "value")).to_owned() } else { key.clone() }
+        if !key.is_empty() && !value.is_empty() { r.facts.exported.insert(key, value) }
+    }
+}
+
+/// Can `n` be a request handler, rather than an options object or a string?
+fn handles(t: openez.tree.Tree, n: u64) -> bool {
+    let at = bare(t, n)
+    is_member(t, at) || is_call(t, at) || is_function(t, at) || !name(t, at).is_empty()
+}
+
+fn is_function(t: openez.tree.Tree, n: u64) -> bool { t.is(n, "arrow_function") || t.is(n, "function_expression") || t.is(n, "generator_function") }
+
+fn Reader.handler(r: Reader, n: u64) -> openez.routes.Handler {
+    let t: view openez.tree.Tree = r.t
+    let at = bare(t, n)
+    for _ in 0..4 {
+        if !is_call(t, at) { break }
+        // `ctrl.list.bind(ctrl)` is `ctrl.list`; `asyncHandler(fn)` is `fn`.
+        let f = callee(t, at)
+        at = if is_member(t, f) && property(t, f) == "bind" { object(t, f) } else { bare(t, first_argument(t, at)) }
+    }
+    let local = name(t, at)
+    if !local.is_empty() {
+        let .Some(i) = r.imports.get_view_str(local) else { return .Local { name: local.to_owned(), line: 0 } }
+        return .Import(openez.routes.Name { module: i.module.clone(), name: if i.name == "*" { "default" } else { i.name.clone() } })
+    }
+    if !is_member(t, at) { return .None }
+    let member = property(t, at).to_owned()
+    let owner = name(t, object(t, at)).to_owned()
+    if member.is_empty() || owner.is_empty() { return .None }
+    if r.imports.get_view_str(owner) is .Some(i) {
+        return .Import(if i.name == "*" { openez.routes.Name { module: i.module.clone(), name: member } } else { openez.routes.Name { module: i.module.clone(), name: i.name.clone(), member } })
+    }
+    if r.instances.lookup_str(owner) is .Some(class_name) {
+        if r.imports.get_view_str(class_name) is .Some(i) { if i.name != "*" { return .Import(openez.routes.Name { module: i.module.clone(), name: i.name.clone(), member }) } }
+        return .Local { name: "$class_name.$member", line: 0 }
+    }
+    if r.classes.contains(owner) { .Local { name: "$owner.static.$member", line: 0 } } else { .None }
+}
+
+/// The router a mounted child is.
+fn Reader.child(r: Reader, n: u64) -> Option<Import> {
+    let at = bare(r.t, n)
+    if required(r.t, at) is .Some(module) { return .Some(Import { module: module.clone(), name: "*" }) }
+    let local = name(r.t, at)
+    if !local.is_empty() {
+        return .Some(if r.imports.get_view_str(local) is .Some(i) { Import { module: i.module.clone(), name: i.name.clone() } } else { Import { module: "", name: local.to_owned() } })
+    }
+    if !is_member(r.t, at) { return .None }
+    let member = property(r.t, at)
+    let .Some(i) = r.imports.get_view_str(name(r.t, object(r.t, at))) else { return .None }
+    if member.is_empty() || i.name != "*" { .None } else { .Some(Import { module: i.module.clone(), name: member.to_owned() }) }
+}
+
+/// The router and path of `router.route("/p")` at the start of `.get(a).post(b)`.
+fn route_start(t: openez.tree.Tree, n: u64) -> Option<(str, str)> {
+    let at = bare(t, n)
+    while is_call(t, at) {
+        let f = callee(t, at)
+        if !is_member(t, f) { return .None }
+        let method = property(t, f)
+        if method == "route" {
+            let router = name(t, object(t, f))
+            let path = literal(t, first_argument(t, at)) ?? return .None
+            return if router.is_empty() { .None } else { .Some((router.to_owned(), path)) }
+        }
+        if !openez.text.listed(METHODS, method) { return .None }
+        at = object(t, f)
+    }
+    .None
+}
+
+fn Reader.route(mut r: Reader, router: str, method: str, path: str, args: [u64], line: u64) {
+    let last = args[args.len() - 1]
+    let middleware: Vec<str> = []
+    for a in args[..args.len() - 1] { middleware.push(short(r.t.code(a), 60)) }
+    r.facts.routes.push(Route {
+        hono: r.hono.lookup_str(router) ?? !r.uses_express, router: router.clone(), method: if method == "all" { "ANY" } else { std.text.upper(method) },
+        path: path.clone(), line, handler: r.handler(last), code: short(r.t.code(last), 80), middleware,
+    })
+}
+
+fn Reader.call(mut r: Reader, n: u64, uses_nest: bool) {
+    let f = callee(r.t, n)
+    if !is_member(r.t, f) { return }
+    let method = property(r.t, f).to_owned()
+    if method.is_empty() { return }
+    let args = arguments(r.t, n)
+    let first = args.get_cloned(0) ?? NONE
+    if uses_nest && method == "setGlobalPrefix" {
+        if prefix(r.t, first, true) is .Some(p) { r.facts.globals.push(p.clone()) }
+        return
+    }
+    if !r.uses_express && !r.uses_hono { return }
+    let line = r.t.first_line(n)
+    let on = object(r.t, f)
+    let router = name(r.t, on).to_owned()
+    if r.uses_hono && method == "route" && args.len() == 2 {
+        if router.is_empty() { router = r.hono_chain(on) }
+        if router.is_empty() { return }
+        if prefix(r.t, first, true) is .Some(p) && r.child(args[1]) is .Some(c) { r.facts.mounts.push(Mount { parent: router, prefix: p.clone(), child: c.clone() }) }
+        return
+    }
+    let last = if args.is_empty() { NONE } else { args[args.len() - 1] }
+    if r.uses_hono && method == "on" && args.len() >= 3 {
+        // `app.on("PURGE", "/cache", h)`, `app.on(["GET", "POST"], ["/a", "/b"], h)`
+        if router.is_empty() { router = r.hono_chain(on) }
+        if !(r.hono.lookup_str(router) ?? false) || !handles(r.t, last) { return }
+        let .Some(methods) = literals(r.t, first) else { return }
+        let .Some(paths) = literals(r.t, args[1]) else { return }
+        for m in methods { for p in paths { r.route(router, std.text.lower(m), p, args[2..], line) } }
+        return
+    }
+    if router.is_empty() {
+        let start = chain_start(r.t, on)
+        router = name(r.t, start).to_owned()
+        if router.is_empty() { router = r.makers.lookup(start) ?? "" }
+    }
+    if method == "use" && !router.is_empty() {
+        // Only a string can be told apart from middleware.
+        let under = prefix(r.t, first, false)
+        let from: u64 = if under is .Some(_) { 1 } else { 0 }
+        for a in args[from..] {
+            if r.child(a) is .Some(c) { r.facts.mounts.push(Mount { parent: router.clone(), prefix: under.clone() ?? "", child: c.clone() }) }
+        }
+        return
+    }
+    if !openez.text.listed(METHODS, method) { return }
+    if router.is_empty() && r.uses_hono { router = r.hono_chain(on) }
+    if router.is_empty() {
+        if args.is_empty() { return }
+        if route_start(r.t, on) is .Some(s) { r.route(s.0, method, s.1, args.view_of(), line) }
+        return
+    }
+    if args.len() < 2 || !handles(r.t, last) { return }
+    let .Some(path) = literal(r.t, first) else { return }
+    if !path.starts_with("/") && path != "*" { return }
+    // `axios.get("/x", options)` calls a server.
+    if (r.imports.contains_str(router) || r.clients.contains(router)) && !r.facts.routers.contains_str(router) { return }
+    r.route(router, method, path, args[1..], line)
+}
+
+// ── NestJS ──
+
+/// What a decorator from `@nestjs/common` is called there, and its arguments.
+fn Reader.decorator(r: Reader, n: u64) -> (str, Vec<u64>) {
+    let at = bare(r.t, inner(r.t, n))
+    let call = is_call(r.t, at)
+    let .Some(i) = r.imports.get_view_str(name(r.t, if call { callee(r.t, at) } else { at })) else { return ("", []) }
+    if i.module != "@nestjs/common" { return ("", []) }
+    (i.name.clone(), if call { arguments(r.t, at) } else { [] })
+}
+
+fn decorators(t: openez.tree.Tree, n: u64) -> Vec<u64> {
+    let out = t.children(n)
+    out.retain { c => t.kind(c) == "decorator" }
+    out
+}
+
+/// Routes of an `@Controller("prefix")` class.
+fn Reader.controller(mut r: Reader, n: u64) {
+    let class_name = name(r.t, r.t.field(n, "name")).to_owned()
+    let body = r.t.field(n, "body")
+    if class_name.is_empty() || body == NONE { return }
+    // Before `export` they belong to the export.
+    let own = if r.t.is(r.t.parent(n), "export_statement") { decorators(r.t, r.t.parent(n)) } else { [] }
+    own.append_move(decorators(r.t, n))
+    let under: Vec<str> = []
+    for d in own {
+        let d = r.decorator(d)
+        if d.0 != "Controller" { continue }
+        let arg = bare(r.t, d.1.get_cloned(0) ?? NONE)
+        under = if arg == NONE { [""] } else if r.t.is(arg, "object") { option_path(r.t, arg) } else { literals(r.t, arg) ?? [] }
+    }
+    if under.is_empty() { return }
+    // TypeScript's grammar puts a method's decorators before it, JavaScript's inside it.
+    let before: Vec<u64> = []
+    for m in r.t.children(body) {
+        let kind = r.t.kind(m)
+        if kind == "decorator" { before.push(m) }
+        if kind == "decorator" || kind == "comment" { continue }
+        let marks = move before
+        before = []
+        if kind != "method_definition" { continue }
+        marks.append_move(decorators(r.t, m))
+        let handler = name(r.t, r.t.field(m, "name")).to_owned()
+        if handler.is_empty() || marks.is_empty() { continue }
+        let accessor = false
+        for p in r.t.parts(m) {
+            match r.t.kind(p) { "get" | "set" => accessor = true, "static" => handler = "static.$handler", _ => {} }
+        }
+        if accessor { continue }
+        for d in marks {
+            let d = r.decorator(d)
+            let method = match d.0 { "Get" | "Post" | "Put" | "Patch" | "Delete" | "Options" | "Head" => std.text.upper(d.0), "All" => "ANY", _ => continue }
+            let paths = if d.1.is_empty() { [""].to_vec() } else { literals(r.t, d.1[0]) ?? continue }
+            let line = r.t.first_line(marks[0])
+            for u in under { for p in paths { r.facts.nest.push((method.clone(), openez.routes.join(u, p), line, "$class_name.$handler")) } }
+        }
+    }
+}
+
+/// `path` of `@Controller({ path: "x" })`.
+fn option_path(t: openez.tree.Tree, options: u64) -> Vec<str> {
+    for p in t.children(options) {
+        if t.is(p, "shorthand_property_identifier") && t.code(p) == "path" { return [] }
+        if name(t, t.field(p, "key")) == "path" { return literals(t, t.field(p, "value")) ?? [] }
+    }
+    [""]
+}
+
+// ── The workspace ──
+
+/// The routes of all JavaScript and TypeScript files.
+pub fn find(files: openez.resolve.Files, limit: u64, mut js: openez.resolve_script.Resolver, mut out: Vec<openez.routes.Route>) needs { openez.tree.Ts, std.sys.Fs } {
+    let all: Map<u64, Facts> = Map.new()
+    let projects: Map<str, bool> = Map.new()
+    let pages: Vec<(u64, openez.routes_next.Page)> = []
+    for i in 0..files.list.len() {
+        if !is_script(files, i) { continue }
+        let page = openez.routes_next.page(files, i, limit, mut projects)
+        let uses = false
+        for m in files.list[i].code.imports { if m == "express" || is_hono(m) || m.starts_with("@nestjs/") { uses = true } }
+        if (uses || page is .Some(_)) && load(files, i, limit, mut all) { if page is .Some(p) { pages.push((i, p.clone())) } }
+    }
+    // A file that only says `require("express").Router()` may import nothing: follow the mounts to it.
+    let todo = all.keys()
+    while !todo.is_empty() {
+        let from = todo.pop() ?? break
+        let .Some(f) = all.get_view(from) else { continue }
+        let modules: Vec<str> = []
+        for m in f.mounts { if !m.child.module.is_empty() { modules.push(m.child.module.clone()) } }
+        for m in modules {
+            let .Some(to) = js.import(files, from, m) else { continue }
+            if !all.contains(to) && is_script(files, to) && load(files, to, limit, mut all) { todo.push(to) }
+        }
+    }
+    for p in pages { if all.get_view(p.0) is .Some(f) { openez.routes_next.routes(p.0, p.1, f.exports, mut out) } }
+    routers(files, all, mut js, mut out)
+    nest(files, all, mut out)
+}
+
+fn is_script(files: openez.resolve.Files, i: u64) -> bool { openez.text.listed(" javascript jsx typescript tsx ", files.list[i].language) }
+
+fn load(files: openez.resolve.Files, i: u64, limit: u64, mut all: Map<u64, Facts>) -> bool needs { openez.tree.Ts, std.sys.Fs } {
+    let .Some(text) = openez.routes.read(files, i, limit) else { return false }
+    let .Some(f) = facts(files.list[i].language, text) else { return false }
+    all.insert(i, f)
+    true
+}
+
+/// The number of a router in `mounts`, with the prefix Hono's `basePath` gives it.
+fn router(all: Map<u64, Facts>, mut mounts: openez.routes.Mounts, file: u64, name: str) -> u64 {
+    let own = if all.get_view(file) is .Some(f) { f.prefixes.lookup_str(name) ?? "" } else { "" }
+    mounts.id(file, name, own)
+}
+
+/// Express and Hono routes, once for every prefix their router is mounted under.
+fn routers(files: openez.resolve.Files, all: Map<u64, Facts>, mut js: openez.resolve_script.Resolver, mut out: Vec<openez.routes.Route>) needs { std.sys.Fs } {
+    let mounts = openez.routes.Mounts.new()
+    for file in all.keys_view() {
+        let .Some(f) = all.get_view(file) else { continue }
+        for r in f.routes { let _ = router(all, mut mounts, file, r.router) }
+        for m in f.mounts {
+            let at = file
+            let local = m.child.name.clone()
+            if !m.child.module.is_empty() {
+                at = js.import(files, file, m.child.module) ?? continue
+                let .Some(to) = all.get_view(at) else { continue }
+                // `module.exports = r` is the default export and the whole module.
+                let other = if local == "*" { "default" } else if local == "default" { "*" } else { local.clone() }
+                local = to.exported.lookup_str(local) ?? to.exported.lookup_str(other) ?? continue
+            }
+            let child = router(all, mut mounts, at, local)
+            let parent = router(all, mut mounts, file, m.parent)
+            let own = if all.get_view(at) is .Some(to) { to.prefixes.lookup_str(local) ?? "" } else { "" }
+            mounts.add(parent, child, openez.routes.join(m.prefix, own))
+        }
+    }
+    mounts.solve()
+    for file in all.keys_view() {
+        let .Some(f) = all.get_view(file) else { continue }
+        for r in f.routes {
+            let at = router(all, mut mounts, file, r.router)
+            for p in mounts.prefixes(at) {
+                out.push(openez.routes.Route {
+                    framework: if r.hono { "hono" } else { "express" }, method: r.method.clone(), path: openez.routes.join(p, r.path), file, line: r.line,
+                    handler: r.handler.clone(), code: r.code.clone(), middleware: r.middleware.clone(),
+                    unmounted: !mounts.mounted(at) && !(f.routers.lookup_str(r.router) ?? false),
+                })
+            }
+        }
+    }
+}
+
+/// NestJS routes, under the global prefix when the package sets exactly one.
+fn nest(files: openez.resolve.Files, all: Map<u64, Facts>, mut out: Vec<openez.routes.Route>) {
+    let globals: Map<str, Vec<str>> = Map.new()
+    for file in all.keys_view() {
+        let .Some(f) = all.get_view(file) else { continue }
+        for g in f.globals {
+            let at = package(files, file)
+            let list = globals.lookup_str(at) ?? []
+            openez.text.push_new(mut list, g.clone())
+            globals.insert(at, list)
+        }
+    }
+    for file in all.keys_view() {
+        let .Some(f) = all.get_view(file) else { continue }
+        if f.nest.is_empty() { continue }
+        let found = globals.lookup_str(package(files, file)) ?? []
+        let above = if found.len() == 1 { found[0].clone() } else { "" }
+        for r in f.nest {
+            out.push(openez.routes.Route {
+                framework: "nestjs", method: r.0.clone(), path: openez.routes.join(above, r.1), file, line: r.2,
+                handler: .Local { name: r.3.clone(), line: r.2 }, code: r.3.clone(),
+            })
+        }
+    }
+}
+
+/// The nearest folder around a file that holds a package.json, or the top.
+fn package(files: openez.resolve.Files, file: u64) -> str {
+    let dir = openez.routes.folder(files.list[file].path)
+    while !dir.is_empty() && files.find("$dir/package.json") is .None { dir = openez.routes.folder(dir) }
+    dir
+}

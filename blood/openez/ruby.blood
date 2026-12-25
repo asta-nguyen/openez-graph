@@ -1,0 +1,206 @@
+/// Ruby.
+namespace openez.ruby
+
+pub fn rule(kind: str) -> Option<openez.walk.Rule> {
+    match kind {
+        "class" => openez.walk.Rule.symbol("class", true, .Class),
+        "module" => openez.walk.Rule.symbol("module", true, .Module),
+        "method" | "singleton_method" => openez.walk.Rule.symbol("function", true),
+        "singleton_class" => .Some(openez.walk.Rule { kind: "class", opens: false, only_scope: true }),
+        "assignment" => openez.walk.Rule.symbol("lambda", false),
+        _ => .None,
+    }
+}
+
+/// The text of a field, or nothing.
+fn text(t: openez.tree.Tree, n: u64, field: str) -> str {
+    let f = t.field(n, field)
+    if f == openez.tree.NONE { "" } else { t.code(f).to_owned() }
+}
+
+/// An assignment is a symbol when it names a block of code: `lambda {}`, `proc {}`, `Proc.new {}` or `-> {}`.
+pub fn name(t: openez.tree.Tree, n: u64) -> Option<str> {
+    if t.kind(n) != "assignment" { return openez.walk.field_name(t, n, "name") }
+    let made = t.field(n, "right")
+    let block = t.is(made, "lambda")
+    if t.is(made, "call") {
+        let method = text(t, made, "method")
+        block = method == "proc" || method == "lambda" || (method == "new" && text(t, made, "receiver") == "Proc")
+    }
+    let left = t.field(n, "left")
+    if block && left != openez.tree.NONE { .Some(t.code(left).to_owned()) } else { .None }
+}
+
+pub fn exported(t: openez.tree.Tree, n: u64, name: str) -> bool {
+    (t.kind(n) == "class" || t.kind(n) == "module") && !name.is_empty() && name.byte(0) >= 'A' && name.byte(0) <= 'Z'
+}
+
+/// The class or module around the current place.
+pub fn around(w: openez.walk.Walk) -> Option<str> {
+    let i = w.frames.len()
+    while i > 0 {
+        i = i - 1
+        if w.frames[i].owner != .Plain { return .Some(w.frames[i].name.clone()) }
+    }
+    .None
+}
+
+fn quote(b: u8) -> bool { b == '\'' || b == '"' }
+
+/// Only `require_relative` names a file of the project; `require` and `autoload` do not say where they look.
+pub fn imports(t: openez.tree.Tree, n: u64, mut out: Vec<str>) {
+    if text(t, n, "method") != "require_relative" { return }
+    let args = t.field(n, "arguments")
+    if args == openez.tree.NONE { return }
+    let path = t.pick(args) { k => k == "string" || k == "argument_list" }
+    if t.is(path, "argument_list") { path = t.child(path, "string") }
+    if path == openez.tree.NONE { return }
+    let raw = t.code(path)
+    let from: u64 = if !raw.is_empty() && quote(raw.byte(0)) { 1 } else { 0 }
+    let to = if raw.len() > from && quote(raw.byte(raw.len() - 1)) { raw.len() - 1 } else { raw.len() }
+    if from < to { out.push(raw[from..to].clone()) }
+}
+
+fn is_constant(t: openez.tree.Tree, n: u64) -> bool { t.is(n, "constant") || t.is(n, "scope_resolution") }
+
+/// `self.run` and `Invoice.run` name their class. Any other receiver could be anything, which drops the call.
+pub fn qualify(t: openez.tree.Tree, n: u64, name: str, w: openez.walk.Walk) -> Option<str> {
+    let r = t.field(n, "receiver")
+    if r == openez.tree.NONE { return .None }
+    let of = t.code(r).to_owned()
+    if of == "self" { return if around(w) is .Some(class) { .Some("$class::$name") } else { .None } }
+    .Some(if is_constant(t, r) { "$of::$name" } else { "" })
+}
+
+const OWN: str = " if unless while until for return yield break next redo retry puts pp p print raise require require_relative load autoload attr_accessor attr_reader attr_writer include extend define_method lambda proc send public_send method_missing eval const_get respond_to respond_to? super self nil true false new Array Hash String Integer Float Symbol "
+
+pub fn ignored(name: str) -> bool { openez.text.listed(OWN, name) }
+
+// ── What a variable holds ──
+
+/// A variable's class, empty when it is not certain, and where the variable holds it: from the end of
+/// each assignment to the end of the block around it.
+struct Held { class: str, spans: Vec<(u64, u64)> = [] }
+
+/// The variables that are set in each method, and the instance variables that are set in each class.
+pub struct Cache { held: Map<u64, Map<str, Held>> }
+pub fn Cache.new() -> Cache { Cache { held: Map.new() } }
+
+/// How a name is used where it stands: read, as the name of a method, set to a new `class` (or to
+/// something unknown), or in a way that may set it.
+enum Use { Read, Name, Set { class: str }, Other }
+
+/// Places that read the name in them.
+const READS: str = " body_statement block_body then else do begin ensure parenthesized_statements argument_list right_assignment_list binary interpolation array element_reference if unless while until elsif if_modifier unless_modifier while_modifier until_modifier conditional case "
+
+fn use_of(t: openez.tree.Tree, n: u64) -> Use {
+    let p = t.parent(n)
+    let field = t.role(n)
+    match t.kind(p) {
+        "call" => if field == "receiver" { .Read } else if field == "method" { .Name } else { .Other },
+        "method" | "singleton_method" => if field == "name" { .Name } else { .Other },
+        "pair" => if field == "value" { .Read } else { .Other },
+        "unary" => if t.kind(p + 1) == "defined?" { .Name } else { .Read },
+        "assignment" | "operator_assignment" => if field == "right" { .Read } else if field == "left" {
+            // `x += T.new` does not make `x` a `T`.
+            let sure = t.kind(p) == "assignment" || t.is(t.field(p, "operator"), "||=")
+            .Set { class: if sure { new_class(t, t.field(p, "right")) } else { "" } }
+        } else { .Other },
+        k => if openez.text.listed(READS, k) { .Read } else { .Other },
+    }
+}
+
+/// `A::T.new(..)` → `A::T`
+fn new_class(t: openez.tree.Tree, n: u64) -> str {
+    if t.is(n, "call") && text(t, n, "method") == "new" && is_constant(t, t.field(n, "receiver")) { text(t, n, "receiver") } else { "" }
+}
+
+/// Notes that `name` is set to a `class`: two different ones leave it uncertain for good.
+fn hold(mut held: Map<str, Held>, name: str, class: str, span: (u64, u64)) {
+    let i = held.ensure_str(name, Held { class: class.clone() })
+    held.with_value_mut(i) { mut h =>
+        if h.class != class { h.class = "" }
+        h.spans.push(span)
+    }
+}
+
+/// What the variables of a method, or the instance variables of a class, hold.
+fn read_scope(t: openez.tree.Tree, scope: u64) -> Map<str, Held> {
+    let of_class = t.kind(scope) == "class"
+    let variable = if of_class { "instance_variable" } else { "identifier" }
+    let held: Map<str, Held> = Map.new()
+    let i = scope + 1
+    while i < t.end(scope) {
+        let kind = if t.named(i) { t.kind(i).to_owned() } else { "" }
+        if of_class && openez.text.listed(" class module singleton_class singleton_method ", kind) { i = t.end(i); continue }
+        if kind == variable {
+            match use_of(t, i) {
+                .Set { class } => {
+                    let block = t.around(i) { k => k == "block" || k == "do_block" || k == "lambda" }
+                    hold(mut held, t.code(i), class, (t.to(t.parent(i)), t.to(if block == openez.tree.NONE || block < scope { scope } else { block })))
+                }
+                .Other => hold(mut held, t.code(i), "", (0, 0)),
+                _ => {}
+            }
+        } else if of_class && kind == "call" {
+            match text(t, i, "method") {
+                // Anyone can set what has a writer.
+                "attr_writer" | "attr_accessor" => {
+                    let args = t.field(i, "arguments")
+                    if args != openez.tree.NONE {
+                        for a in t.children(args) { hold(mut held, "@${t.code(a).to_owned().trim_bytes({ b => b == ':' || b == '"' })}", "", (0, 0)) }
+                    }
+                }
+                "instance_variable_set" | "instance_variable_get" | "instance_eval" | "instance_exec" => return Map.new(),
+                _ => {}
+            }
+        }
+        i = i + 1
+    }
+    held
+}
+
+fn learn(t: openez.tree.Tree, scope: u64, mut c: Cache) {
+    if !c.held.contains(scope) { c.held.insert(scope, read_scope(t, scope)) }
+}
+
+/// The method whose variables are in sight of a symbol's code: a lambda sees those of the method around it.
+pub fn method_of(t: openez.tree.Tree, n: u64) -> u64 {
+    let m = if t.kind(n) == "assignment" { scope_around(t, n) } else { n }
+    if t.is(m, "method") || t.is(m, "singleton_method") { m } else { openez.tree.NONE }
+}
+
+fn scope_around(t: openez.tree.Tree, n: u64) -> u64 {
+    t.around(n) { k => openez.text.listed(" method singleton_method class module singleton_class program ", k) }
+}
+
+/// `it`, `_1`, `_` and `__FILE__` are never calls.
+fn is_given(name: str) -> bool {
+    name == "it" || name == "_" || (name.starts_with("_") && openez.text.is_digits(name[1..]))
+        || (name.len() > 4 && name.starts_with("__") && name.ends_with("__") && openez.text.all_bytes(name[2..name.len() - 2]) { b => b >= 'A' && b <= 'Z' })
+}
+
+/// A name on its own is a call when nothing in its method sets it.
+pub fn is_bare_call(t: openez.tree.Tree, n: u64, method: u64, mut c: Cache) -> bool {
+    if !(use_of(t, n) is .Read) || is_given(t.code(n)) { return false }
+    learn(t, method, mut c)
+    if c.held.get_view(method) is .Some(held) { !held.contains_str(t.code(n)) } else { false }
+}
+
+/// `T::run` for `T.new.run`, and for `x.run` and `@x.run` where `x` only ever holds a new `T`.
+pub fn typed_call(t: openez.tree.Tree, n: u64, method: u64, mut c: Cache) -> Option<str> {
+    let r = t.field(n, "receiver")
+    if r == openez.tree.NONE || !t.is(t.field(n, "method"), "identifier") { return .None }
+    let class = new_class(t, r)
+    let local = t.kind(r) == "identifier"
+    if method != openez.tree.NONE && (local || t.kind(r) == "instance_variable") {
+        let scope = if local { method } else if t.kind(method) == "method" { scope_around(t, method) } else { openez.tree.NONE }
+        if !local && !t.is(scope, "class") { return .None }
+        learn(t, scope, mut c)
+        let .Some(names) = c.held.get_view(scope) else { return .None }
+        let .Some(held) = names.get_view_str(t.code(r)) else { return .None }
+        let at = t.from(r)
+        if !local || held.spans.view_of().any({ s => at >= s.0 && at < s.1 }) { class = held.class.clone() }
+    }
+    if class.is_empty() { .None } else { .Some("$class::${text(t, n, "method")}") }
+}

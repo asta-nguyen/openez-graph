@@ -1,0 +1,609 @@
+/// What the dashboard asks for, answered as JSON. The answers have the fields of the TypeScript server's.
+namespace openez.web_api
+
+pub struct Reply { pub status: u16, pub json: str }
+
+/// A request: `route` is its method and pattern, `id` the part of the path in braces.
+pub struct Ask { pub route: str, pub id: str, pub query: Vec<(str, str)>, pub body: str }
+
+fn Ask.text(a: Ask, name: str) -> str { http.Form.get_cloned(a.query, name) ?? "" }
+
+/// A whole number of the address from 1 to `most`, or `usual` when there is none.
+fn Ask.number(a: Ask, name: str, most: u64, usual: u64) -> u64 {
+    let raw = openez.text.trim(a.text(name))
+    if raw.starts_with("-") && openez.text.is_digits(raw[1..]) { return 1 }
+    if !openez.text.is_digits(raw) { return usual }
+    std.num.min(std.num.max(std.num.parse_u64(raw) ?? most, 1), most)
+}
+
+/// A text of the JSON body, or "" when it is missing or not a text.
+fn Ask.field(a: Ask, name: str) -> str { openez.graph.meta_str(a.body, name) ?? "" }
+
+/// The texts of a list in the JSON body; `.None` when it is missing or holds something else.
+fn Ask.list(a: Ask, name: str) -> Option<Vec<str>> {
+    try {
+        let .Some(c) = std.json.Cursor.new(a.body).opt_field(name)? else { return .None }
+        let out: Vec<str> = []
+        while c.next_elem()? is .Some(item) { out.push(item.as_str()?) }
+        .Some(out)
+    } catch { std.json.Bad { .. } => .None }
+}
+
+fn ok(json: str) -> Reply { Reply { status: 200, json: json.clone() } }
+
+/// `flag` is the field that says whether it worked, where the pages expect one.
+fn refused(status: u16, message: str, flag: str = "") -> Reply {
+    Reply { status, json: openez.json.object { w => if !flag.is_empty() { w.field_bool(flag, false) }; w.field_str("error", message) } }
+}
+
+fn wrong(message: str) -> openez.Fail { openez.Fail { message: message.clone() } }
+
+fn or_null(mut w: std.json.Writer, name: str, value: str) { if value.is_empty() { w.field_null(name) } else { w.field_str(name, value) } }
+
+/// `json` as it is, or an empty object when it is not JSON.
+fn raw(mut w: std.json.Writer, name: str, json: str) { try { w.field_raw(name, json)? } catch { std.json.Bad { .. } => { w.key(name); w.begin_object(); w.end_object() } } }
+
+fn is_dir(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.kind == .Dir } catch { std.sys.IoError { .. } => false } }
+
+/// The project's index, or `.None` when it has none yet: looking at a project does not create one.
+fn index(root: str) -> Option<openez.db.Db> needs { openez.db.Sqlite, std.sys.Fs } fails { openez.Fail } {
+    if root == "/" || !is_dir(root) { fail wrong("Workspace root path does not exist: \"$root\"") }
+    let there = try { std.sys.Fs.exists(std.path.join(root, ".openez/index.sqlite"))? } catch { std.sys.IoError { .. } => false }
+    if there { .Some(openez.store.open(root, false)?) } else { .None }
+}
+
+/// The project the pages without a choice show: the first one whose folder is still there.
+fn active(reg: openez.workspace.Registry) -> Option<openez.workspace.Workspace> needs { openez.db.Sqlite, std.sys.Clock, std.sys.Fs } fails { openez.Fail } {
+    let all = openez.registry.all(reg)?
+    for e in all { if e.workspace.root != "/" && is_dir(e.workspace.root) { return .Some(e.workspace.clone()) } }
+    if all.is_empty() { .None } else { .Some(all[0].workspace.clone()) }
+}
+
+// ── Projects ──
+
+/// The last `limit` runs of `table`, `index_runs` or `graph_runs`, each as a JSON object.
+fn runs(db: Option<openez.db.Db>, table: str, limit: i64) -> Vec<str> needs { openez.db.Sqlite } fails { openez.Fail } {
+    let .Some(db) = db else { return [] }
+    let counts = if table == "index_runs" { "mode, files_scanned, files_updated, chunks_written, embeddings_written, 0, 0" } else { "'incremental', 0, 0, 0, 0, nodes_created, edges_created" }
+    [openez.json.object { w =>
+        w.field_str("id", r.text(0))
+        w.field_str("mode", r.text(5))
+        w.field_str("status", r.text(1))
+        let names = ["filesScanned", "filesUpdated", "chunksWritten", "embeddingsWritten", "nodesCreated", "edgesCreated"]
+        for i in 0..names.len() { w.field_i64(names[i], r.int(6 + i) ?? 0) }
+        or_null(mut w, "errorMessage", r.text(2))
+        w.field_str("startedAt", r.text(3))
+        or_null(mut w, "finishedAt", r.text(4))
+    } for r in openez.db.rows(db, "SELECT id, status, error_message, started_at, finished_at, $counts FROM $table ORDER BY started_at DESC LIMIT ?", [.Int(limit)])?]
+}
+
+fn first(list: Vec<str>) -> str { if list.is_empty() { "null" } else { list[0].clone() } }
+
+/// A project with its last runs; `recent` adds the last five of each.
+fn project(reg: openez.workspace.Registry, e: openez.registry.Entry, recent: bool) -> str needs { openez.db.Sqlite, std.sys.Fs } fails { openez.Fail } {
+    let id = e.workspace.id.clone()
+    // A list shows a project whose folder is gone; its own page says so.
+    let db = if recent { index(e.workspace.root)? } else { try { index(e.workspace.root)? } catch { openez.Fail { .. } => .None } }
+    defer { if db is .Some(d) { openez.db.close(d) } }
+    let count: i64 = if recent { 5 } else { 1 }
+    let indexed = runs(db, "index_runs", count)?
+    let built = runs(db, "graph_runs", count)?
+    for r in openez.db.rows(reg.db, "SELECT graph_status, last_graph_built_at, node_count, edge_count, pinned_at, created_at, updated_at FROM workspaces WHERE id = ?", [.Text(id)])? {
+        return openez.json.object { w =>
+            w.field_str("id", e.workspace.id)
+            w.field_str("name", e.workspace.name)
+            w.field_str("rootPath", e.workspace.root)
+            openez.json.texts(mut w, "includeGlobs", [g.clone() for g in e.workspace.include.split("\n") if !g.is_empty()])
+            openez.json.texts(mut w, "excludeGlobs", [g.clone() for g in e.workspace.exclude.split("\n") if !g.is_empty()])
+            w.field_str("status", e.status)
+            w.field_str("indexingStatus", e.indexing)
+            w.field_str("graphStatus", r.text(0))
+            or_null(mut w, "lastIndexedAt", e.last_indexed)
+            or_null(mut w, "lastGraphBuiltAt", r.text(1))
+            w.field_i64("documentCount", e.documents)
+            w.field_i64("chunkCount", e.chunks)
+            w.field_i64("nodeCount", r.int(2) ?? 0)
+            w.field_i64("edgeCount", r.int(3) ?? 0)
+            or_null(mut w, "lastError", e.last_error)
+            or_null(mut w, "pinnedAt", r.text(4))
+            w.field_str("createdAt", r.text(5))
+            w.field_str("updatedAt", r.text(6))
+            raw(mut w, "latestIndexRun", first(indexed))
+            raw(mut w, "latestGraphRun", first(built))
+            if recent {
+                raw(mut w, "recentIndexRuns", "[${std.text.join(indexed, ",")}]")
+                raw(mut w, "recentGraphRuns", "[${std.text.join(built, ",")}]")
+            }
+        }
+    }
+    "null"
+}
+
+fn projects(reg: openez.workspace.Registry) -> Reply needs { openez.db.Sqlite, std.sys.Clock, std.sys.Fs } fails { openez.Fail } {
+    let list = [project(reg, e, false)? for e in openez.registry.all(reg)?]
+    ok("{\"ok\":true,\"data\":[${std.text.join(list, ",")}]}")
+}
+
+/// Why a folder cannot be a project, or "".
+fn unusable(path: str) -> str needs { std.sys.Fs } {
+    if path.is_empty() { return "Path is required" }
+    if openez.workspace.absolute(path) == "/" { return "The filesystem root cannot be a workspace" }
+    try { if std.sys.Fs.stat(path)?.kind == .Dir { "" } else { "Path is not a directory" } } catch { std.sys.IoError { .. } => "Directory does not exist or is not accessible" }
+}
+
+const INCLUDE: str = "src/**/*.{ts,tsx,js,jsx}\napp/**/*.{ts,tsx}\npages/**/*.{ts,tsx}\nlib/**/*.{ts,tsx}\n**/*.md"
+const EXCLUDE: str = "node_modules/**\n**/node_modules/**\n.next/**\ndist/**\nbuild/**\n.git/**\ncoverage/**\n**/.turbo/**"
+
+fn create(reg: openez.workspace.Registry, a: Ask) -> Reply needs { openez.db.Sqlite, std.sys.Clock, std.sys.Fs } fails { openez.Fail } {
+    let path = a.field("rootPath")
+    let why = unusable(path)
+    if !why.is_empty() { return refused(200, if path.is_empty() { "rootPath is required" } else { why }, "success") }
+    let w = openez.registry.add(reg, path, openez.text.trim(a.field("name")), if a.list("includeGlobs") is .Some(l) { std.text.join(l, "\n") } else { INCLUDE }, if a.list("excludeGlobs") is .Some(l) { std.text.join(l, "\n") } else { EXCLUDE })?
+    let .Some(e) = openez.registry.by_id(reg, w.id)? else { fail wrong("Failed to create workspace") }
+    ok("{\"success\":true,\"workspace\":${project(reg, e, false)?}}")
+}
+
+fn remove(reg: openez.workspace.Registry, e: openez.registry.Entry) -> Reply needs { openez.db.Sqlite, std.sys.Env, std.sys.Fs } fails { openez.Fail } {
+    let r = openez.registry.remove(reg, e)?
+    ok(openez.json.object { w =>
+        w.field_bool("success", true)
+        w.key("report")
+        w.begin_object()
+        w.field_str("workspaceId", e.workspace.id)
+        w.field_str("rootPath", e.workspace.root)
+        w.field_bool("unregistered", r.unregistered)
+        w.field_bool("dataDirRemoved", r.deleted)
+        w.field_str("dataDirPath", r.dir)
+        w.field_bool("sharedDataDirKept", r.shared)
+        openez.json.texts(mut w, "warnings", r.warnings)
+        w.end_object()
+    })
+}
+
+fn pin(reg: openez.workspace.Registry, id: str, a: Ask) -> Reply needs { openez.db.Sqlite, std.sys.Clock } fails { openez.Fail } {
+    let on = try { std.json.Cursor.new(a.body).opt_bool("pinned")? } catch { std.json.Bad { .. } => .None }
+    let .Some(on) = on else { return refused(400, "pinned (boolean) is required", "success") }
+    if on {
+        openez.db.run(reg.db, "UPDATE workspaces SET pinned_at = ?, pin_order = (SELECT coalesce(max(pin_order), 0) + 1 FROM workspaces) WHERE id = ?", [.Text(openez.clock.now()), .Text(id.clone())])?
+    } else { openez.db.run(reg.db, "UPDATE workspaces SET pinned_at = NULL, pin_order = NULL WHERE id = ?", [.Text(id.clone())])? }
+    ok("{\"success\":true}")
+}
+
+fn reindex(reg: openez.workspace.Registry, w: openez.workspace.Workspace, a: Ask) -> Reply
+    needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { openez.Fail } {
+    // Without a mode, only what changed.
+    let mode = openez.graph.meta_str(a.body, "mode") ?? "incremental"
+    if !openez.text.listed("  incremental full ", mode) { return Reply { status: 400, json: "{\"status\":\"failed\",\"error\":\"Mode must be 'incremental' or 'full'\"}" } }
+    try {
+        let summary = openez.index.run(reg, w, mode == "full")?
+        openez.build.ensure(reg, w.id)?
+        let j = std.json.Writer.new()
+        summary.write(mut j)
+        let done = j.finish()
+        ok("${done[..done.len() - 1]},\"status\":\"completed\"}")
+    } catch { openez.Fail { message } => {
+        let busy = message.contains("already being indexed")
+        Reply { status: if busy { 409 } else { 500 }, json: openez.json.object { w => w.field_str("status", if busy { "running" } else { "failed" }); w.field_str("error", message) } }
+    } }
+}
+
+// ── Overview, files, notes, savings ──
+
+const NOTHING: str = "{\"workspace\":{\"id\":\"\",\"name\":\"No workspace\",\"root\":\"\"},\"stats\":{\"documents\":0,\"chunks\":0,\"graphNodes\":0,\"graphEdges\":0,\"memories\":0},\"recentRuns\":[],\"recentDocuments\":[],\"recentMemories\":[],\"databaseAvailable\":false}"
+const NO_ITEMS: str = "{\"items\":[],\"totalCount\":0}"
+
+fn documents(db: openez.db.Db, limit: u64, skip: u64) -> str needs { openez.db.Sqlite } fails { openez.Fail } {
+    let rows = openez.db.rows(db, "SELECT id, path, kind, language, updated_at FROM documents ORDER BY updated_at DESC, path ASC LIMIT ? OFFSET ?", [.Int(limit.to_i64()), .Int(skip.to_i64())])?
+    let list = [openez.json.object { w =>
+        w.field_str("id", r.text(0))
+        w.field_str("path", r.text(1))
+        w.field_str("kind", r.text(2))
+        if !r.text(3).is_empty() { w.field_str("language", r.text(3)) }
+        if !r.text(4).is_empty() { w.field_str("updatedAt", r.text(4)) }
+    } for r in rows]
+    "[${std.text.join(list, ",")}]"
+}
+
+fn overview(w: openez.workspace.Workspace) -> str needs { openez.db.Sqlite, std.sys.Fs } fails { openez.Fail } {
+    let db = index(w.root)?
+    defer { if db is .Some(d) { openez.db.close(d) } }
+    let counts: Vec<i64> = []
+    for t in ["documents", "chunks", "graph_nodes", "graph_edges", "memories"] { counts.push(if db is .Some(d) { openez.store.count_rows(d, t)? } else { 0 }) }
+    let last = std.text.join(runs(db, "index_runs", 1)?, ",")
+    let files = if db is .Some(d) { documents(d, 10, 0)? } else { "[]" }
+    let notes: Vec<openez.memory.Note> = if db is .Some(d) { openez.memory.list(d, 10)? } else { [] }
+    openez.json.object { j =>
+        j.key("workspace")
+        j.begin_object()
+        j.field_str("id", w.id)
+        j.field_str("name", w.name)
+        j.field_str("root", w.root)
+        j.end_object()
+        j.key("stats")
+        j.begin_object()
+        let names = ["documents", "chunks", "graphNodes", "graphEdges", "memories"]
+        for i in 0..names.len() { j.field_i64(names[i], counts[i]) }
+        j.end_object()
+        raw(mut j, "recentRuns", "[$last]")
+        raw(mut j, "recentDocuments", files)
+        j.key("recentMemories")
+        j.begin_array()
+        for n in notes { j.begin_object(); j.field_str("id", n.id); j.field_str("title", n.title); j.field_str("source", n.source); j.end_object() }
+        j.end_array()
+        j.field_bool("databaseAvailable", true)
+    }
+}
+
+fn files(w: openez.workspace.Workspace, a: Ask) -> str needs { openez.db.Sqlite, std.sys.Fs } fails { openez.Fail } {
+    let .Some(db) = index(w.root)? else { return NO_ITEMS }
+    defer openez.db.close(db)
+    "{\"items\":${documents(db, a.number("limit", 1000, 10), std.num.parse_u64(a.text("offset")) ?? 0)?},\"totalCount\":${openez.store.count_rows(db, "documents")?}}"
+}
+
+fn notes(w: openez.workspace.Workspace, a: Ask) -> str needs { openez.db.Sqlite, std.sys.Fs } fails { openez.Fail } {
+    let .Some(db) = index(w.root)? else { return NO_ITEMS }
+    defer openez.db.close(db)
+    let asked = openez.text.trim(a.text("q"))
+    let limit = a.number("limit", 1000, 50)
+    let list = if asked.is_empty() { openez.memory.list(db, limit, std.num.parse_u64(a.text("offset")) ?? 0)? } else { openez.memory.search(db, asked, limit)? }
+    let total = if asked.is_empty() { openez.memory.count(db)? } else { list.len() }
+    openez.json.object { j => openez.memory.write_json(mut j, "items", list); j.field_u64("totalCount", total) }
+}
+
+fn one_note(n: openez.memory.Note) -> Reply {
+    let j = std.json.Writer.new()
+    n.write(mut j)
+    ok("{\"ok\":true,\"data\":${j.finish()}}")
+}
+
+fn note(w: openez.workspace.Workspace, a: Ask, delete: bool) -> Reply needs { openez.db.Sqlite, std.sys.Fs } fails { openez.Fail } {
+    let .Some(db) = index(w.root)? else { return refused(404, "Memory not found", "ok") }
+    defer openez.db.close(db)
+    let found = if delete { openez.memory.delete(db, a.id)? } else { openez.memory.by_id(db, a.id)? }
+    if found.is_empty() { return refused(404, "Memory not found", "ok") }
+    if delete { ok("{\"ok\":true}") } else { one_note(found[0]) }
+}
+
+fn save_note(w: openez.workspace.Workspace, a: Ask) -> Reply needs { openez.db.Sqlite, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { openez.Fail } {
+    let given = try { std.json.Cursor.new(a.body).opt_field("tags")? is .Some(_) } catch { std.json.Bad { .. } => true }
+    let tags = a.list("tags")
+    if given && tags is .None { return refused(400, "tags must be a list of strings", "ok") }
+    let from = a.field("source")
+    let old = a.field("supersedesId")
+    if w.root == "/" || !is_dir(w.root) { fail wrong("Workspace root path does not exist: \"${w.root}\"") }
+    let db = openez.store.open(w.root, false)?
+    defer openez.db.close(db)
+    try { one_note(openez.memory.write(db, a.field("title"), a.field("content"), tags ?? [], if old.is_empty() { .None } else { .Some(old) }, if from.is_empty() { "user" } else { from })?) } catch {
+        openez.Fail { message } => refused(400, message, "ok")
+    }
+}
+
+fn savings(w: openez.workspace.Workspace) -> str needs { openez.db.Sqlite, std.sys.Fs } fails { openez.Fail } {
+    let db = index(w.root)?
+    defer { if db is .Some(d) { openez.db.close(d) } }
+    let sums: Vec<i64> = [0, 0, 0, 0]
+    let recent: Vec<openez.db.Row> = []
+    if db is .Some(d) {
+        for r in openez.db.rows(d, "SELECT count(*), coalesce(sum(tokens_returned), 0), coalesce(sum(tokens_saved), 0), coalesce(sum(files_scanned), 0) FROM query_logs", [])? { for i in 0..4 { sums[i] = r.int(i) ?? 0 } }
+        recent = openez.db.rows(d, "SELECT id, query, mode, created_at, result_count, tokens_returned, tokens_saved, files_scanned FROM query_logs ORDER BY created_at DESC LIMIT 10", [])?
+    }
+    openez.json.object { j =>
+        j.field_str("metricMethod", "selected-full-files-minus-serialized-response")
+        j.field_i64("totalQueries", sums[0])
+        j.field_i64("totalTokensReturned", sums[1])
+        j.field_i64("totalTokensSaved", sums[2])
+        j.field_i64("totalFilesScanned", sums[3])
+        j.field_i64("avgTokensPerQuery", if sums[0] > 0 { (sums[1] * 2 + sums[0]) / (sums[0] * 2) } else { 0 })
+        j.key("recentQueries")
+        j.begin_array()
+        for r in recent {
+            j.begin_object()
+            j.field_str("id", r.text(0))
+            j.field_str("query", r.text(1))
+            j.field_str("mode", r.text(2))
+            let names = ["resultCount", "tokensReturned", "tokensSaved", "filesScanned"]
+            for i in 0..names.len() { j.field_i64(names[i], r.int(4 + i) ?? 0) }
+            j.field_str("createdAt", r.text(3))
+            j.end_object()
+        }
+        j.end_array()
+        j.field_str("workspaceId", w.id)
+        j.field_str("workspaceName", w.name)
+    }
+}
+
+// ── The graph ──
+
+struct Drawn { id: str, label: str, kind: str, ref_id: str, meta: str }
+
+struct Line { id: str, from: str, to: str, kind: str, weight: i64 }
+
+fn sorted(names: Set<str>) -> Vec<str> {
+    let out = names.items()
+    out.sort()
+    out
+}
+
+/// Nodes and the edges between them, as the graph page draws them.
+fn drawing(w: openez.workspace.Workspace, view_name: str, nodes: Vec<Drawn>, edges: Vec<Line>, total_nodes: i64, total_edges: i64, focus: str = "") -> str {
+    let degree: Map<str, i64> = Map.new()
+    for n in nodes { degree.insert(n.id.clone(), 0) }
+    let kept: Vec<str> = []
+    let edge_types = Set.new<str>()
+    for e in edges {
+        if !degree.contains(e.from) || !degree.contains(e.to) { continue }
+        for end in [e.from.clone(), e.to.clone()] { degree.insert(end.clone(), (degree.lookup(end) ?? 0) + 1) }
+        edge_types.insert(e.kind.clone())
+        kept.push(openez.json.object { j =>
+            j.field_str("id", e.id)
+            j.field_str("source", e.from)
+            j.field_str("target", e.to)
+            j.field_str("type", e.kind)
+            j.field_i64("weight", e.weight)
+        })
+    }
+    let node_types = Set.new<str>()
+    let shown: Vec<str> = []
+    for n in nodes {
+        node_types.insert(n.kind.clone())
+        shown.push(openez.json.object { j =>
+            j.field_str("id", n.id)
+            j.field_str("label", n.label)
+            j.field_str("type", n.kind)
+            j.field_i64("degree", degree.lookup(n.id) ?? 0)
+            raw(mut j, "metadata", n.meta)
+            if openez.graph.meta_str(n.meta, "path") is .Some(path) { j.field_str("path", path) }
+            for name in ["startLine", "endLine"] { if openez.graph.meta_int(n.meta, name) is .Some(line) { j.field_i64(name, line) } }
+            or_null(mut j, "refId", n.ref_id)
+        })
+    }
+    openez.json.object { j =>
+        j.field_str("workspaceId", w.id)
+        j.field_str("workspaceName", w.name)
+        j.field_str("view", view_name)
+        raw(mut j, "nodes", "[${std.text.join(shown, ",")}]")
+        raw(mut j, "edges", "[${std.text.join(kept, ",")}]")
+        openez.json.texts(mut j, "nodeTypes", sorted(node_types))
+        openez.json.texts(mut j, "edgeTypes", sorted(edge_types))
+        j.field_i64("totalNodes", total_nodes)
+        j.field_i64("totalEdges", total_edges)
+        j.field_u64("displayedNodes", shown.len())
+        j.field_u64("displayedEdges", kept.len())
+        if !focus.is_empty() { raw(mut j, "focus", focus) }
+    }
+}
+
+const KIND_ORDER: str = "CASE graph_nodes.type WHEN 'file' THEN 0 WHEN 'symbol' THEN 1 WHEN 'document' THEN 2 WHEN 'entity' THEN 3 WHEN 'class' THEN 4 WHEN 'function' THEN 5 WHEN 'method' THEN 6 WHEN 'variable' THEN 7 WHEN 'chunk' THEN 8 WHEN 'memory' THEN 9 ELSE 999 END"
+
+/// The whole graph, or with `files` only the files and their imports. Over the limits it keeps the most connected
+/// nodes and, among their edges, those whose less connected end has the most, so the hubs stay linked.
+fn graph(w: openez.workspace.Workspace, files: bool, max_nodes: u64, max_edges: u64) -> str needs { openez.db.Sqlite, std.sys.Fs } fails { openez.Fail } {
+    let .Some(db) = index(w.root)? else { return drawing(w, if files { "files" } else { "full" }, [], [], 0, 0) }
+    defer openez.db.close(db)
+    let node_filter = if files { "WHERE graph_nodes.type = 'file'" } else { "" }
+    let edge_filter = if files { "WHERE type = 'imports'" } else { "" }
+    let selected = "WITH degree AS (SELECT node_id, count(*) AS count FROM (SELECT from_node_id AS node_id FROM graph_edges $edge_filter UNION ALL SELECT to_node_id AS node_id FROM graph_edges $edge_filter) GROUP BY node_id),
+        selected AS (SELECT graph_nodes.id, coalesce(degree.count, 0) AS degree FROM graph_nodes LEFT JOIN degree ON degree.node_id = graph_nodes.id $node_filter
+            ORDER BY coalesce(degree.count, 0) DESC, $KIND_ORDER, graph_nodes.label LIMIT ?)"
+    let nodes = [Drawn { id: r.text(0), label: r.text(1), kind: r.text(2), ref_id: r.text(3), meta: r.text(4) }
+        for r in openez.db.rows(db, "$selected SELECT graph_nodes.id, label, type, ref_id, metadata FROM selected JOIN graph_nodes ON graph_nodes.id = selected.id ORDER BY selected.degree DESC, $KIND_ORDER, graph_nodes.label", [.Int(max_nodes.to_i64())])?]
+    let edges = [Line { id: r.text(0), from: r.text(1), to: r.text(2), kind: r.text(3), weight: r.int(4) ?? 1 }
+        for r in openez.db.rows(db, "$selected SELECT ge.id, ge.from_node_id, ge.to_node_id, ge.type, ge.weight FROM graph_edges ge JOIN selected source ON source.id = ge.from_node_id JOIN selected target ON target.id = ge.to_node_id WHERE ${if files { "ge.from_node_id <> ge.to_node_id AND ge.type = 'imports'" } else { "1" }} ORDER BY min(source.degree, target.degree) DESC, ge.rowid LIMIT ?", [.Int(max_nodes.to_i64()), .Int(max_edges.to_i64())])?]
+    let total_nodes = openez.store.count_rows(db, "graph_nodes $node_filter")?
+    let total_edges = openez.store.count_rows(db, "graph_edges $edge_filter")?
+    drawing(w, if files { "files" } else { "full" }, nodes, edges, total_nodes, total_edges)
+}
+
+fn drawn(n: openez.graph.Node) -> Drawn { Drawn { id: n.id.clone(), label: n.label.clone(), kind: n.kind.clone(), ref_id: n.ref_id.clone(), meta: n.meta.clone() } }
+
+/// The nodes around one: a node id, a file, a symbol or `path#symbol`.
+fn focus(w: openez.workspace.Workspace, a: Ask) -> Reply needs { openez.db.Sqlite, std.sys.Fs } fails { openez.Fail } {
+    let name = openez.text.trim(a.text("node"))
+    if name.is_empty() { return refused(400, "node is required.") }
+    let depth: u64 = if a.text("depth") == "2" { 2 } else { 1 }
+    let limit = a.number("limit", 200, 50)
+    let .Some(db) = index(w.root)? else { return ok(drawing(w, "focus", [], [], 0, 0)) }
+    defer openez.db.close(db)
+    let seeds = openez.graph.find(db, name, limit.to_i64())?
+    let ids = [s.id.clone() for s in seeds]
+    let near = openez.neighbors.walk(db, seeds, depth, limit, [])?
+    let nodes = [drawn(n) for n in near.nodes]
+    let edges = [Line { id: e.id.clone(), from: e.from.clone(), to: e.to.clone(), kind: e.kind.clone(), weight: e.weight } for e in near.edges]
+    ok(drawing(w, "focus", nodes, edges, nodes.len().to_i64(), edges.len().to_i64(), openez.json.object { j =>
+        j.field_str("query", name)
+        j.field_u64("depth", depth)
+        openez.json.texts(mut j, "seedIds", ids)
+    }))
+}
+
+// ── Search ──
+
+/// `message` is "" for an answer without results that is no error.
+fn no_answer(message: str) -> Reply {
+    ok("{\"answerContext\":\"\",\"sources\":[],\"graphNodes\":[],\"graphEdges\":[],\"error\":${openez.chunks.quoted(message)}}")
+}
+
+fn search(reg: openez.workspace.Registry, w: openez.workspace.Workspace, query: str) -> Reply needs { openez.db.Sqlite, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { openez.Fail } {
+    let .Some(db) = index(w.root)? else { return no_answer("This workspace has no index yet. Index it first.") }
+    defer openez.db.close(db)
+    let provider = openez.embed.Provider {}
+    openez.embed.renew(mut provider, reg)?
+    let files = openez.source.Reader.new(w.root, openez.workspace.max_file_bytes(reg)?)
+    let near = openez.embed.near(db, mut provider, query)?
+    let answer = openez.query.run(db, mut files, query, near, 4000, openez.query.FINAL_LIMIT, false)?
+
+    let seen = Set.new<str>()
+    let nodes: Vec<str> = []
+    let edges: Vec<str> = []
+    for path in openez.query.best_files(db, w.root, query)? {
+        let near = openez.neighbors.walk(db, openez.graph.find(db, path, 50)?, 1, 50, [])?
+        for n in near.nodes {
+            if !seen.insert(n.id.clone()) { continue }
+            nodes.push(openez.json.object { j => j.field_str("id", n.id); j.field_str("type", n.kind); j.field_str("label", n.label); raw(mut j, "metadata", n.meta) })
+        }
+        for e in near.edges {
+            if !seen.insert("${e.from}:${e.to}:${e.kind}") { continue }
+            edges.push(openez.json.object { j => j.field_str("from_node_id", e.from); j.field_str("to_node_id", e.to); j.field_str("type", e.kind) })
+        }
+    }
+    let json = openez.text.trim(openez.json.answer(answer, .None))
+    ok("${json[..json.len() - 1]},\"graphNodes\":[${std.text.join(nodes, ",")}],\"graphEdges\":[${std.text.join(edges, ",")}],\"error\":null}")
+}
+
+// ── Settings ──
+
+const EMBEDDING: [(str, str); 7] = [
+    ("provider", "embedding.provider"), ("openaiApiKey", "embedding.openai_api_key"), ("openaiBaseUrl", "embedding.openai_base_url"), ("openaiModel", "embedding.openai_model"),
+    ("ollamaBaseUrl", "embedding.ollama_base_url"), ("ollamaModel", "embedding.ollama_model"), ("localModel", "embedding.local_model"),
+]
+
+fn settings(reg: openez.workspace.Registry) -> Reply needs { openez.db.Sqlite, std.sys.Env, std.sys.Fs } fails { openez.Fail } {
+    let saved = openez.registry.settings(reg)?
+    let values = [openez.cmd_config.value(saved, key) for (_, key) in EMBEDDING]
+    ok(openez.json.object { j =>
+        for i in 0..EMBEDDING.len() {
+            let secret = openez.registry.is_secret(EMBEDDING[i].1) && !values[i].is_empty()
+            j.field_str(EMBEDDING[i].0, if secret { "****" } else { values[i].clone() })
+        }
+        openez.json.texts(mut j, "localModels", [openez.model.NAME])
+        openez.json.texts(mut j, "dbOverrides", [k.clone() for (k, _) in saved if k.starts_with("embedding.")])
+    })
+}
+
+fn save_settings(reg: openez.workspace.Registry, a: Ask) -> Reply needs { openez.db.Sqlite, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } fails { openez.Fail } {
+    let done: Vec<str> = []
+    for (_, key) in EMBEDDING {
+        let .Some(value) = openez.graph.meta_str(a.body, key) else { continue }
+        if openez.text.trim(value).is_empty() { openez.db.run(reg.db, "DELETE FROM settings WHERE key = ?", [.Text(key.clone())])? } else {
+            let good = try { openez.cmd_config.checked(key, openez.text.trim(value))? } catch { openez.Fail { message } => return refused(400, message) }
+            openez.registry.set(reg, key, good)?
+        }
+        done.push(key.clone())
+    }
+    ok(openez.json.object { j => j.field_bool("ok", true); openez.json.texts(mut j, "updated", done) })
+}
+
+fn environment() -> Reply needs { std.sys.Env } {
+    ok(openez.json.object { j =>
+        for (name, usual) in [("EMBEDDING_PROVIDER", "none"), ("OPENAI_BASE_URL", ""), ("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small"), ("OLLAMA_EMBEDDING_MODEL", "bge-m3")] {
+            let value = openez.workspace.env(name) ?? usual.clone()
+            if !value.is_empty() { j.field_str(name, value) }
+        }
+    })
+}
+
+fn update_notice() -> Reply needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if openez.release.check("3") is .Outdated { latest, command } {
+        return ok("{\"notice\":${openez.json.object { j => j.field_str("current", openez.index.VERSION); j.field_str("latest", latest); j.field_str("command", command) }}}")
+    }
+    ok("{\"notice\":null}")
+}
+
+// ── Which answer ──
+
+/// Every route of the API, as "METHOD /path".
+pub const ROUTES: [str; 22] = [
+    "GET /api/dashboard", "GET /api/documents", "POST /api/validate-path", "GET /api/workspaces", "POST /api/workspaces",
+    "GET /api/workspaces/{id}", "DELETE /api/workspaces/{id}", "PATCH /api/workspaces/{id}/pin", "GET /api/workspaces/{id}/index", "POST /api/workspaces/{id}/index",
+    "GET /api/workspaces/{id}/graph", "GET /api/workspaces/{id}/graph/focus", "POST /api/query", "GET /api/settings/embedding", "PUT /api/settings/embedding",
+    "GET /api/settings/env", "GET /api/memories", "POST /api/memories", "GET /api/memories/{id}", "DELETE /api/memories/{id}", "GET /api/metrics", "GET /api/update",
+]
+
+pub fn answer(a: Ask) -> Reply
+    needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    try { decide(a)? } catch { openez.Fail { message } => match a.route {
+        // These pages show an empty list rather than an error.
+        "GET /api/dashboard" => ok(NOTHING),
+        "GET /api/documents" | "GET /api/memories" => ok(NO_ITEMS),
+        "POST /api/query" => no_answer(message),
+        "GET /api/metrics" => refused(500, "Could not read query metrics: $message"),
+        _ => {
+            let flag = if a.route.contains("/memories") || a.route == "GET /api/workspaces" || a.route == "GET /api/workspaces/{id}" { "ok" } else if a.route.contains("/workspaces") && !a.route.contains("/graph") { "success" } else { "" }
+            refused(if a.route.starts_with("GET /api/workspaces") && !a.route.contains("/graph") { 200 } else { 500 }, message, flag)
+        }
+    } }
+}
+
+fn decide(a: Ask) -> Reply
+    needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { openez.Fail } {
+    if a.route == "POST /api/validate-path" {
+        let why = unusable(a.field("rootPath"))
+        return if why.is_empty() { ok("{\"valid\":true}") } else { ok(openez.json.object { j => j.field_bool("valid", false); j.field_str("error", why) }) }
+    }
+    if a.route == "GET /api/settings/env" { return environment() }
+    if a.route == "GET /api/update" { return update_notice() }
+    let reg = openez.workspace.open_registry_write()?
+    defer openez.db.close(reg.db)
+    match a.route {
+        "GET /api/workspaces" => return projects(reg)?,
+        "POST /api/workspaces" => return create(reg, a)?,
+        "GET /api/settings/embedding" => return settings(reg)?,
+        "PUT /api/settings/embedding" => return save_settings(reg, a)?,
+        _ => {}
+    }
+
+    if a.route.contains("/workspaces/") {
+        let .Some(e) = openez.registry.by_id(reg, a.id)? else {
+            return match a.route {
+                "GET /api/workspaces/{id}" => ok("{\"ok\":true,\"data\":null}"),
+                "POST /api/workspaces/{id}/index" => Reply { status: 404, json: "{\"status\":\"failed\",\"error\":\"Workspace not found\"}" },
+                _ => if a.route.starts_with("GET ") { ok("null") } else { refused(404, "Workspace not found", "success") }
+            }
+        }
+        let w = e.workspace.clone()
+        if a.route.contains("/graph") { openez.build.ensure(reg, w.id)? }
+        return match a.route {
+            "GET /api/workspaces/{id}" => ok("{\"ok\":true,\"data\":${project(reg, e, true)?}}"),
+            "DELETE /api/workspaces/{id}" => remove(reg, e)?,
+            "PATCH /api/workspaces/{id}/pin" => pin(reg, w.id, a)?,
+            "GET /api/workspaces/{id}/index" => ok("{\"status\":\"${e.indexing}\"}"),
+            "POST /api/workspaces/{id}/index" => reindex(reg, w, a)?,
+            "GET /api/workspaces/{id}/graph" => ok(graph(w, a.text("view") != "full", a.number("limit", 25000, 25000), a.number("edgeLimit", 75000, 75000))?),
+            _ => focus(w, a)?,
+        }
+    }
+
+    if a.route == "POST /api/query" {
+        let id = openez.text.trim(a.field("workspaceId"))
+        let query = openez.text.trim(a.field("query"))
+        if id.is_empty() { return no_answer("Workspace ID is required.") }
+        if query.is_empty() { return no_answer("Query is required.") }
+        let .Some(e) = openez.registry.by_id(reg, id)? else { return no_answer("Workspace '$id' not found") }
+        openez.build.ensure(reg, id)?
+        return search(reg, e.workspace, query)?
+    }
+
+    let chosen = a.text("workspaceId")
+    let w: Option<openez.workspace.Workspace> = if a.route == "GET /api/metrics" && !chosen.is_empty() {
+        if openez.registry.by_id(reg, chosen)? is .Some(e) { .Some(e.workspace.clone()) } else { .None }
+    } else { active(reg)? }
+    let .Some(w) = w else {
+        return match a.route {
+            "GET /api/dashboard" => ok(NOTHING),
+            "GET /api/documents" | "GET /api/memories" => ok(NO_ITEMS),
+            "GET /api/metrics" => refused(404, "Workspace not found"),
+            "POST /api/memories" => refused(400, "No workspace registered", "ok"),
+            _ => refused(404, "No workspace", "ok"),
+        }
+    }
+    match a.route {
+        "GET /api/dashboard" => ok(overview(w)?),
+        "GET /api/documents" => ok(files(w, a)?),
+        "GET /api/memories" => ok(notes(w, a)?),
+        "POST /api/memories" => save_note(w, a)?,
+        "GET /api/memories/{id}" => note(w, a, false)?,
+        "DELETE /api/memories/{id}" => note(w, a, true)?,
+        "GET /api/metrics" => ok(savings(w)?),
+        _ => refused(404, "Not found"),
+    }
+}
+
+test "the address and the body are read as the pages send them" {
+    let a = Ask { route: "", id: "", query: http.Form.parse("limit=500&offset=x&q=a+b%26c"), body: "{\"name\":\"x\",\"tags\":[\"a\",\"b\"],\"bad\":[1]}" }
+    assert a.number("limit", 200, 50) == 200
+    assert a.number("offset", 200, 50) == 50
+    assert a.text("q") == "a b&c"
+    assert a.field("name") == "x" && a.field("tags") == ""
+    assert (a.list("tags") ?? []).len() == 2
+    assert a.list("bad") is .None
+}

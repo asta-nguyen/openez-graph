@@ -1,0 +1,113 @@
+/// The frame around every page: the sidebar, the bar of a narrow window, and which page is shown.
+namespace dashboard
+
+const NARROW: f32 = 768.0
+const LOGO: u32 = 8
+
+fn nav_link(mut v: ui.View<Msg>, t: Theme, s: Model, address: str, label: str) {
+    let here = if address == "/" { s.path == "/" } else { s.path == address || s.path.starts_with("$address/") }
+    let id = v.scope_id().child(address)
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(14.0, if here { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }), color: .Some(t.ink), bg: .Some(if here { t.fill } else { ui.Color.clear() }),
+        hover_bg: .Some(t.fill), pressed_bg: .Some(t.fill), radius: 6.0, pad: ui.Insets.xy(10.0, 7.0), focus_for: id,
+    })
+    v.button_box(address, label, .Fill, .Fixed { pt: 34.0 }, st, .Go(address.clone()))
+    if here { v.describe(ui.SELECTED, "") }
+}
+
+fn brand(mut v: ui.View<Msg>, t: Theme) {
+    row(mut v, "brand", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        v.surface("logo", LOGO, .Fixed { pt: 28.0 }, .Fixed { pt: 28.0 })
+        row(mut v, "name", ui.Box { w: .Hug }) { mut v => say(mut v, "OPEN", 15.0, ui.FACE_BOLD, t.ink); say(mut v, "EZ", 15.0, ui.FACE_BOLD, t.accent) }
+    }
+}
+
+fn side(mut v: ui.View<Msg>, t: Theme, s: Model) {
+    let st = v.style(ui.Style { bg: .Some(t.side), pad: ui.Insets.all(12.0) })
+    col(mut v, "side", ui.Box { style: st, w: .Fixed { pt: 256.0 }, h: .Fill, gap: 4.0 }) { mut v =>
+        row(mut v, "top", ui.Box { align: .Center }) { mut v =>
+            brand(mut v, t)
+            v.space()
+            button(mut v, t, "theme", if s.light { "Dark" } else { "Light" }, .Quiet, true, .Theme)
+        }
+        v.spacer("gap", .Fill, .Fixed { pt: 8.0 })
+        small(mut v, t, "Navigation")
+        nav_link(mut v, t, s, "/", "Overview")
+        nav_link(mut v, t, s, "/workspaces", "Workspaces")
+        nav_link(mut v, t, s, "/benchmark", "Benchmark")
+        line(mut v, t, "line1")
+        small(mut v, t, "Debug")
+        nav_link(mut v, t, s, "/query", "Query")
+        nav_link(mut v, t, s, "/documents", "Documents")
+        nav_link(mut v, t, s, "/memories", "Memories")
+        line(mut v, t, "line2")
+        nav_link(mut v, t, s, "/changelog", "Changelog")
+        nav_link(mut v, t, s, "/settings", "Settings")
+        v.spacer("rest", .Fill, .Fill)
+        if s.data.get_view("/api/update") is .Some(news) && !text(news, "latest").is_empty() {
+            let box = boxed(mut v, t.side, t.line, 6.0, 8.0)
+            col(mut v, "update", ui.Box { style: box, gap: 4.0 }) { mut v =>
+                small(mut v, t, "openez ${text(news, "latest")} is available (you have ${text(news, "current")}). Update:")
+                code(mut v, t, text(news, "command"))
+            }
+        }
+        small(mut v, t, "Workspace config, retrieval debugging, graph inspection.")
+    }
+}
+
+/// The page at the current address.
+fn page(mut v: ui.View<Msg>, t: Theme, s: Model) {
+    let id = s.workspace()
+    if !id.is_empty() { workspace_page(mut v, t, s, id); return }
+    match s.path {
+        "/" => overview_page(mut v, t, s),
+        "/workspaces" => workspaces_page(mut v, t, s),
+        "/workspaces/new" => new_page(mut v, t, s),
+        "/benchmark" => benchmark_page(mut v, t, s),
+        "/query" => query_page(mut v, t, s),
+        "/documents" => documents_page(mut v, t, s),
+        "/memories" => memories_page(mut v, t, s),
+        "/changelog" => changelog_page(mut v, t, s),
+        "/settings" => settings_page(mut v, t, s),
+        _ => { heading(mut v, t, "Not Found", "There is no page at ${s.path}."); button(mut v, t, "home", "Go to the overview", .Plain, true, .Go("/")) }
+    }
+}
+
+fn body(mut v: ui.View<Msg>, t: Theme, s: Model) {
+    if s.path.ends_with("/graph") && !s.workspace().is_empty() { graph_page(mut v, theme(false, s.letters), s); return }
+    let st = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(24.0) })
+    scroll(mut v, "page${s.path}", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
+        col(mut v, "content", ui.Box { gap: 20.0 }) { mut v => page(mut v, t, s) }
+    }
+}
+
+pub fn draw(s: Model, mut v: ui.View<Msg>) {
+    let t = theme(s.light, s.letters)
+    if v.width() >= NARROW {
+        row(mut v, "all", ui.Box.fill()) { mut v =>
+            side(mut v, t, s)
+            stack(mut v, "body", ui.Box.fill()) { mut v => body(mut v, t, s) }
+        }
+    } else {
+        col(mut v, "all", ui.Box.fill()) { mut v =>
+            let bar = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.xy(12.0, 6.0) })
+            row(mut v, "bar", ui.Box { style: bar, h: .Fixed { pt: 48.0 }, gap: 10.0, align: .Center }) { mut v =>
+                button(mut v, t, "menu", "Menu", .Outline, true, .Set("nav", "open"))
+                brand(mut v, t)
+            }
+            stack(mut v, "body", ui.Box.fill()) { mut v => body(mut v, t, s) }
+        }
+        if s.text("nav") == "open" {
+            let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.srgb(0, 0, 0, 0.5)) })
+            stack(mut v, "drawer", ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
+                v.rect("close", ui.Box.fill())
+                v.on_click(.Set("nav", ""))
+                v.decorative()
+                v.key(.Escape, ui.Mods {}, .Set("nav", ""))
+                side(mut v, t, s)
+            }
+        }
+    }
+    remove_dialog(mut v, t, s)
+    note_dialogs(mut v, t, s)
+}

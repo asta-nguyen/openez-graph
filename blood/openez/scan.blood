@@ -1,0 +1,261 @@
+/// The files of a workspace that belong in its index.
+namespace openez.scan
+
+/// Folders never indexed. `.openezignore` cannot bring them back.
+pub const SKIPPED_DIRS: [str; 9] = ["node_modules", ".git", ".next", "dist", "build", "coverage", ".turbo", ".openez", "target"]
+
+/// Files skipped by default, in `.gitignore` syntax, ignoring case. Indexed text can reach an agent
+/// and its model provider, so files that usually hold credentials stay out. A `!pattern` line in
+/// `.openezignore` brings one back.
+const DEFAULTS: str = "
+pnpm-lock.yaml
+package-lock.json
+yarn.lock
+
+# Environment files; examples and templates stay searchable
+.env
+.env.*
+*.env
+!.env*.example
+!.env*.sample
+!.env*.template
+.envrc
+
+# Keys and certificates
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.crt
+*.cer
+*.der
+*.gpg
+*key*.asc
+*private*.asc
+*secret*.asc
+*.p8
+*.ppk
+*.jceks
+*.bks
+*.keytab
+*.kdbx
+*.ovpn
+*.secret
+*.secrets
+
+# Credential and auth files
+.npmrc
+.pypirc
+.netrc
+_netrc
+.pgpass
+.htpasswd
+.git-credentials
+.dockercfg
+**/.docker/config.json
+.s3cfg
+.boto
+.my.cnf
+.mylogin.cnf
+.vault-token
+.terraformrc
+terraform.rc
+.dev.vars
+.yarnrc
+.yarnrc.yml
+sftp-config.json
+/auth.json
+kubeconfig.{yaml,yml,json}
+kubeconfig[-_.]*.{yaml,yml,json}
+*[-_.]kubeconfig.{yaml,yml,json}
+
+# App and infrastructure config that often carries passwords
+appsettings*.json
+**/config/database.yml
+**/config/master.key
+**/config/credentials*
+*.tfvars
+*.tfvars.json
+*.tfstate
+*.tfstate.*
+docker-compose*.yml
+docker-compose*.yaml
+compose.{yml,yaml}
+compose.*.{yml,yaml}
+local.settings.json
+application-*.{yml,yaml,properties}
+**/config/application.yml
+**/config/initializers/secret_token.rb
+vault.{yml,yaml}
+wp-config.php
+local_settings.py
+google-services.json
+GoogleService-Info.plist
+*firebase-adminsdk*.json
+
+# Config files named like credentials or secrets (secrets.ts and other source stay searchable)
+*credentials*.{json,yaml,yml,toml}
+*secret*.{json,yaml,yml,toml}
+service-account*.json
+service_account*.json
+serviceaccount*.json
+"
+
+const SECRET_EXTENSIONS: [str; 11] = [".json", ".yaml", ".yml", ".toml", ".ini", ".properties", ".xml", ".conf", ".cfg", ".env", ".txt"]
+
+fn one_of(s: str, list: [str]) -> bool {
+    for x in list { if x == s { return true } }
+    false
+}
+
+/// SSH private keys such as `id_rsa` or `id_ed25519_work`; public keys and source files stay.
+fn is_ssh_key(table: openez.languages.Table, name: str) -> bool {
+    let low = std.text.lower(name)
+    for key in ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"] {
+        if !low.starts_with(key) { continue }
+        let next = if low.len() == key.len() { '.' } else { low.byte(key.len()) }
+        if next != '.' && next != '_' && next != '-' { continue }
+        return openez.languages.extension(low) != ".pub" && !table.infer(low).source
+    }
+    false
+}
+
+/// `word` ends the name and does not continue a longer word: `api-token`, not `tokens`.
+fn ends_in_word(name: str, word: str) -> bool {
+    if !name.ends_with(word) { return false }
+    if name.len() == word.len() { return true }
+    let b = name.byte(name.len() - word.len() - 1)
+    !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9'))
+}
+
+/// Config files whose name says they hold a password, token, credential, secret or key, such as
+/// `db-password.yaml` or `gcp-key.json`; `tokenizer.json` and `keymap.json` stay searchable.
+fn is_secret_config(name: str) -> bool {
+    let ext = std.text.lower(openez.languages.extension(name))
+    if !one_of(ext, SECRET_EXTENSIONS) { return false }
+    let stem = name[..name.len() - ext.len()].clone()
+    let low = std.text.lower(stem)
+    for word in ["password", "passwd", "credential", "secret", "privatekey", "private_key", "private-key"] {
+        if low.contains(word) { return true }
+    }
+    // `gcpKey` reads as `gcp key`.
+    let words: str = ""
+    let from: u64 = 0
+    for i in 1..stem.len() {
+        let before = stem.byte(i - 1)
+        let small = (before >= 'a' && before <= 'z') || (before >= '0' && before <= '9')
+        if small && stem.byte(i) >= 'A' && stem.byte(i) <= 'Z' {
+            words.push(stem[from..i])
+            words.push(" ")
+            from = i
+        }
+    }
+    words.push(stem[from..])
+    words = std.text.lower(words)
+    ends_in_word(words, "token") || ends_in_word(words, "key")
+        || words.contains("apikey") || words.contains("api_key") || words.contains("api-key") || words.contains("api key")
+}
+
+/// Decides which paths to skip, by two independent lists of rules. Git's own (`.gitignore` in the
+/// root and in every folder, deeper files first), and openez's: the defaults, then
+/// `.openezignore`. Nothing under a skipped folder comes back.
+struct Matcher {
+    root: str,
+    table: openez.languages.Table,
+    defaults: Vec<openez.ignore.Rule>,
+    own: Vec<openez.ignore.Rule>,
+    git: Map<str, Vec<openez.ignore.Rule>>,
+    dirs: Map<str, bool>,
+}
+
+fn Matcher.load_git(mut m: Matcher, dir: str) needs { std.sys.Fs } {
+    if m.git.contains_str(dir) { return }
+    let path = std.path.join(std.path.join(m.root, dir), ".gitignore")
+    let text = try { std.text.from_utf8_lossy(std.sys.Fs.read(path)?) } catch { std.sys.IoError { .. } => "" }
+    m.git.insert(dir.clone(), openez.ignore.parse(text, dir, false))
+}
+
+fn Matcher.skips_itself(mut m: Matcher, path: str, is_dir: bool) -> bool needs { std.sys.Fs } {
+    let git = false
+    m.load_git("")
+    if m.git.lookup_str("") is .Some(rules) { if openez.ignore.last_match(rules, path, is_dir) is .Some(v) { git = v } }
+    for i in 0..path.len() {
+        if path.byte(i) != '/' { continue }
+        let dir = path[..i].clone()
+        m.load_git(dir)
+        if m.git.lookup_str(dir) is .Some(rules) { if openez.ignore.last_match(rules, path, is_dir) is .Some(v) { git = v } }
+    }
+    if git { return true }
+    if openez.ignore.last_match(m.own, path, is_dir) is .Some(v) { return v }
+    let name = openez.languages.base_name(path)
+    if is_ssh_key(m.table, name) || is_secret_config(name) { return true }
+    openez.ignore.last_match(m.defaults, path, is_dir) ?? false
+}
+
+fn Matcher.skips_dir(mut m: Matcher, dir: str) -> bool needs { std.sys.Fs } {
+    if m.dirs.lookup_str(dir) is .Some(known) { return known }
+    let slash = dir.rfind("/") ?? 0
+    let above = dir[..slash].clone()
+    let skip = (slash > 0 && m.skips_dir(above)) || m.skips_itself(dir, true)
+    m.dirs.insert(dir.clone(), skip)
+    skip
+}
+
+pub struct File { pub path: str, pub size: i64, pub mtime_ms: i64 }
+
+/// Files to index, sorted by path. `include` and `exclude` are the workspace's own glob lists, one
+/// per line; without `include`, every known file type counts.
+/// shortcut: a `.rgignore` file is honoured too, which openez 1.11.0 does not do; drop it when
+/// `walk` can switch it off alone.
+pub fn files(root: str, include: str, exclude: str) -> Vec<File> needs { std.sys.Env, std.sys.Fs } {
+    let table = openez.languages.Table.new()
+    let m = Matcher {
+        root: root.clone(),
+        table: openez.languages.Table.new(),
+        defaults: openez.ignore.parse(DEFAULTS, "", true),
+        own: openez.ignore.read(root).skip,
+        git: Map.new(),
+        dirs: Map.new(),
+    }
+    let wanted = lines(include)
+    let unwanted = lines(exclude)
+    let opts = walk.Options.new([root.clone()])
+    opts.sorted = false
+    // With its own include list a workspace takes files that only a parent's ignore file skips.
+    opts.no_ignore = !wanted.is_empty()
+    opts.global_ignore = walk.resolve_global_ignore_env()
+    for d in SKIPPED_DIRS { opts.excludes.push(walk.Glob.parse(d)) }
+    let w = walk.Walk.new(opts)
+    let out: Vec<File> = []
+    while true {
+        let .Some(e) = w.next() else { break }
+        if e.kind != .File { continue }
+        if wanted.is_empty() { if !table.takes(e.name) { continue } } else if !matches_any(wanted, e.rel) { continue }
+        if matches_any(unwanted, e.rel) { continue }
+        let slash = e.rel.rfind("/") ?? 0
+        let dir = e.rel[..slash].clone()
+        if (slash > 0 && m.skips_dir(dir)) || m.skips_itself(e.rel, false) { continue }
+        try {
+            let st = std.sys.Fs.stat(e.path)?
+            out.push(File { path: e.rel.clone(), size: st.len.to_i64(), mtime_ms: st.modified.ns / 1000000 })
+        } catch { std.sys.IoError { .. } => {} }
+    }
+    out.sort_by { (a: File, b: File) -> Ordering => openez.text.locale_cmp(a.path, b.path) }
+    out
+}
+
+fn lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in text.split("\n") {
+        let line = openez.text.trim(raw)
+        if !line.is_empty() { out.push(line.clone()) }
+    }
+    out
+}
+
+fn matches_any(globs: Vec<str>, path: str) -> bool {
+    for g in globs { if walk.glob_at_bytes(g, path, .Sensitive) { return true } }
+    false
+}

@@ -1,0 +1,142 @@
+/// The notes agents save with `memory_write`: decisions and constraints of a project.
+namespace openez.memory
+
+pub struct Note {
+    pub id: str,
+    pub title: str,
+    pub content: str,
+    pub tags: Vec<str>,
+    pub source: str,
+    /// The older version this note replaces.
+    pub replaces: Option<str>,
+    pub created: str,
+    pub updated: str,
+}
+
+const COLUMNS: str = "SELECT m.id, m.title, m.content, m.tags, m.source, m.supersedes_id, m.created_at, m.updated_at FROM memories m"
+/// Not replaced by a newer version.
+const ACTIVE: str = "NOT EXISTS (SELECT 1 FROM memories newer WHERE newer.supersedes_id = m.id)"
+
+fn split_tags(tags: str) -> Vec<str> { [openez.text.trim(t) for t in tags.split(",") if !openez.text.trim(t).is_empty()] }
+
+fn notes(db: openez.db.Db, sql: str, args: [openez.db.Arg]) -> Vec<Note> needs { openez.db.Sqlite } fails { openez.Fail } {
+    let out: Vec<Note> = []
+    for r in openez.db.rows(db, sql, args)? {
+        out.push(Note {
+            id: r.text(0), title: r.text(1), content: r.text(2), tags: split_tags(r.text(3)), source: r.text(4),
+            replaces: if r.text(5).is_empty() { .None } else { .Some(r.text(5)) }, created: r.text(6), updated: r.text(7),
+        })
+    }
+    out
+}
+
+pub fn by_id(db: openez.db.Db, id: str) -> Vec<Note> needs { openez.db.Sqlite } fails { openez.Fail } { notes(db, "$COLUMNS WHERE m.id = ?", [.Text(id.clone())])? }
+
+pub fn count(db: openez.db.Db) -> u64 needs { openez.db.Sqlite } fails { openez.Fail } {
+    for r in openez.db.rows(db, "SELECT count(*) FROM memories m WHERE $ACTIVE", [])? { return (r.int(0) ?? 0).to_u64() }
+    0
+}
+
+/// The active notes, newest first.
+pub fn list(db: openez.db.Db, limit: u64, skip: u64 = 0) -> Vec<Note> needs { openez.db.Sqlite } fails { openez.Fail } {
+    notes(db, "$COLUMNS WHERE $ACTIVE ORDER BY m.updated_at DESC, m.created_at DESC LIMIT ? OFFSET ?", [.Int(limit.to_i64()), .Int(skip.to_i64())])?
+}
+
+/// Active notes that hold every word of `query` in their title, text or tags; title matches first.
+pub fn search(db: openez.db.Db, query: str, limit: u64) -> Vec<Note> needs { openez.db.Sqlite } fails { openez.Fail } {
+    let whole = openez.text.lower(openez.text.trim(query))
+    let words: Vec<str> = []
+    for w in openez.text.collapse(whole).split(" ") { if !w.is_empty() && words.len() < 8 { openez.text.push_new(mut words, w.clone()) } }
+    if words.is_empty() { return [] }
+    let sql = "$COLUMNS WHERE $ACTIVE"
+    let args: Vec<openez.db.Arg> = []
+    for w in words {
+        sql.push(" AND (lower(m.title) LIKE ? ESCAPE '\\' OR lower(m.content) LIKE ? ESCAPE '\\' OR lower(m.tags) LIKE ? ESCAPE '\\')")
+        for _ in 0..3 { args.push(.Text(pattern(w))) }
+    }
+    sql.push(" ORDER BY CASE WHEN lower(m.title) = ? THEN 0 WHEN lower(m.title) LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END, m.updated_at DESC LIMIT ?")
+    args.push(.Text(whole.clone()))
+    args.push(.Text(pattern(whole)))
+    args.push(.Int(limit.to_i64()))
+    notes(db, sql, args)?
+}
+
+fn pattern(s: str) -> str { "%${s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")}%" }
+
+/// Deletes a note and the earlier versions it replaced, so that none of them comes back as active.
+/// Gives the deleted notes, the one asked for first.
+pub fn delete(db: openez.db.Db, id: str) -> Vec<Note> needs { openez.db.Sqlite } fails { openez.Fail } {
+    let gone: Vec<Note> = []
+    let next: Option<str> = .Some(id.clone())
+    while next is .Some(n) {
+        if gone.view_of().any({ g => g.id == n }) { break }
+        let found = by_id(db, n)?
+        if found.is_empty() { break }
+        next = found[0].replaces.clone()
+        gone.push(found[0].clone())
+    }
+    if gone.is_empty() { return gone }
+    let ids = gone.map { g => g.id.clone() }
+    let marks = openez.db.marks(ids.len())
+    openez.store.transaction(db) {
+        let both = openez.db.texts(ids)
+        both.append_move(openez.db.texts(ids))
+        openez.db.run(db, "UPDATE memories SET supersedes_id = NULL WHERE supersedes_id IN ($marks) AND id NOT IN ($marks)", both)?
+        openez.db.run(db, "DELETE FROM memories WHERE id IN ($marks)", openez.db.texts(ids))?
+    }?
+    gone
+}
+
+pub const TITLE_MAX: u64 = 200
+pub const TEXT_MAX: u64 = 4000
+pub const TAGS_MAX: u64 = 20
+pub const TAG_MAX: u64 = 50
+
+/// Saves a note and gives it back with its id. Notes come back to later sessions, so they are kept
+/// short: a decision or a constraint, not a document.
+pub fn write(db: openez.db.Db, title: str, content: str, tags: [str], replaces: Option<str>, source: str = "agent") -> Note
+    needs { openez.db.Sqlite, std.sys.Clock, std.sys.Random } fails { openez.Fail } {
+    let title = openez.text.trim(title)
+    let content = openez.text.trim(content)
+    if title.is_empty() { fail openez.Fail { message: "title must not be empty" } }
+    if content.is_empty() { fail openez.Fail { message: "content must not be empty" } }
+    let (a, b) = (openez.text.js_len(title), openez.text.js_len(content))
+    if a > TITLE_MAX { fail openez.Fail { message: "title must be at most $TITLE_MAX characters (got $a)" } }
+    if b > TEXT_MAX { fail openez.Fail { message: "content must be at most $TEXT_MAX characters (got $b); save a shorter summary" } }
+    let kept: Vec<str> = [openez.text.trim(t) for t in tags if !openez.text.trim(t).is_empty()]
+    if kept.len() > TAGS_MAX { fail openez.Fail { message: "at most $TAGS_MAX tags are allowed (got ${kept.len()})" } }
+    for t in kept {
+        if openez.text.js_len(t) > TAG_MAX { fail openez.Fail { message: "each tag must be at most $TAG_MAX characters" } }
+        // Tags are stored in one comma-separated column.
+        if t.contains(",") { fail openez.Fail { message: "tags must not contain commas" } }
+    }
+    if replaces is .Some(old) {
+        if openez.db.rows(db, "SELECT 1 FROM memories WHERE id = ?", [.Text(old.clone())])?.is_empty() { fail openez.Fail { message: "Memory '$old' not found" } }
+    }
+    let id = openez.clock.new_id()?
+    let now = openez.clock.now()
+    openez.db.run(db, "INSERT INTO memories (id, title, content, tags, source, supersedes_id, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+        [.Text(id.clone()), .Text(title.clone()), .Text(content.clone()), .Text(std.text.join(kept, ",")), .Text(source.clone()), if replaces is .Some(old) { .Text(old.clone()) } else { .Null }, .Text(now.clone())])?
+    Note { id, title, content, tags: kept, source: source.clone(), replaces: replaces.clone(), created: now.clone(), updated: now }
+}
+
+/// The notes under `name`, field for field what the TypeScript command prints.
+pub fn write_json(mut w: std.json.Writer, name: str, list: Vec<Note>) {
+    w.key(name)
+    w.begin_array()
+    for n in list { n.write(mut w) }
+    w.end_array()
+}
+
+pub fn Note.write(n: Note, mut w: std.json.Writer) {
+    w.begin_object()
+    w.field_str("id", n.id)
+    w.field_str("title", n.title)
+    w.field_str("content", n.content)
+    openez.json.texts(mut w, "tags", n.tags)
+    w.field_str("source", n.source)
+    if n.replaces is .Some(old) { w.field_str("supersedesId", old) } else { w.field_null("supersedesId") }
+    w.field_str("createdAt", n.created)
+    w.field_str("updatedAt", n.updated)
+    w.end_object()
+}

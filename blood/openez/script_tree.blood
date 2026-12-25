@@ -1,0 +1,321 @@
+/// Reading JavaScript and TypeScript syntax: what tree-sitter's nodes mean to the parts that find symbols and calls.
+namespace openez.script_tree
+
+const NONE: u64 = openez.tree.NONE
+
+/// The first child that is not a comment, or `NONE`.
+pub fn first(t: openez.tree.Tree, n: u64) -> u64 { t.pick(n) { k => k != "comment" } }
+
+/// The named children without comments.
+pub fn kids(t: openez.tree.Tree, n: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for c in t.children(n) { if t.kind(c) != "comment" { out.push(c) } }
+    out
+}
+
+/// `n` has this keyword of its own: `static`, `type`, `default`.
+pub fn marked(t: openez.tree.Tree, n: u64, word: str) -> bool {
+    for c in t.parts(n) { if !t.named(c) && t.kind(c) == word { return true } }
+    false
+}
+
+/// The text of the bare name filling `field`, or "".
+pub fn name(t: openez.tree.Tree, n: u64, field: str) -> str {
+    let f = t.field(n, field)
+    if f == NONE { return "" }
+    // `as default` and `as const` hold a keyword, whose kind is its text.
+    match t.kind(f) { "identifier" | "type_identifier" | "property_identifier" => t.code(f).to_owned(), kind => if kind == t.code(f) { t.code(f).to_owned() } else { "" } }
+}
+
+pub fn is_class(kind: str) -> bool { kind == "class_declaration" || kind == "abstract_class_declaration" || kind == "class" }
+
+/// A function used as a value.
+pub fn is_function_value(kind: str) -> bool { kind == "arrow_function" || kind == "function_expression" || kind == "generator_function" }
+
+pub fn is_function(kind: str) -> bool {
+    is_function_value(kind) || kind == "method_definition" || kind == "function_declaration" || kind == "generator_function_declaration"
+}
+
+/// Where a function's own code starts: a method's at its parameters, since its name and decorators are the class's.
+pub fn head(t: openez.tree.Tree, n: u64) -> u64 {
+    if t.kind(n) != "method_definition" && t.kind(n) != "method_signature" { return n }
+    let p = t.field(n, "type_parameters")
+    if p == NONE { p = t.field(n, "parameters") }
+    if p == NONE { n } else { p }
+}
+
+const ESCAPE: openez.re.Regex = openez.re.compile(r#"\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(\r\n|[\s\S]))"#)
+
+/// The value of a string literal; `.None` for any other node.
+pub fn string(t: openez.tree.Tree, n: u64) -> Option<str> {
+    if !t.is(n, "string") || t.to(n) - t.from(n) < 2 { return .None }
+    let inside = t.text[t.from(n) + 1..t.to(n) - 1]
+    if !inside.contains("\\") { return .Some(inside.clone()) }
+    .Some(ESCAPE.replace(inside) { m =>
+        let digits = "${m.get(inside, 1)}${m.get(inside, 2)}${m.get(inside, 3)}"
+        if !digits.is_empty() {
+            let at: u64 = 0
+            let c: str = ""
+            c.push_scalar(std.num.min(std.bytes.parse_u64(digits, 16, mut at) ?? 0xFFFD, 0x110000).to_u32())
+            c
+        } else {
+            match m.get(inside, 4) {
+                "n" => "\n", "t" => "\t", "r" => "\r", "b" => "\u{8}", "v" => "\u{B}", "f" => "\u{C}", "0" => "\0",
+                "\n" | "\r" | "\r\n" | "\u{2028}" | "\u{2029}" => "", other => other.to_owned(),
+            }
+        }
+    })
+}
+
+/// A string literal's value, or a template literal without `${}` parts as written.
+pub fn static_string(t: openez.tree.Tree, n: u64) -> Option<str> {
+    if !t.is(n, "template_string") || t.child(n, "template_substitution") != NONE || t.to(n) - t.from(n) < 2 { return string(t, n) }
+    .Some(t.text[t.from(n) + 1..t.to(n) - 1].clone())
+}
+
+/// `a.b.c` for a name or member chain, `this` included. A computed member, a call or a cast in it gives `.None`:
+/// `s[save]()` calls the method named by the value of `save`, and a cast changes the receiver's class.
+pub fn path(t: openez.tree.Tree, n: u64) -> Option<str> {
+    let parts: Vec<u64> = []
+    let at = n
+    let grouped = false
+    while at != NONE {
+        match t.kind(at) {
+            "identifier" | "this" => {
+                parts.push(at)
+                let out: str = ""
+                for i in 0..parts.len() {
+                    if i > 0 { out.push(".") }
+                    out.push(t.code(parts[parts.len() - 1 - i]))
+                }
+                return .Some(out)
+            }
+            "member_expression" => {
+                let p = t.field(at, "property")
+                // `(a?.b).c` is not a call on `a.b`: the parentheses end the chain.
+                if !t.is(p, "property_identifier") || (grouped && t.field(at, "optional_chain") != NONE) { return .None }
+                parts.push(p)
+                at = t.field(at, "object")
+            }
+            "non_null_expression" => at = operand(t, first(t, at)),
+            "satisfies_expression" => at = first(t, at),
+            "parenthesized_expression" => { at = first(t, at); grouped = true }
+            _ => return .None,
+        }
+    }
+    .None
+}
+
+/// The grammar gives `!` and `<T>` to all that stands before them: `a + b!.run()` reads as `(a + b)!.run()`, and
+/// `await run<T>()` as `(await run)<T>()`. This finds the part they belong to.
+fn operand(t: openez.tree.Tree, n: u64) -> u64 {
+    let at = n
+    while at != NONE {
+        at = match t.kind(at) { "binary_expression" => t.field(at, "right"), "unary_expression" => t.field(at, "argument"), "await_expression" => first(t, at), _ => return at }
+    }
+    at
+}
+
+/// What a call calls.
+pub fn callee(t: openez.tree.Tree, n: u64) -> u64 { operand(t, t.field(n, "function")) }
+
+/// The byte a call starts at.
+pub fn start(t: openez.tree.Tree, n: u64) -> u64 {
+    let at = n
+    let from = t.from(n)
+    while at != NONE {
+        let left = match t.kind(at) { "call_expression" => t.field(at, "function"), "member_expression" | "subscript_expression" => t.field(at, "object"), "non_null_expression" => first(t, at), _ => return from }
+        at = operand(t, left)
+        if at != left && at != NONE { from = t.from(at) }
+    }
+    from
+}
+
+/// A call with arguments in parentheses, not `tag\`...\``. The JavaScript grammar also reads `await (x)` as one.
+pub fn is_call(t: openez.tree.Tree, n: u64) -> bool { t.is(n, "call_expression") && t.child(n, "arguments") != NONE && name(t, n, "function") != "await" }
+
+/// `is_call` outside an optional chain such as `a?.b()`.
+pub fn is_plain_call(t: openez.tree.Tree, n: u64) -> bool {
+    if !is_call(t, n) { return false }
+    let at = n
+    while at != NONE {
+        if t.field(at, "optional_chain") != NONE || marked(t, at, "?.") { return false }
+        at = match t.kind(at) { "call_expression" => t.field(at, "function"), "member_expression" | "subscript_expression" => t.field(at, "object"), "non_null_expression" => first(t, at), _ => NONE }
+    }
+    true
+}
+
+pub fn arguments(t: openez.tree.Tree, n: u64) -> Vec<u64> {
+    let list = t.child(n, "arguments")
+    if list == NONE { [] } else { kids(t, list) }
+}
+
+/// `n` calls the function `callee` by that bare name.
+fn calls(t: openez.tree.Tree, n: u64, callee: str) -> bool { is_call(t, n) && name(t, n, "function") == callee }
+
+/// The module of `require("...")`.
+pub fn required(t: openez.tree.Tree, n: u64) -> Option<str> {
+    if !calls(t, n, "require") { return .None }
+    let list = arguments(t, n)
+    if list.is_empty() { .None } else { string(t, list[0]) }
+}
+
+/// What `const x = require(..)` or `const { a, b: c } = require(..)` binds: local and imported names.
+pub fn required_names(t: openez.tree.Tree, pattern: u64) -> Vec<(str, str)> {
+    if t.is(pattern, "identifier") { return [(t.code(pattern).to_owned(), "*")] }
+    let out: Vec<(str, str)> = []
+    if !t.is(pattern, "object_pattern") { return out }
+    for p in kids(t, pattern) {
+        if t.kind(p) == "shorthand_property_identifier_pattern" { out.push((t.code(p).to_owned(), t.code(p).to_owned())) }
+        if t.kind(p) != "pair_pattern" { continue }
+        let local = name(t, p, "value")
+        let imported = string(t, t.field(p, "key")) ?? name(t, p, "key")
+        if !local.is_empty() && !imported.is_empty() { out.push((local, imported)) }
+    }
+    out
+}
+
+/// The names a pattern binds.
+pub fn bound(t: openez.tree.Tree, pattern: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if pattern == NONE { return out }
+    let i = pattern
+    while i < t.end(pattern) {
+        // Default values and the keys of `{ key: name }` bind nothing.
+        if i != pattern && (t.role(i) == "right" || t.role(i) == "key") { i = t.end(i); continue }
+        match t.kind(i) { "identifier" | "shorthand_property_identifier_pattern" => out.push(t.code(i).to_owned()), "this" => out.push("this"), _ => {} }
+        i = i + 1
+    }
+    out
+}
+
+/// The class a type annotation names (`Store`, `Store<T>`, `Store | null`), or "".
+pub fn type_name(t: openez.tree.Tree, annotation: u64) -> str {
+    if !t.is(annotation, "type_annotation") { return "" }
+    let found = NONE
+    let open: Vec<u64> = [first(t, annotation)]
+    while !open.is_empty() {
+        let n = open.pop() ?? NONE
+        if n == NONE { continue }
+        if t.kind(n) == "union_type" { for c in kids(t, n) { open.push(c) }; continue }
+        if t.code(n) == "null" || t.code(n) == "undefined" { continue }
+        if found != NONE { return "" }
+        found = n
+    }
+    if t.is(found, "generic_type") { found = t.field(found, "name") }
+    if t.is(found, "type_identifier") && t.code(found) != "bigint" { t.code(found).to_owned() } else { "" }
+}
+
+/// The class of a new value: `new Store()`, or Angular's `inject(Store)`; else "".
+pub fn made_type(t: openez.tree.Tree, n: u64) -> str {
+    if t.is(n, "new_expression") { return name(t, n, "constructor") }
+    if !calls(t, n, "inject") { return "" }
+    let list = arguments(t, n)
+    if !list.is_empty() && t.kind(list[0]) == "identifier" { t.code(list[0]).to_owned() } else { "" }
+}
+
+pub struct Param {
+    pub pattern: u64,
+    /// The class its annotation names, or "".
+    pub type_name: str,
+    /// `constructor(private store: Store)`: also a field.
+    pub field: bool,
+}
+
+pub fn params(t: openez.tree.Tree, n: u64) -> Vec<Param> {
+    let out: Vec<Param> = []
+    let list = t.field(n, "parameters")
+    // `x => ..` has its one parameter without a list.
+    let one = t.field(n, "parameter")
+    let all: Vec<u64> = if list != NONE { kids(t, list) } else if one != NONE { [one] } else { [] }
+    for p in all {
+        let pattern = match t.kind(p) { "required_parameter" | "optional_parameter" => t.field(p, "pattern"), "assignment_pattern" => t.field(p, "left"), _ => p }
+        let field = pattern != p && (t.child(p, "accessibility_modifier") != NONE || t.child(p, "override_modifier") != NONE || marked(t, p, "readonly"))
+        // `{ a, b }: Props`: neither name has that class.
+        out.push(Param { pattern, type_name: if t.is(pattern, "identifier") { type_name(t, t.field(p, "type")) } else { "" }, field })
+    }
+    out
+}
+
+/// One member of an object literal.
+pub struct Property {
+    pub node: u64,
+    /// Its name, or "" when computed.
+    pub key: str,
+    /// The name is not in quotes.
+    pub bare: bool,
+    /// Its value; the member itself for a method and for `{ name }`.
+    pub value: u64,
+}
+
+pub fn properties(t: openez.tree.Tree, object: u64) -> Vec<Property> {
+    let out: Vec<Property> = []
+    for p in kids(t, object) {
+        let (key, value) = match t.kind(p) {
+            "pair" => (t.field(p, "key"), t.field(p, "value")), "method_definition" => (t.field(p, "name"), p),
+            "shorthand_property_identifier" => (p, p), _ => continue,
+        }
+        let bare = t.is(key, "property_identifier") || key == p
+        out.push(Property { node: p, key: if bare { t.code(key).to_owned() } else { string(t, key) ?? "" }, bare, value })
+    }
+    out
+}
+
+pub fn decorators(t: openez.tree.Tree, n: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for c in t.children(n) { if t.kind(c) == "decorator" { out.push(c) } }
+    out
+}
+
+/// The name a decorator is written with, `(..)` left out.
+pub fn decorator_name(t: openez.tree.Tree, decorator: u64) -> str {
+    let e = first(t, decorator)
+    if is_call(t, e) { e = t.field(e, "function") }
+    path(t, e) ?? ""
+}
+
+/// What a class knows about its fields: name to class, "" when the class is not certain.
+pub struct Fields {
+    /// From annotations and constructor parameters.
+    pub declared: Map<str, str>,
+    /// From the values stored in them.
+    pub stored: Map<str, str>,
+}
+
+/// Records a class for `name`; a second, different one makes it uncertain.
+pub fn note(mut types: Map<str, str>, name: str, class: str) {
+    let known = types.get_view_str(name) is .Some(old) && old != class
+    types.insert(name.clone(), if known { "" } else { class.clone() })
+}
+
+pub fn fields(t: openez.tree.Tree, class: u64) -> Fields {
+    let f = Fields { declared: Map.new(), stored: Map.new() }
+    let body = t.field(class, "body")
+    if body == NONE { return f }
+    for m in kids(t, body) {
+        let key = member_name(t, m)
+        if key.is_empty() || t.is(t.field(m, "name"), "computed_property_name") || marked(t, m, "static") || marked(t, m, "abstract") || marked(t, m, "accessor") { continue }
+        match t.kind(m) {
+            "public_field_definition" | "field_definition" => {
+                let annotation = t.field(m, "type")
+                if annotation != NONE { note(mut f.declared, key, type_name(t, annotation)) }
+                else if t.field(m, "value") != NONE { note(mut f.stored, key, made_type(t, t.field(m, "value"))) }
+            }
+            "method_definition" | "method_signature" => {
+                if key != "constructor" { note(mut f.declared, key, ""); continue }
+                for p in params(t, m) { if p.field && t.is(p.pattern, "identifier") { note(mut f.declared, t.code(p.pattern).to_owned(), p.type_name) } }
+            }
+            _ => {}
+        }
+    }
+    f
+}
+
+/// The name of a class member written as a bare name, also in brackets (`[KEY]() {}`), or "".
+pub fn member_name(t: openez.tree.Tree, m: u64) -> str {
+    let field = if t.kind(m) == "field_definition" { "property" } else { "name" }
+    let key = t.field(m, field)
+    if !t.is(key, "computed_property_name") { return name(t, m, field) }
+    let inner = first(t, key)
+    if t.is(inner, "identifier") { t.code(inner).to_owned() } else { "" }
+}

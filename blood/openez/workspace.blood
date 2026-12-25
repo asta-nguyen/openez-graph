@@ -1,0 +1,293 @@
+/// Which registered workspace a folder belongs to, by the same rules as the TypeScript engine.
+namespace openez.workspace
+
+pub struct Workspace {
+    pub id: str,
+    pub name: str,
+    pub root: str,
+    /// Comma-separated globs from the registry, usually empty.
+    pub include: str,
+    pub exclude: str,
+    /// The call graph was built from the current index.
+    pub graph_ready: bool,
+}
+
+struct Hint { id: str, root: str }
+
+/// The folder with symlinks resolved, or `.None` when it does not exist.
+pub fn real(path: str) -> Option<str> needs { std.sys.Fs } {
+    // `resolve` accepts a missing last component, so `stat` decides whether the path exists.
+    try { let _ = std.sys.Fs.stat(path)?; Option.Some(std.sys.Fs.resolve(path)?) } catch { std.sys.IoError { .. } => .None }
+}
+
+pub fn same_folder(a: str, b: str) -> bool needs { std.sys.Fs } {
+    match (real(a), real(b)) { (.Some(x), .Some(y)) => x == y, _ => false }
+}
+
+/// `path.resolve(path)`: absolute and without `.` or `..`, symlinks kept.
+pub fn absolute(path: str) -> str needs { std.sys.Fs } {
+    if path.starts_with("/") { return std.path.normalize(path) }
+    std.path.normalize(std.path.join(real(".") ?? "/", path))
+}
+
+pub fn parent(path: str) -> str { std.path.parent(path) ?? "/" }
+
+pub fn env(name: str) -> Option<str> needs { std.sys.Env } {
+    let .Some(v) = std.sys.Env.var(name) else { return .None }
+    let v = openez.text.trim(v)
+    if v.is_empty() { .None } else { .Some(v) }
+}
+
+pub fn registry_path() -> str needs { std.sys.Env, std.sys.Fs } {
+    if env("AI_MEMORY_REGISTRY_DB_PATH") is .Some(p) { return p.clone() }
+    std.path.join(home(), ".openez/registry.sqlite")
+}
+
+pub fn home() -> str needs { std.sys.Env, std.sys.Fs } { env("HOME") ?? env("USERPROFILE") ?? absolute(".") }
+
+/// A cloned repository can ship its own `.openez`, so the folder must be real and hold no symlink.
+pub fn safe_data_dir(dir: str) -> bool needs { std.sys.Fs } {
+    try {
+        if std.sys.Fs.lstat(dir)?.kind != .Dir { return false }
+        for e in std.sys.Fs.list(dir)? { if e.kind == .Symlink { return false } }
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// `<dir>/.openez/workspace.json`, only when it is well formed and names `dir` itself.
+fn read_hint(dir: str) -> Option<Hint> needs { std.sys.Fs } {
+    let data = std.path.join(dir, ".openez")
+    if !safe_data_dir(data) { return .None }
+    let hint = try {
+        let text = std.sys.Fs.read(std.path.join(data, "workspace.json"))?
+        let c = std.json.Cursor.new(text)
+        let _ = c.field("name")?.as_str()?
+        let _ = c.field("updatedAt")?.as_str()?
+        Hint { id: c.field("workspaceId")?.as_str()?, root: c.field("rootPath")?.as_str()? }
+    } catch { std.sys.IoError { .. } | std.json.Bad { .. } => return .None }
+    if same_folder(hint.root, dir) { .Some(hint) } else { .None }
+}
+
+fn nearest_hint(start: str) -> Option<Hint> needs { std.sys.Fs } {
+    let is_dir = try { std.sys.Fs.stat(start)?.kind == .Dir } catch { std.sys.IoError { .. } => false }
+    let dir = if is_dir { start.clone() } else { parent(start) }
+    while true {
+        if read_hint(dir) is .Some(h) { return .Some(Hint { id: h.id.clone(), root: h.root.clone() }) }
+        let up = parent(dir)
+        if up == dir { return .None }
+        dir = up
+    }
+    .None
+}
+
+/// The home folder, a folder above it, or the one whose `.openez` holds the registry: every
+/// project under home has it as an ancestor, so walking up must not select it.
+fn is_home_level(root: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let here = real(root) ?? absolute(root)
+    let registry = parent(registry_path())
+    let data = std.path.join(here, ".openez")
+    if (real(data) ?? data) == (real(registry) ?? registry) { return true }
+    for name in ["HOME", "USERPROFILE"] {
+        if env(name) is .Some(h) {
+            let home = real(h) ?? absolute(h)
+            if home != "/" && (home == here || here == "/" || home.starts_with("$here/")) { return true }
+        }
+    }
+    false
+}
+
+const COLUMNS: str = "SELECT id, root_path, graph_status = 'completed' AND graph_generation = index_generation, name, include_globs, exclude_globs FROM workspaces"
+
+fn from_row(r: openez.db.Row) -> Workspace {
+    Workspace { id: r.text(0), root: r.text(1), graph_ready: (r.int(2) ?? 0) == 1, name: r.text(3), include: r.text(4), exclude: r.text(5) }
+}
+
+pub struct Registry { pub db: openez.db.Db }
+
+pub fn open_registry() -> Option<Registry> needs { openez.db.Sqlite, std.sys.Env, std.sys.Fs } fails { openez.Fail } {
+    let path = registry_path()
+    let there = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if there { .Some(Registry { db: openez.db.open(path)? }) } else { .None }
+}
+
+/// The registered workspace that holds `start`: through the nearest `.openez/workspace.json` when
+/// its registry entry is that same folder, else an entry at exactly `start`.
+pub fn find(reg: Registry, start: str) -> Option<Workspace> needs { openez.db.Sqlite, std.sys.Env, std.sys.Fs } fails { openez.Fail } {
+    if nearest_hint(start) is .Some(hint) {
+        if same_folder(hint.root, start) || !is_home_level(hint.root) {
+            for r in openez.db.rows(reg.db, "$COLUMNS WHERE id = ?", [.Text(hint.id.clone())])? {
+                let w = from_row(r)
+                if same_folder(w.root, hint.root) { return .Some(w) }
+            }
+        }
+    }
+    for r in openez.db.rows(reg.db, COLUMNS, [])? {
+        let w = from_row(r)
+        if same_folder(w.root, start) { return .Some(w) }
+    }
+    .None
+}
+
+pub fn setting(reg: Registry, key: str) -> str needs { openez.db.Sqlite } fails { openez.Fail } {
+    for r in openez.db.rows(reg.db, "SELECT value FROM settings WHERE key = ?", [.Text(key.clone())])? {
+        return openez.text.trim(r.text(0))
+    }
+    ""
+}
+
+pub fn byte_setting(reg: Registry, key: str, default: u64) -> u64 needs { openez.db.Sqlite } fails { openez.Fail } {
+    let raw = setting(reg, key)?
+    let n = if openez.text.is_digits(raw) { std.num.parse_u64(raw) ?? 0 } else { 0 }
+    if n > 0 { n } else { default }
+}
+
+/// The largest file openez indexes or reads back: `index.max_file_bytes`, or 4 MB.
+pub fn max_file_bytes(reg: Registry) -> u64 needs { openez.db.Sqlite } fails { openez.Fail } { byte_setting(reg, "index.max_file_bytes", 4194304)? }
+
+/// Source code has a lower limit, 2 MB, and never one above the general limit.
+pub fn max_code_bytes(reg: Registry) -> u64 needs { openez.db.Sqlite } fails { openez.Fail } {
+    std.num.min(byte_setting(reg, "index.max_code_file_bytes", 2097152)?, max_file_bytes(reg)?)
+}
+
+// ── Writing ──
+
+/// Creates the data folder, or checks that the one there is a real folder without links: a cloned
+/// repository could ship one that points the index somewhere else.
+pub fn make_data_dir(dir: str) needs { std.sys.Fs } fails { openez.Fail } {
+    if safe_data_dir(dir) { return }
+    let there = try { let _ = std.sys.Fs.lstat(dir)?; true } catch { std.sys.IoError { .. } => false }
+    if there { fail openez.Fail { message: "Refusing to use \"$dir\": it must be a real directory that holds no symlink. Delete it and run 'openez init' again." } }
+    try { std.sys.Fs.create_dir_mode(dir, 0o755)? } catch { std.sys.IoError { kind, .. } => fail openez.Fail { message: "Cannot create $dir: ${kind.message()}" } }
+}
+
+/// `<root>/.openez/workspace.json`: tells agents and MCP which registry entry this folder is.
+pub fn write_hint(w: Workspace) needs { std.sys.Clock, std.sys.Fs } fails { openez.Fail } {
+    if w.root == "/" { fail openez.Fail { message: "Refusing to index the filesystem root" } }
+    let data = std.path.join(w.root, ".openez")
+    make_data_dir(data)?
+    let text = "{\n  \"workspaceId\": ${openez.chunks.quoted(w.id)},\n  \"rootPath\": ${openez.chunks.quoted(w.root)},\n  \"name\": ${openez.chunks.quoted(w.name)},\n  \"updatedAt\": \"${openez.clock.now()}\"\n}\n"
+    try { std.sys.Fs.write_atomic(std.path.join(data, "workspace.json"), text)? } catch {
+        std.sys.IoError { path, kind } => fail openez.Fail { message: "Cannot write $path: ${kind.message()}" }
+    }
+    // Losing this only means `git status` lists the folder.
+    let _ = try exclude_from_git(w.root)
+}
+
+fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    try { Option.Some(std.sys.Fs.lstat(path)?.kind) } catch { std.sys.IoError { .. } => .None }
+}
+
+/// The folder that holds `info/` for the repository around `root`, and that repository's root.
+/// A symlinked `.git`, or a `.git` file that names something else than a Git folder, gives nothing.
+fn git_dir(root: str) -> Option<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = root.clone()
+    while true {
+        let dot = std.path.join(at, ".git")
+        match kind_of(dot) {
+            .Some(.Dir) => return .Some((at, dot)),
+            .Some(.File) => {
+                let text = std.text.from_utf8_lossy(std.sys.Fs.read(dot)?)
+                for line in text.split("\n") {
+                    if !line.starts_with("gitdir:") { continue }
+                    let dir = std.path.normalize(std.path.join(at, openez.text.trim(line[7..])))
+                    if !is_git_dir(dir) { return .None }
+                    let shared = std.path.join(dir, "commondir")
+                    if kind_of(shared) is .None { return .Some((at, dir)) }
+                    let common = std.path.normalize(std.path.join(dir, openez.text.trim(std.text.from_utf8_lossy(std.sys.Fs.read(shared)?))))
+                    return if is_git_dir(common) { .Some((at, common)) } else { .None }
+                }
+                return .None
+            }
+            .None => {}
+            _ => return .None,
+        }
+        let up = parent(at)
+        if up == at { return .None }
+        at = up
+    }
+    .None
+}
+
+fn is_git_dir(dir: str) -> bool needs { std.sys.Fs } {
+    kind_of(dir) is .Some(.Dir) && kind_of(std.path.join(dir, "HEAD")) is .Some(.File)
+}
+
+/// Keeps `.openez/` out of commits through `.git/info/exclude`, which is local to this clone.
+fn exclude_from_git(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let here = std.sys.Fs.resolve(root)?
+    let .Some(repo) = git_dir(here)? else { return }
+    let info = std.path.join(repo.1, "info")
+    if kind_of(info) is .None { std.sys.Fs.create_dir_mode(info, 0o755)? }
+    if !(kind_of(info) is .Some(.Dir)) { return }
+    let path = std.path.join(info, "exclude")
+    let text = match kind_of(path) {
+        .None => "",
+        .Some(.File) => std.text.from_utf8_lossy(std.sys.Fs.read(path)?),
+        _ => return,
+    }
+    let entry: str = ".openez/"
+    if here != repo.0 {
+        let place = here[if repo.0 == "/" { 1 } else { repo.0.len() + 1 }..].clone()
+        for c in ["\\", "*", "?", "[", "]", "!", "#"] { place = place.replace(c, "\\$c") }
+        entry = "/$place/.openez/"
+    }
+    for line in text.split("\n") {
+        let l = openez.text.trim(line)
+        if l == entry || l == ".openez" || l == ".openez/" || l == "/.openez/" || "/$l" == entry { return }
+    }
+    std.sys.Fs.write_atomic(path, "$text${if text.is_empty() || text.ends_with("\n") { "" } else { "\n" }}$entry\n")?
+}
+
+const REGISTRY_TABLES: [str; 4] = [
+    "TABLE IF NOT EXISTS workspaces (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      root_path TEXT NOT NULL UNIQUE,
+      include_globs TEXT NOT NULL DEFAULT '',
+      exclude_globs TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending',
+      indexing_status TEXT NOT NULL DEFAULT 'pending',
+      index_build_owner TEXT,
+      index_lease_expires_at TEXT,
+      graph_status TEXT NOT NULL DEFAULT 'pending',
+      index_generation INTEGER NOT NULL DEFAULT 0,
+      graph_generation INTEGER NOT NULL DEFAULT 0,
+      graph_build_owner TEXT,
+      graph_build_epoch INTEGER NOT NULL DEFAULT 0,
+      graph_lease_expires_at TEXT,
+      last_indexed_at TEXT,
+      last_graph_built_at TEXT,
+      document_count INTEGER NOT NULL DEFAULT 0,
+      chunk_count INTEGER NOT NULL DEFAULT 0,
+      node_count INTEGER NOT NULL DEFAULT 0,
+      edge_count INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT,
+      pinned_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      pin_order INTEGER
+    )",
+    "UNIQUE INDEX IF NOT EXISTS idx_workspaces_root_path ON workspaces(root_path)",
+    "TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )",
+    "TABLE IF NOT EXISTS registry_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  )",
+]
+
+/// The registry for writing, created when missing.
+pub fn open_registry_write() -> Registry needs { openez.db.Sqlite, std.sys.Env, std.sys.Fs } fails { openez.Fail } {
+    let path = registry_path()
+    try { std.sys.Fs.make_dir_all(parent(path))? } catch { std.sys.IoError { kind, .. } => fail openez.Fail { message: "Cannot create ${parent(path)}: ${kind.message()}" } }
+    let db = openez.db.open_write(path)?
+    try {
+        for t in REGISTRY_TABLES { openez.db.run(db, "CREATE $t", [])? }
+        // Marks a registry that never held indexes from before graphs had generations.
+        openez.db.run(db, "INSERT OR IGNORE INTO registry_meta (key, value) VALUES ('graph_invalidation_v1', 'done')", [])?
+    } catch { openez.Fail { message } => { openez.db.close(db); fail openez.Fail { message } } }
+    Registry { db }
+}

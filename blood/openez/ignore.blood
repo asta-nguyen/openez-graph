@@ -1,0 +1,142 @@
+/// `.gitignore`-style rules: comments, `!` re-includes, a trailing `/` for folders only, and a `/`
+/// at the start or in the middle that ties the pattern to the file's own folder.
+namespace openez.ignore
+
+/// Larger `.openezignore` files are not read.
+const MAX_BYTES: u64 = 262144
+
+pub struct Rule {
+    negate: bool,
+    dir_only: bool,
+    /// Folder of the ignore file, "" for the root.
+    base: str,
+    glob: str,
+    /// The pattern has no `/`: it matches the last part of a path.
+    leaf: bool,
+    /// Literal text every match ends with.
+    tail: str,
+    nocase: bool,
+}
+
+pub fn parse(text: str, base: str, nocase: bool) -> Vec<Rule> {
+    let rules: Vec<Rule> = []
+    for raw in text.split("\n") { add(mut rules, openez.text.trim(raw), base, nocase) }
+    rules
+}
+
+fn add(mut rules: Vec<Rule>, line: str, base: str, nocase: bool) {
+    if line.is_empty() || line.starts_with("#") { return }
+    let negate = line.starts_with("!")
+    let from: u64 = if negate || line.starts_with("\\!") || line.starts_with("\\#") || line.starts_with("\\~") { 1 } else { 0 }
+    let end = line.len()
+    while end > from && line.byte(end - 1) == '/' { end = end - 1 }
+    let dir_only = end < line.len()
+    let leaf = !line[from..end].contains("/")
+    while from < end && line.byte(from) == '/' { from = from + 1 }
+    if from == end { return }
+    let body = line[from..end].clone()
+    for plain in expand(body) {
+        for glob in literal_brackets(plain, 0) {
+            rules.push(Rule { negate, dir_only, base: base.clone(), leaf, tail: literal_tail(glob), nocase, glob: glob.clone() })
+        }
+    }
+}
+
+/// `a.{b,c}` as `a.b` and `a.c`. Nested braces are left to the glob matcher.
+fn expand(glob: str) -> Vec<str> {
+    let whole: Vec<str> = [glob.clone()]
+    let open = glob.find("{") ?? return whole
+    let len = glob[open..].find("}") ?? return whole
+    let body = glob[open + 1..open + len].clone()
+    if body.contains("{") || !body.contains(",") || glob.contains("\\") { return whole }
+    let out: Vec<str> = []
+    for option in body.split(",") {
+        out.append_move(expand("${glob[..open]}$option${glob[open + len + 1..]}"))
+    }
+    out
+}
+
+/// `[slug]` also names a folder called `[slug]`, as Next.js routes are. A class with a range or any
+/// other special character is only a class.
+fn literal_brackets(glob: str, from: u64) -> Vec<str> {
+    let out: Vec<str> = [glob.clone()]
+    let open = from + (glob[from..].find("[") ?? return out)
+    let close = open + (glob[open..].find("]") ?? return out)
+    let name = glob[open + 1..close].clone()
+    let plain = openez.text.all_bytes(name) { b => b != '-' && b != '*' && b != '+' && b != '?' && b != '.' && b != '^' && b != '$' && b != '{' && b != '}' && b != '(' && b != ')' && b != '|' && b != '[' && b != '!' && b != '/' }
+    out = literal_brackets(glob, close + 1)
+    if name.is_empty() || !plain || glob[..open].ends_with("\\") { return out }
+    let escaped = "${glob[..open]}\\[$name\\]${glob[close + 1..]}"
+    out.append_move(literal_brackets(escaped, close + 3))
+    out
+}
+
+/// The text after the last character that can match more than itself. Comparing it first skips the
+/// glob for nearly every path.
+fn literal_tail(glob: str) -> str {
+    let at = glob.len()
+    while at > 0 && !"*?[]{}()!+@\\|".contains(glob[glob.floor_char_boundary(at - 1)..at]) { at = glob.floor_char_boundary(at - 1) }
+    // `**/` also matches nothing, so in `**/.env` the slash is not part of every match.
+    if at > 0 && at < glob.len() && glob.byte(at) == '/' && glob.byte(at - 1) == '*' { at = at + 1 }
+    glob[at..].clone()
+}
+
+fn small(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32 } else { b } }
+
+fn ends_with(path: str, tail: str, nocase: bool) -> bool {
+    if !nocase { return path.ends_with(tail) }
+    if tail.len() > path.len() { return false }
+    let from = path.len() - tail.len()
+    for i in 0..tail.len() { if small(path.byte(from + i)) != small(tail.byte(i)) { return false } }
+    true
+}
+
+fn Rule.matches(r: Rule, rel: str) -> bool {
+    if !ends_with(rel, r.tail, r.nocase) { return false }
+    let mode: walk.CaseMode = if r.nocase { .Insensitive } else { .Sensitive }
+    if r.leaf { return walk.glob_at_bytes(r.glob, openez.languages.base_name(rel), mode) }
+    if !walk.glob_at_bytes(r.glob, rel, mode) { return false }
+    // `dir/**` matches what is inside dir, not dir itself.
+    !(r.glob.ends_with("/**") && walk.glob_at_bytes(r.glob[..r.glob.len() - 3], rel, mode))
+}
+
+/// The answer of the last rule that matches, or `.None`.
+pub fn last_match(rules: Vec<Rule>, path: str, is_dir: bool) -> Option<bool> {
+    let i = rules.len()
+    while i > 0 {
+        i = i - 1
+        let r: view Rule = rules[i]
+        if r.dir_only && !is_dir { continue }
+        let hit = if r.base.is_empty() { r.matches(path) }
+            else { path.len() > r.base.len() && path.starts_with(r.base) && path.byte(r.base.len()) == '/' && r.matches(path[r.base.len() + 1..]) }
+        if hit { return .Some(!r.negate) }
+    }
+    .None
+}
+
+/// `<root>/.openezignore`, split into lines that skip a path and `~` lines that rank it lower.
+/// Only a regular file inside the root counts, so a cloned repository cannot point elsewhere.
+pub struct Openezignore { pub skip: Vec<Rule>, pub lower: Vec<Rule> }
+
+pub fn read(root: str) -> Openezignore needs { std.sys.Fs } {
+    let path = std.path.join(root, ".openezignore")
+    let text = try {
+        let st = std.sys.Fs.stat(path)?
+        let home = std.sys.Fs.resolve(root)?
+        let file = std.sys.Fs.resolve(path)?
+        if st.kind == .File && st.len <= MAX_BYTES && file.starts_with("$home/") {
+            std.text.from_utf8_lossy(std.sys.Fs.read(file)?)
+        } else { "" }
+    } catch { std.sys.IoError { .. } => "" }
+    split(text)
+}
+
+pub fn split(text: str) -> Openezignore {
+    let out = Openezignore { skip: [], lower: [] }
+    for raw in text.split("\n") {
+        let line = openez.text.trim(raw)
+        if line.starts_with("~") { add(mut out.lower, openez.text.trim(line[1..]), "", false) }
+        else { add(mut out.skip, line, "", false) }
+    }
+    out
+}

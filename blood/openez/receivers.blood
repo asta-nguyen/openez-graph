@@ -1,0 +1,285 @@
+/// Java and C# calls on a field, property, parameter or local: `store.save()` counts as `Store.save` when the file
+/// leaves no doubt about the class. Whatever else may give the name (a pattern variable, an inherited member, the other
+/// half of a partial class) leaves the call as written. The two languages share this: their node kinds do not clash.
+namespace openez.receivers
+
+/// One thing a name may stand for within some node.
+struct Entry {
+    /// Empty when the file does not name a plain class.
+    class: str,
+    /// The first node that can use it.
+    from: u64,
+    /// False for a pattern variable, which may not reach a call, and for a parameter of a class, which `this.x` is not.
+    sure: bool,
+}
+
+/// What a file declares, collected at its first call that needs it.
+pub struct Cache {
+    priv ready: bool,
+    /// Each declared name; its place here is its number.
+    priv names: Map<str, bool>,
+    /// By name and by the node the name holds in, see `key`.
+    priv entries: Map<u64, Vec<Entry>>,
+    /// Type parameters by the node that declares them.
+    priv generics: Map<u64, Vec<str>>,
+}
+
+pub fn Cache.new() -> Cache { Cache { ready: false, names: Map.new(), entries: Map.new(), generics: Map.new() } }
+
+fn key(name: u64, scope: u64) -> u64 { name << 32 | scope }
+
+/// `global::A.Store<K, V>` → `global::A.Store`; empty when anything but a dotted name is left.
+pub fn path(raw: str) -> str {
+    let out: str = ""
+    let depth: u64 = 0
+    for c in raw.chars() {
+        if c == '<' { depth = depth + 1 }
+        else if c == '>' { if depth > 0 { depth = depth - 1 } }
+        else if depth == 0 && c == '(' { return "" }
+        else if depth == 0 && !std.text.is_whitespace(c) { out.push_scalar(c) }
+    }
+    let from: u64 = if out.starts_with("global::") { 8 } else { 0 }
+    if from < out.len() && openez.text.is_name_start(out.byte(from)) && openez.text.name_end(out, from, false) == out.len() { out } else { "" }
+}
+
+/// The class a type names, or nothing. `var` has the class its declarator creates.
+fn class_name(t: openez.tree.Tree, n: u64, declarator: u64) -> str {
+    if n == openez.tree.NONE { return "" }
+    match t.kind(n) {
+        "type_identifier" if t.code(n) != "var" => path(t.code(n)),
+        "type_identifier" | "implicit_type" => {
+            let made = if declarator == openez.tree.NONE { declarator } else { t.child(declarator, "object_creation_expression") }
+            // `new Store() { .. }` in Java is a class of its own.
+            if made == openez.tree.NONE || t.child(made, "class_body") != openez.tree.NONE { "" } else { class_name(t, t.field(made, "type"), openez.tree.NONE) }
+        }
+        "identifier" => if openez.text.listed(" var dynamic nint nuint ", t.code(n)) { "" } else { path(t.code(n)) },
+        "scoped_type_identifier" | "qualified_name" => path(t.code(n)),
+        "alias_qualified_name" => if t.code(n).starts_with("global::") { path(t.code(n)) } else { "" },
+        "generic_type" | "generic_name" | "nullable_type" => class_name(t, t.first(n), openez.tree.NONE),
+        _ => "",
+    }
+}
+
+fn is_type_body(t: openez.tree.Tree, n: u64) -> bool {
+    match t.kind(n) {
+        "class_body" | "interface_body" | "annotation_type_body" | "enum_body" => true,
+        "declaration_list" => !t.is(t.parent(n), "namespace_declaration"),
+        _ => false,
+    }
+}
+
+/// The statements after one `case`; its locals reach the later cases too.
+fn is_case(kind: str) -> bool { kind == "switch_block_statement_group" || kind == "switch_section" }
+
+fn is_block(kind: str) -> bool { is_case(kind) || kind == "block" || kind == "constructor_body" || kind == "switch_block" || kind == "switch_body" }
+
+/// Pattern variables do not leave these.
+fn is_closed(kind: str) -> bool {
+    match kind {
+        "block" | "lambda_expression" | "class_body" | "switch_block" | "class_declaration" | "anonymous_method_expression" | "local_function_statement" | "switch_body" => true,
+        _ => false,
+    }
+}
+
+/// `name` is the node that holds the name; nothing happens when there is none.
+fn add(t: openez.tree.Tree, name: u64, scope: u64, move e: Entry, mut c: Cache) {
+    if name == openez.tree.NONE { return }
+    let id = c.names.ensure_str(t.code(name), true)
+    c.entries.push_entry(key(id, scope), e)
+}
+
+fn known(class: str, from: u64) -> Entry { Entry { class: class.clone(), from, sure: true } }
+
+/// `Store a = .., b` in Java and `variable_declaration` in C#.
+fn variables(t: openez.tree.Tree, n: u64, scope: u64, from: u64, mut c: Cache) {
+    for d in t.children(n) {
+        if t.kind(d) != "variable_declarator" { continue }
+        let class = if t.field(d, "dimensions") == openez.tree.NONE { class_name(t, t.field(n, "type"), d) } else { "" }
+        add(t, t.field(d, "name"), scope, known(class, from), mut c)
+        // `var (a, b) = pair;`
+        let several = t.child(d, "tuple_pattern")
+        if several != openez.tree.NONE { for i in t.inside(several, "identifier") { add(t, i, scope, known("", from), mut c) } }
+    }
+}
+
+/// The variables `n` declares hold after their statement, in the block around it.
+fn locals(t: openez.tree.Tree, n: u64, statement: u64, mut c: Cache) {
+    let p = t.parent(statement)
+    while p != openez.tree.NONE && is_block(t.kind(p)) {
+        variables(t, n, p, t.end(statement), mut c)
+        if !is_case(t.kind(p)) { return }
+        p = t.parent(p)
+    }
+}
+
+fn parameters(t: openez.tree.Tree, n: u64, mut c: Cache) {
+    let p = t.parent(n)
+    // `record Point(int x)`, `class Shop(Store store)`: these are known in the whole body.
+    let body = t.pick(p) { k => k == "class_body" || k == "declaration_list" }
+    let scope = if body == openez.tree.NONE { p } else { body }
+    let from: u64 = if body == openez.tree.NONE { t.end(n) } else { 0 }
+    let sure = body == openez.tree.NONE || t.kind(p) == "record_declaration"
+    if t.kind(n) == "implicit_parameter" { add(t, n, scope, known("", from), mut c) }
+    for k in t.children(n) {
+        let name = k
+        let class: str = ""
+        match t.kind(k) {
+            "formal_parameter" | "parameter" => {
+                name = t.field(k, "name")
+                if t.field(k, "dimensions") == openez.tree.NONE { class = class_name(t, t.field(k, "type"), openez.tree.NONE) }
+            }
+            "spread_parameter" => {
+                let d = t.child(k, "variable_declarator")
+                name = if d == openez.tree.NONE { d } else { t.field(d, "name") }
+            }
+            // `params Item[] items` stands in the list itself, its type too.
+            "identifier" if t.role(k) != "type" => {}
+            _ => continue,
+        }
+        add(t, name, scope, Entry { class, from, sure }, mut c)
+    }
+}
+
+/// A variable a pattern binds: it may hold from the end of `whole` up to the end of the closest closed node or member.
+fn pattern(t: openez.tree.Tree, name: u64, whole: u64, class: str, mut c: Cache) {
+    let s = whole
+    while !is_closed(t.kind(s)) {
+        if is_case(t.kind(s)) { add(t, name, s, Entry { class: class.clone(), from: t.end(whole), sure: false }, mut c) }
+        let p = t.parent(s)
+        if p == openez.tree.NONE || is_type_body(t, p) || t.kind(p) == "enum_body_declarations" { break }
+        s = p
+    }
+    add(t, name, s, Entry { class: class.clone(), from: t.end(whole), sure: false }, mut c)
+}
+
+fn collect(t: openez.tree.Tree, mut c: Cache) {
+    c.ready = true
+    let none = openez.tree.NONE
+    for n in 1..t.len() {
+        if !t.named(n) { continue }
+        let p = t.parent(n)
+        match t.kind(n) {
+            "field_declaration" | "constant_declaration" => variables(t, n, if t.kind(p) == "enum_body_declarations" { t.parent(p) } else { p }, 0, mut c),
+            "enum_constant" => add(t, t.field(n, "name"), p, known("", 0), mut c),
+            "declaration_list" => for m in t.children(n) {
+                let class = if t.kind(m) == "property_declaration" { class_name(t, t.field(m, "type"), none) } else { "" }
+                add(t, t.field(m, "name"), n, known(class, 0), mut c)
+            },
+            "local_variable_declaration" => if t.role(n) == "init" { variables(t, n, p, 0, mut c) } else { locals(t, n, n, mut c) },
+            "variable_declaration" => match t.kind(p) {
+                "field_declaration" | "event_field_declaration" => variables(t, n, t.parent(p), 0, mut c),
+                "local_declaration_statement" => locals(t, n, p, mut c),
+                _ => variables(t, n, p, t.end(n), mut c),
+            },
+            "formal_parameters" | "inferred_parameters" | "parameter_list" | "bracketed_parameter_list" | "implicit_parameter" => parameters(t, n, mut c),
+            "lambda_expression" => {
+                let one = t.field(n, "parameters")
+                if t.is(one, "identifier") { add(t, one, n, known("", 0), mut c) }
+            }
+            "enhanced_for_statement" | "foreach_statement" => {
+                let body = t.field(n, "body")
+                if body == none { continue }
+                let name = t.field(n, if t.kind(n) == "foreach_statement" { "left" } else { "name" })
+                let class = if t.field(n, "dimensions") == none { class_name(t, t.field(n, "type"), none) } else { "" }
+                if t.is(name, "identifier") { add(t, name, body, known(class, 0), mut c) }
+                else if name != none { for i in t.inside(name, "identifier") { add(t, i, body, known("", 0), mut c) } }
+            }
+            "resource_specification" => for r in t.children(n) {
+                for scope in [n, t.field(p, "body")] { add(t, t.field(r, "name"), scope, known(class_name(t, t.field(r, "type"), r), 0), mut c) }
+            },
+            "catch_declaration" => add(t, t.field(n, "name"), p, known(class_name(t, t.field(n, "type"), none), 0), mut c),
+            "catch_formal_parameter" => {
+                let of = t.child(n, "catch_type")
+                let types: Vec<u64> = if of == none { [] } else { t.children(of) }
+                add(t, t.field(n, "name"), p, known(if types.len() == 1 { class_name(t, types[0], none) } else { "" }, 0), mut c)
+            }
+            "type_parameter" => {
+                let name = t.pick(n) { k => k == "type_identifier" || k == "identifier" }
+                if name != none { c.generics.push_entry(t.parent(p), t.code(name).to_owned()) }
+            }
+            "instanceof_expression" => pattern(t, t.field(n, "name"), n, class_name(t, t.field(n, "right"), none), mut c),
+            "type_pattern" | "record_pattern_component" => {
+                let parts = t.children(n)
+                let name = none
+                for k in parts { if t.kind(k) == "identifier" { name = k } }
+                // openez does not see these variables before the end of their `instanceof` or `case`.
+                let whole = t.around(n) { k => k == "instanceof_expression" || k == "switch_label" }
+                if whole != none { pattern(t, name, whole, if parts.len() == 2 { class_name(t, parts[0], none) } else { "" }, mut c) }
+            }
+            "declaration_expression" | "declaration_pattern" | "recursive_pattern" => pattern(t, t.field(n, "name"), n, class_name(t, t.field(n, "type"), none), mut c),
+            "var_pattern" | "tuple_pattern" | "parenthesized_variable_designation" | "from_clause" | "let_clause" | "join_clause" | "join_into_clause" | "query_continuation" => {
+                for k in t.children(n) { if t.kind(k) == "identifier" { pattern(t, k, n, "", mut c) } }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The type can have members this file does not show.
+fn may_inherit(t: openez.tree.Tree, n: u64) -> bool {
+    let kind = t.kind(n)
+    if kind == "object_creation_expression" || kind == "enum_constant" || (kind == "interface_declaration" && t.child(n, "declaration_list") != openez.tree.NONE) { return true }
+    for k in t.children(n) {
+        match t.kind(k) {
+            "superclass" | "super_interfaces" | "extends_interfaces" | "base_list" => return true,
+            "modifier" if t.code(k) == "partial" => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The class of `name` at `call`, or nothing when it is not certain. `own` is for `this.name`, which is always a member.
+fn class_of(t: openez.tree.Tree, call: u64, name: str, own: bool, c: Cache) -> str {
+    let .Some(id) = c.names.index_of_str_opt(name) else { return "" }
+    let none: Vec<Entry> = []
+    let found: Vec<str> = []
+    let maybe: Vec<str> = []
+    let in_function = false
+    let at = call
+    while found.is_empty() {
+        at = t.parent(at)
+        if at == openez.tree.NONE { return "" }
+        let kind = t.kind(at)
+        let body = is_type_body(t, at)
+        if own && !body { continue }
+        // A setter's own `value`.
+        if kind == "accessor_declaration" && name == "value" { return "" }
+        let block = is_block(kind)
+        for e in (c.entries.get_view(key(id, at)) ?? none).view_of() {
+            // A local function may run after a variable declared below it.
+            if e.from > call { if block && in_function { maybe.push(e.class.clone()) } }
+            else if e.sure || (body && !own) {
+                if block { found.clear() }
+                found.push(e.class.clone())
+            } else if !body { maybe.push(e.class.clone()) }
+        }
+        if found.is_empty() && body && (own || may_inherit(t, t.parent(at))) { return "" }
+        if kind == "local_function_statement" { in_function = true }
+    }
+    let class = found[0].clone()
+    for other in found { if other != class { return "" } }
+    for other in maybe { if other != class { return "" } }
+    let first = class.replace("global::", "")
+    first = first[..first.find(".") ?? first.len()].clone()
+    let p = t.parent(call)
+    while p != openez.tree.NONE {
+        if c.generics.get_view(p) is .Some(names) && names.contains(first) { return "" }
+        if p < at {
+            for e in (c.entries.get_view(key(id, p)) ?? none).view_of() { if !e.sure && e.from > at && e.from <= call && e.class != class { return "" } }
+        }
+        p = t.parent(p)
+    }
+    class
+}
+
+/// `store.save` or `this.store.save` → `Store.save`.
+pub fn typed(t: openez.tree.Tree, n: u64, name: str, mut c: Cache) -> Option<str> {
+    let parts = name.split(".")
+    let own = parts.len() == 3 && parts[0] == "this"
+    // `base` is C#'s own word; openez 1.11 passes over it in Java too.
+    if (parts.len() != 2 && !own) || parts[0] == "base" { return .None }
+    if !c.ready { collect(t, mut c) }
+    let class = class_of(t, n, parts[parts.len() - 2], own, c)
+    if class.is_empty() { .None } else { .Some("$class.${parts[parts.len() - 1]}") }
+}

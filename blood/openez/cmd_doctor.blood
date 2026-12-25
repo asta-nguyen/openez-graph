@@ -1,0 +1,159 @@
+/// `openez doctor`: checks the install, this project's index and what setup wrote for each agent.
+/// It changes nothing.
+namespace openez.cmd_doctor
+
+struct Check { section: str, level: str, message: str, fix: str, agent: str }
+
+struct Report { checks: Vec<Check> }
+
+fn Report.add(mut r: Report, section: str, level: str, message: str, fix: str = "", agent: str = "") {
+    r.checks.push(Check { section: section.clone(), level: level.clone(), message: message.clone(), fix: fix.clone(), agent: agent.clone() })
+}
+
+/// Whether a command names a file, by its path or in a folder of PATH.
+fn exists(command: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if command.contains("/") { return openez.workspace.real(command) is .Some(_) }
+    for dir in (std.sys.Env.var("PATH") ?? "").split(":") {
+        if !dir.is_empty() && openez.workspace.real(std.path.join(dir, command)) is .Some(_) { return true }
+    }
+    false
+}
+
+fn quoted_paths(command: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = command.split("\"")
+    let i: u64 = 1
+    while i + 1 < parts.len() { if !parts[i].is_empty() { out.push(parts[i].clone()) }; i = i + 2 }
+    out
+}
+
+fn agent(mut r: Report, a: openez.agents.Agent, project: Option<str>, expected: Vec<str>) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let disk = openez.plan.Plan {}
+    let before = r.checks.len()
+    let set_up: Option<(str, Vec<str>)> = .None
+    let here = if project is .Some(p) { " $p" } else { "" }
+    for place in a.places {
+        let file = openez.plan.shown(place.path)
+        match openez.agents.read_entry(disk, place) {
+            .Unreadable { why } => r.add("agents", "fail", "${a.name}: $why", "", a.id),
+            .Present { line } => if place.old {
+                r.add("agents", "warn", "${a.name}: an old OpenEZ entry is left in $file", "openez setup ${a.id} (moves it to the current location)", a.id)
+            } else if set_up is .None { set_up = .Some((file, line.clone())) },
+            .Absent => {},
+        }
+    }
+    let .Some((file, line)) = set_up else { return r.checks.len() > before }
+    if line.is_empty() {
+        r.add("agents", "fail", "${a.name}: the MCP entry in $file has no command", "openez setup ${a.id}", a.id)
+    } else if !exists(line[0]) || line.len() > 1 && line[1].contains("/") && !exists(line[1]) {
+        r.add("agents", "fail", "${a.name}: the MCP entry in $file starts a program that is gone (${std.text.join(line[..std.num.min(line.len(), 2)].to_vec(), " ")})", "openez setup ${a.id}", a.id)
+    } else if line != expected {
+        r.add("agents", "warn", "${a.name}: the MCP entry in $file starts another openez (${std.text.join(line, " ")})", "openez setup ${a.id} (to use this one: ${std.text.join(expected, " ")})", a.id)
+    } else { r.add("agents", "ok", "${a.name}: MCP server set up in $file", "", a.id) }
+    if !exists(a.command) { r.add("agents", "warn", "${a.name}: '${a.command}' is not on PATH", "", a.id) }
+    if project is .Some(p) {
+        let rules = std.path.join(p, a.rules)
+        if !openez.agents.has_rules(disk, rules) { r.add("agents", "warn", "${a.name}: $rules has no OpenEZ block", "openez setup ${a.id} $p", a.id) }
+    }
+    for h in a.hooks {
+        let shown = openez.plan.shown(h.path)
+        let found = try { openez.agents.read_hooks(disk, h)? } catch { openez.Fail { message } => { r.add("agents", "fail", "${a.name}: $message", "", a.id); continue } }
+        if found.is_empty() { r.add("agents", "warn", "${a.name}: no OpenEZ hook in $shown", "openez setup ${a.id}$here", a.id); continue }
+        let gone: Vec<str> = []
+        for c in found { for path in quoted_paths(c) { if openez.workspace.real(path) is .None { openez.text.push_new(mut gone, path.clone()) } } }
+        if !gone.is_empty() { r.add("agents", "fail", "${a.name}: the hook in $shown runs a file that is gone (${std.text.join(gone, ", ")})", "openez setup ${a.id}$here", a.id) }
+    }
+    true
+}
+
+fn index(mut r: Report, target: str, project: Option<str>) needs { openez.db.Sqlite, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { openez.Fail } {
+    let file = openez.plan.shown(openez.workspace.registry_path())
+    let .Some(reg) = openez.workspace.open_registry()? else {
+        r.add("index", "info", "no registry yet at $file: no project is registered", "openez init <path>, or openez setup <agent> in a Git project")
+        return
+    }
+    defer openez.db.close(reg.db)
+    let n = openez.registry.all(reg)?.len()
+    r.add("index", "ok", "registry: $file ($n project${if n == 1 { "" } else { "s" }})")
+    let .Some(w) = openez.workspace.find(reg, target)? else {
+        r.add("index", "warn", "$target is not inside a registered project", "openez init ${project ?? target.clone()}")
+        return
+    }
+    r.add("index", "ok", "project: '${w.name}' at ${w.root}")
+    if openez.registry.by_id(reg, w.id)? is .Some(e) && (e.indexing == "failed" || !e.last_error.is_empty()) {
+        r.add("index", "warn", "last indexing failed: ${if e.last_error.is_empty() { "unknown error" } else { e.last_error }}", "openez index ${w.root}")
+    }
+    let path = std.path.join(w.root, ".openez/index.sqlite")
+    let .Some(b) = openez.release.built(w.root, openez.index.VERSION) else {
+        r.add("index", "warn", "no index at $path yet", "openez index ${w.root} (agents also index it on first start)")
+        return
+    }
+    if b.stale { r.add("index", "warn", "index last updated by ${b.by}", "openez reindex ${w.root} for a full rebuild with this version (an agent session or openez index only updates changed files)") }
+    else { r.add("index", "ok", "index: $path${if b.known { " (last updated by ${b.by})" } else { "" }}") }
+}
+
+pub fn run(args: [str]) -> u8 needs { openez.db.Sqlite, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let a = match openez.command.read("doctor", args) { .Ok(a) => a, .Err(status) => return status }
+    let ids = try { openez.cmd_setup.chosen(a.words)? } catch { openez.Fail { message } => return openez.command.refuse(false, "error", message) }
+    let r = Report { checks: [] }
+    let here = openez.install.here()
+    r.add("openez", "ok", "openez ${openez.index.VERSION} (${here.described()}): ${openez.plan.shown(here.location)}")
+    match openez.release.check("3") {
+        .Outdated { latest, command } => r.add("openez", "warn", "openez $latest is available (you have ${openez.index.VERSION})", command),
+        .Current { latest } => r.add("openez", "ok", "up to date (latest release: $latest)"),
+        .Unknown => r.add("openez", "info", "could not look up the latest release (offline?); tried at most once a day"),
+        .Off { why } => r.add("openez", "info", "new-version check off: $why"),
+    }
+    r.add("openez", "ok", "runtime: standalone executable")
+    let expected: Vec<str> = [here.location.clone(), "serve", "--mcp"]
+    r.add("openez", "ok", "MCP server command: ${std.text.join(expected, " ")}")
+
+    let target = openez.workspace.absolute(if a.has("--path") { a.text("--path") } else { "." })
+    let project: Option<str> = if openez.workspace.real(target) is .Some(_) { .Some(openez.cmd_setup.repository(target) ?? target.clone()) } else { .None }
+    try { index(mut r, target, project)? } catch { openez.Fail { message } => r.add("index", "fail", "registry ${openez.plan.shown(openez.workspace.registry_path())} could not be read: $message") }
+    let absent: Vec<str> = []
+    for id in ids { if !agent(mut r, openez.agents.agent(id, project), project, expected) { absent.push(id.clone()) } }
+    if !absent.is_empty() { r.add("agents", "info", "not set up: ${std.text.join(absent, ", ")}") }
+
+    let (failed, warned): (u64, u64) = (0, 0)
+    for c in r.checks { if c.level == "fail" { failed = failed + 1 } else if c.level == "warn" { warned = warned + 1 } }
+    if a.has("--json") { print_json(r, failed == 0) } else { print_text(r, failed, warned) }
+    if failed == 0 { 0 } else { 1 }
+}
+
+fn print_json(r: Report, ok: bool) needs { std.sys.Stdio } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_bool("ok", ok)
+    w.key("checks")
+    w.begin_array()
+    for c in r.checks {
+        w.begin_object()
+        w.field_str("section", c.section)
+        if !c.agent.is_empty() { w.field_str("agent", c.agent) }
+        w.field_str("level", c.level)
+        w.field_str("message", c.message)
+        if !c.fix.is_empty() { w.field_str("fix", c.fix) }
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    openez.command.print(openez.json.pretty(w))
+}
+
+fn print_text(r: Report, failed: u64, warned: u64) needs { std.sys.Stdio } {
+    for (section, title) in [("openez", "OpenEZ"), ("index", "Index"), ("agents", "Agents")] {
+        let any = false
+        for c in r.checks {
+            if c.section != section { continue }
+            if !any { openez.command.print(title); any = true }
+            openez.command.print("  ${match c.level { "ok" => "✓", "warn" => "!", "fail" => "✗", _ => "-" }} ${c.message}")
+            if !c.fix.is_empty() && c.level != "ok" { openez.command.print("      fix: ${c.fix}") }
+        }
+        if any { openez.command.print("") }
+    }
+    let said: Vec<str> = []
+    if failed > 0 { said.push("$failed problem${if failed == 1 { "" } else { "s" }}") }
+    if warned > 0 { said.push("$warned warning${if warned == 1 { "" } else { "s" }}") }
+    openez.command.print(if said.is_empty() { "Everything looks fine." } else { "${std.text.join(said, ", ")}." })
+}

@@ -1,0 +1,275 @@
+/// Source code as a syntax tree. The C tree-sitter library parses; its tree is then copied into one
+/// flat list in document order, so everything after that is plain Blood over positions.
+namespace openez.tree
+
+@repr(transparent)
+@derive(Copy)
+struct Handle { priv raw: u64 }
+
+@repr(C)
+@derive(Copy)
+struct CNode { c0: u32, c1: u32, c2: u32, c3: u32, id: u64, tree: u64 }
+
+@repr(C)
+@derive(Copy)
+struct Cursor { tree: u64, id: u64, c0: u32, c1: u32, c2: u32 }
+
+pub shareable extern service Ts {
+    fn parser_new() -> Handle = "ts_parser_new";
+    fn parser_delete(p: Handle) = "ts_parser_delete";
+    fn set_language(p: Handle, lang: Handle) -> bool = "ts_parser_set_language";
+    fn parse(p: Handle, old: u64, @ptr src: [u8], len: u32) -> Handle = "ts_parser_parse_string";
+    fn parse_as(p: Handle, old: u64, @ptr src: [u8], len: u32, encoding: u32) -> Handle = "ts_parser_parse_string_encoding";
+    fn tree_delete(t: Handle) = "ts_tree_delete";
+    fn root(t: Handle) -> CNode = "ts_tree_root_node";
+    fn has_error(move n: CNode) -> bool = "ts_node_has_error";
+    fn symbol(move n: CNode) -> u16 = "ts_node_symbol";
+    fn is_named(move n: CNode) -> bool = "ts_node_is_named";
+    fn start_byte(move n: CNode) -> u32 = "ts_node_start_byte";
+    fn end_byte(move n: CNode) -> u32 = "ts_node_end_byte";
+    fn cursor_new(move n: CNode) -> Cursor = "ts_tree_cursor_new";
+    fn cursor_delete(mut c: Cursor) = "ts_tree_cursor_delete";
+    fn cursor_node(c: Cursor) -> CNode = "ts_tree_cursor_current_node";
+    fn cursor_field(c: Cursor) -> u16 = "ts_tree_cursor_current_field_id";
+    fn cursor_child(mut c: Cursor) -> bool = "ts_tree_cursor_goto_first_child";
+    fn cursor_next(mut c: Cursor) -> bool = "ts_tree_cursor_goto_next_sibling";
+    fn cursor_parent(mut c: Cursor) -> bool = "ts_tree_cursor_goto_parent";
+    fn symbol_count(lang: Handle) -> u32 = "ts_language_symbol_count";
+    fn symbol_name(lang: Handle, s: u16) -> std.ffi.CStr = "ts_language_symbol_name";
+    fn field_count(lang: Handle) -> u32 = "ts_language_field_count";
+    fn field_name(lang: Handle, f: u16) -> std.ffi.CStr = "ts_language_field_name_for_id";
+    fn c() -> Handle = "tree_sitter_c";
+    fn cpp() -> Handle = "tree_sitter_cpp";
+    fn csharp() -> Handle = "tree_sitter_c_sharp";
+    fn dart() -> Handle = "tree_sitter_dart";
+    fn go() -> Handle = "tree_sitter_go";
+    fn java() -> Handle = "tree_sitter_java";
+    fn kotlin() -> Handle = "tree_sitter_kotlin";
+    fn php() -> Handle = "tree_sitter_php";
+    fn python() -> Handle = "tree_sitter_python";
+    fn ruby() -> Handle = "tree_sitter_ruby";
+    fn rust() -> Handle = "tree_sitter_rust";
+    fn swift() -> Handle = "tree_sitter_swift";
+    fn javascript() -> Handle = "tree_sitter_javascript";
+    fn tsx() -> Handle = "tree_sitter_tsx";
+    fn typescript() -> Handle = "tree_sitter_typescript";
+    fn zig() -> Handle = "tree_sitter_zig";
+}
+
+/// No node: the answer when a node has no such parent, child or sibling.
+pub const NONE: u64 = 0xFFFFFFFF
+
+/// The kind the parser gives to text it could not read.
+const ERROR_SYMBOL: u16 = 65535
+
+@derive(Copy)
+struct Node { from: u32, to: u32, parent: u32, end: u32, symbol: u16, field: u16, named: bool }
+
+/// A parsed file. A node is its place in document order: 0 is the root, and the nodes inside `n`
+/// are `n + 1..t.end(n)`.
+pub struct Tree {
+    pub text: str,
+    /// Some part of the file could not be read.
+    pub broken: bool,
+    priv nodes: Vec<Node>,
+    priv kinds: Vec<str>,
+    priv fields: Vec<str>,
+    priv lines: Vec<u64>,
+}
+
+fn grammar(language: str) -> Option<Handle> needs { Ts } {
+    .Some(match language {
+        "c" => Ts.c(), "cpp" => Ts.cpp(), "csharp" => Ts.csharp(), "dart" => Ts.dart(), "go" => Ts.go(), "java" => Ts.java(),
+        "kotlin" => Ts.kotlin(), "php" => Ts.php(), "python" => Ts.python(), "ruby" => Ts.ruby(), "rust" => Ts.rust(),
+        "swift" => Ts.swift(), "javascript" => Ts.javascript(), "tsx" => Ts.tsx(), "typescript" => Ts.typescript(), "zig" => Ts.zig(), _ => return .None,
+    })
+}
+
+/// `TSInputEncodingUTF16LE`
+const UTF16: u32 = 1
+
+/// `s` as UTF-16, and where in `s` each unit starts, its end included.
+fn widened(s: str) -> (Vec<u8>, Vec<u32>) {
+    let out: Vec<u8> = []
+    let at: Vec<u32> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        let pair = d.c > 0xFFFF
+        let unit: u32 = if pair { 0xD800 + ((d.c - 0x10000) >> 10) } else { d.c }
+        out.push((unit & 0xFF).to_u8()); out.push((unit >> 8).to_u8()); at.push(i.to_u32())
+        if pair {
+            let low: u32 = 0xDC00 + ((d.c - 0x10000) & 0x3FF)
+            out.push((low & 0xFF).to_u8()); out.push((low >> 8).to_u8()); at.push(i.to_u32())
+        }
+        i = i + d.len
+    }
+    at.push(i.to_u32())
+    (out, at)
+}
+
+/// Parses `code`, which stands for `text`: the same length, with parts blanked for some languages. `wide` hands
+/// the text over as UTF-16: where code cannot be read, the parser weighs what to skip by its size in bytes, and
+/// openez 1.11 reads the languages without a native parser that way.
+pub fn parse(language: str, code: str, text: str, wide: bool = false) -> Option<Tree> needs { Ts } {
+    let .Some(lang) = grammar(language) else { return .None }
+    let parser = Ts.parser_new()
+    if !Ts.set_language(parser, lang) { Ts.parser_delete(parser); return .None }
+    let (units, at) = widened(if wide { code } else { "" })
+    let raw = if wide { Ts.parse_as(parser, 0, units, units.len().to_u32(), UTF16) } else { Ts.parse(parser, 0, code, code.len().to_u32()) }
+    let root = Ts.root(raw)
+    let t = Tree { text: text.clone(), broken: Ts.has_error(root), nodes: [], kinds: [], fields: [], lines: [0] }
+    for i in 0..Ts.symbol_count(lang) { t.kinds.push(Ts.symbol_name(lang, i.to_u16()).to_str() ?? "") }
+    t.fields.push("")
+    for i in 1..=Ts.field_count(lang) { t.fields.push(Ts.field_name(lang, i.to_u16()).to_str() ?? "") }
+    copy(mut t, root)
+    if wide { for i in 0..t.nodes.len() { t.nodes[i].from = at[t.nodes[i].from.to_u64() / 2]; t.nodes[i].to = at[t.nodes[i].to.to_u64() / 2] } }
+    Ts.tree_delete(raw)
+    Ts.parser_delete(parser)
+    let b = openez.text.as_bytes(text)
+    for i in 0..b.len() { if b[i] == '\n' { t.lines.push(i + 1) } }
+    .Some(t)
+}
+
+fn copy(mut t: Tree, root: CNode) needs { Ts } {
+    let c = Ts.cursor_new(root)
+    let open: Vec<u64> = []
+    while true {
+        let n = Ts.cursor_node(c)
+        let here = t.nodes.len()
+        t.nodes.push(Node {
+            from: Ts.start_byte(n), to: Ts.end_byte(n), parent: if open.is_empty() { NONE.to_u32() } else { open[open.len() - 1].to_u32() }, end: 0,
+            symbol: Ts.symbol(n), field: Ts.cursor_field(c), named: Ts.is_named(n),
+        })
+        if Ts.cursor_child(mut c) { open.push(here); continue }
+        t.nodes[here].end = here.to_u32() + 1
+        while !Ts.cursor_next(mut c) {
+            if open.is_empty() { Ts.cursor_delete(mut c); return }
+            let p = open.pop() ?? 0
+            let _ = Ts.cursor_parent(mut c)
+            t.nodes[p].end = t.nodes.len().to_u32()
+        }
+    }
+}
+
+pub fn Tree.len(t: Tree) -> u64 { t.nodes.len() }
+
+pub fn Tree.kind(t: Tree, n: u64) -> view str {
+    let s = t.nodes[n].symbol
+    if s == ERROR_SYMBOL { t.fields[0] } else { t.kinds[s.to_u64()] }
+}
+
+/// True when `n` is a node of this kind; `NONE` has no kind.
+pub fn Tree.is(t: Tree, n: u64, kind: str) -> bool { n != NONE && t.kind(n) == kind }
+
+pub fn Tree.named(t: Tree, n: u64) -> bool { t.nodes[n].named }
+pub fn Tree.from(t: Tree, n: u64) -> u64 { t.nodes[n].from.to_u64() }
+pub fn Tree.to(t: Tree, n: u64) -> u64 { t.nodes[n].to.to_u64() }
+pub fn Tree.end(t: Tree, n: u64) -> u64 { t.nodes[n].end.to_u64() }
+pub fn Tree.parent(t: Tree, n: u64) -> u64 { t.nodes[n].parent.to_u64() }
+
+/// The source text of `n`, which must be a node.
+pub fn Tree.code(t: Tree, n: u64) -> view str { t.text[t.from(n)..t.to(n)] }
+
+/// The name of the field `n` fills in its parent, or nothing.
+pub fn Tree.role(t: Tree, n: u64) -> view str { t.fields[t.nodes[n].field.to_u64()] }
+
+/// The line `at` is on, counted from 1.
+pub fn Tree.line(t: Tree, at: u64) -> u64 {
+    let low: u64 = 0
+    let high = t.lines.len()
+    while high - low > 1 {
+        let mid = (low + high) / 2
+        if t.lines[mid] <= at { low = mid } else { high = mid }
+    }
+    low + 1
+}
+
+pub fn Tree.first_line(t: Tree, n: u64) -> u64 { t.line(t.from(n)) }
+pub fn Tree.last_line(t: Tree, n: u64) -> u64 { t.line(t.to(n)) }
+pub fn Tree.line_count(t: Tree) -> u64 { t.lines.len() }
+
+/// The first child filling `field`, or `NONE`.
+pub fn Tree.field(t: Tree, n: u64, field: str) -> u64 {
+    let c = n + 1
+    let end = t.end(n)
+    while c < end {
+        if t.nodes[c].field != 0 && t.role(c) == field { return c }
+        c = t.end(c)
+    }
+    NONE
+}
+
+/// All children, brackets and keywords included.
+pub fn Tree.parts(t: Tree, n: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let c = n + 1
+    let end = t.end(n)
+    while c < end { out.push(c); c = t.end(c) }
+    out
+}
+
+/// The named children.
+pub fn Tree.children(t: Tree, n: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let c = n + 1
+    let end = t.end(n)
+    while c < end { if t.nodes[c].named { out.push(c) }; c = t.end(c) }
+    out
+}
+
+/// The first named child, or `NONE`.
+pub fn Tree.first(t: Tree, n: u64) -> u64 { t.pick(n) { _ => true } }
+
+/// The first named child whose kind `ok` accepts, or `NONE`.
+pub fn Tree.pick(t: Tree, n: u64, ok: |view str| -> bool from {}) -> u64 {
+    let c = n + 1
+    let end = t.end(n)
+    while c < end { if t.nodes[c].named && ok(t.kind(c)) { return c }; c = t.end(c) }
+    NONE
+}
+
+/// The first named child of one kind, or `NONE`.
+pub fn Tree.child(t: Tree, n: u64, kind: str) -> u64 { t.pick(n) { k => k == kind } }
+
+/// The named sibling before `n`, or `NONE`.
+pub fn Tree.before(t: Tree, n: u64) -> u64 {
+    let p = t.parent(n)
+    if p == NONE { return NONE }
+    let c = n
+    while c > p + 1 {
+        // The node just before a child is the last one inside the child before it.
+        c = c - 1
+        while t.parent(c) != p { c = t.parent(c) }
+        if t.nodes[c].named { return c }
+    }
+    NONE
+}
+
+/// The named sibling after `n`, or `NONE`.
+pub fn Tree.after(t: Tree, n: u64) -> u64 {
+    let p = t.parent(n)
+    if p == NONE { return NONE }
+    let c = t.end(n)
+    while c < t.end(p) { if t.nodes[c].named { return c }; c = t.end(c) }
+    NONE
+}
+
+/// The nearest node around `n` whose kind `ok` accepts, or `NONE`.
+pub fn Tree.around(t: Tree, n: u64, ok: |view str| -> bool from {}) -> u64 {
+    let p = t.parent(n)
+    while p != NONE && !ok(t.kind(p)) { p = t.parent(p) }
+    p
+}
+
+/// Named nodes inside `n` of one kind, in document order.
+pub fn Tree.inside(t: Tree, n: u64, kind: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in n + 1..t.end(n) { if t.nodes[i].named && t.kind(i) == kind { out.push(i) } }
+    out
+}
+
+pub fn Tree.kind_count(t: Tree) -> u64 { t.kinds.len() }
+pub fn Tree.kind_name(t: Tree, i: u64) -> view str { t.kinds[i] }
+/// Which of the kinds `n` is; past the last one for text that could not be read.
+pub fn Tree.symbol(t: Tree, n: u64) -> u64 { t.nodes[n].symbol.to_u64() }

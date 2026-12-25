@@ -1,0 +1,244 @@
+/// Zig, PHP, Kotlin, Swift, C and Dart: a call reaches a symbol only when a single one in the
+/// workspace fits what the call says.
+namespace openez.resolve_unique
+
+struct Place { file: u64, symbol: u64 }
+
+pub struct Resolver {
+    /// Symbols by full name, and by the last part of it.
+    by_name: Map<str, Vec<Place>>,
+    by_last: Map<str, Vec<Place>>,
+    /// `<language> <name>` of every type.
+    types: Set<str>,
+    dart: Dart,
+}
+
+const LANGUAGES: str = " zig php kotlin swift c cpp dart "
+const FUNCTIONS: str = " function method constructor init "
+const METHODS: str = " method constructor init "
+const TYPES: str = " class struct enum union interface protocol object trait mixin extension typealias "
+/// A type is called to make a value of it.
+const CALLABLE: str = " function method constructor init class struct enum union interface protocol object trait mixin typealias "
+
+/// Receivers that mean the type around the call.
+fn own_names(language: str) -> str {
+    match language { "zig" => " self Self @This() ", "php" => " this self static ", "kotlin" | "dart" => " this ", "swift" => " self Self ", _ => "" }
+}
+
+/// Receivers that are always code from outside the workspace.
+fn outside(language: str) -> str { match language { "zig" => " std builtin ", "php" => " parent ", "kotlin" | "swift" | "dart" => " super ", _ => "" } }
+
+/// Library functions called everywhere: such a call reaches only a function of its own file.
+fn builtins(language: str) -> str {
+    match language {
+        "php" => " array_map count explode implode in_array isset sprintf strlen ",
+        "kotlin" => " TODO also apply arrayOf assert buildList buildMap buildString check checkNotNull emptyList emptyMap error lazy let listOf mapOf maxOf minOf mutableListOf mutableMapOf print println repeat require requireNotNull run setOf with ",
+        "swift" => " abs assert debugPrint fatalError max min precondition print stride zip ",
+        "c" => " free malloc memcpy memset printf strlen ",
+        "dart" => " identical print ",
+        _ => "",
+    }
+}
+
+/// Method names so common on library types that a call through a variable says nothing.
+const COMMON: str = " add addAll append apply clear close contains count equals filter find first forEach get has hashCode init insert isEmpty join keys last length let map pop print println push put read reduce remove run set size sort split toString trim values write "
+
+pub fn new(files: openez.resolve.Files) -> Resolver needs { std.sys.Fs } {
+    let r = Resolver { by_name: Map.new(), by_last: Map.new(), types: Set.new(), dart: Dart { imports: Map.new(), exports: Map.new(), visible: Map.new(), roots: Map.new() } }
+    for i in 0..files.list.len() {
+        let language = files.list[i].language
+        if !openez.text.listed(LANGUAGES, language) { continue }
+        for k in 0..files.list[i].code.symbols.len() {
+            let s = files.list[i].code.symbols[k]
+            let last = openez.resolve.after(s.name, "::")
+            if openez.text.listed(TYPES, s.kind) { let _ = r.types.insert("$language $last") }
+            // A Swift extension only adds to a type declared elsewhere.
+            if s.kind == "test" || s.kind == "extension" { continue }
+            r.by_name.push_entry(s.name.clone(), Place { file: i, symbol: k })
+            r.by_last.push_entry(last, Place { file: i, symbol: k })
+        }
+    }
+    r
+}
+
+/// `$this->a->b` → `this`, `a`, `b`
+fn parts(callee: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in callee.replace("::", ".").replace("->", ".").split(".") {
+        let to = p.len()
+        while to > 0 && (p.byte(to - 1) == '!' || p.byte(to - 1) == '?') { to = to - 1 }
+        let from = p.skip_bytes(0) { b => b == '$' }
+        if to > from { out.push(p[from..to].clone()) }
+    }
+    out
+}
+
+/// The symbols of `list` a call in file `from` can reach, each once. C also calls functions that
+/// headers read as C++ declare. In Dart a name has to be imported when `named`.
+fn reachable(mut dart: Dart, files: openez.resolve.Files, from: u64, list: Option<Vec<Place>>, kinds: str, named: bool) -> Vec<openez.resolve.Target> needs { std.sys.Fs } {
+    let out: Vec<openez.resolve.Target> = []
+    let language = files.list[from].language
+    let .Some(places) = list else { return [] }
+    for p in places {
+        let f = files.list[p.file]
+        let s = f.code.symbols[p.symbol]
+        if (f.language != language && !(language == "c" && f.language == "cpp")) || !openez.text.listed(kinds, s.kind) { continue }
+        if named && language == "dart" && !dart.sees(files, from, p.file) { continue }
+        if !out.is_empty() && out[out.len() - 1].file == p.file && out[out.len() - 1].name == s.name { continue }
+        out.push(openez.resolve.Target { file: p.file, name: s.name.clone() })
+    }
+    out
+}
+
+/// The one symbol in `list`, or the one in file `from` when there is one.
+fn single(move list: Vec<openez.resolve.Target>, from: Option<u64>) -> Vec<openez.resolve.Target> {
+    if from is .Some(f) { for t in list { if t.file == f { return [t.clone()] } } }
+    for t in list { if t.file != list[0].file || t.name != list[0].name { return [] } }
+    if list.is_empty() { [] } else { [list[0].clone()] }
+}
+
+/// The symbols `call`, made in file `from`, may reach; none when that is not certain.
+pub fn Resolver.targets(mut r: Resolver, files: openez.resolve.Files, from: u64, call: openez.code.Call) -> Vec<openez.resolve.Target> needs { std.sys.Fs } {
+    let language = files.list[from].language
+    let receiver = parts(call.callee)
+    let name = receiver.pop() ?? ""
+    if name.is_empty() { return [] }
+    let bare = receiver.is_empty()
+    if !bare && openez.text.listed(outside(language), receiver[0]) { return [] }
+    let own = receiver.len() == 1 && openez.text.listed(own_names(language), receiver[0])
+    if bare || own {
+        // A bare name reaches functions inside the caller, and in some languages members of the
+        // types around it; `self.name` only members.
+        let scope = call.caller.clone()
+        let inside = true
+        while !scope.is_empty() && (inside || own || language == "kotlin" || language == "swift" || language == "dart") {
+            if bare || !inside {
+                let found = single(reachable(mut r.dart, files, from, r.by_name.lookup_str("$scope::$name"), CALLABLE, false), .Some(from))
+                if !found.is_empty() { return found }
+            }
+            inside = false
+            scope = openez.resolve.before(scope, "::")
+        }
+        if own { return [] }
+        let found = reachable(mut r.dart, files, from, r.by_name.lookup_str(name), CALLABLE, true)
+        if openez.text.listed(builtins(language), name) { found.retain({ t => t.file == from }) }
+        return single(found, .Some(from))
+    }
+    let owner = receiver[receiver.len() - 1]
+    if r.types.contains_str("$language $owner") || (language == "c" && r.types.contains_str("cpp $owner")) {
+        let found = reachable(mut r.dart, files, from, r.by_last.lookup_str(name), CALLABLE, true)
+        found.retain({ t => t.name == "$owner::$name" || t.name.ends_with("::$owner::$name") })
+        return single(found, .None)
+    }
+    // A type from outside the workspace, not a variable.
+    if (owner.byte(0) >= 'A' && owner.byte(0) <= 'Z') || openez.text.listed(COMMON, name) { return [] }
+    // Zig calls functions of a file through the name it gives the file.
+    single(reachable(mut r.dart, files, from, r.by_last.lookup_str(name), if language == "zig" { FUNCTIONS } else { METHODS }, false), .None)
+}
+
+/// The workspace file `path`, imported in file `from`, stands for.
+pub fn Resolver.import(mut r: Resolver, files: openez.resolve.Files, from: u64, path: str) -> Option<u64> needs { std.sys.Fs } {
+    match files.list[from].language { "kotlin" => r.declaring(files, path), "dart" => r.dart.import(files, from, path), _ => by_path(files, from, path) }
+}
+
+/// `@import("math.zig")`, `#include "util.h"`: a file name needs no `./` in front.
+fn by_path(files: openez.resolve.Files, from: u64, path: str) -> Option<u64> {
+    let dot = path.rfind(".") ?? 0
+    let names_file = path[dot..].len() > 1 && openez.text.all_bytes(path[dot + 1..]) { b => (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+    if path.starts_with(".") || (names_file && path.byte(dot) == '.' && !path.contains(":") && !path.starts_with("/")) { files.near(from, path) } else { .None }
+}
+
+/// Kotlin's `import shop.util.Money`: the only file that declares `Money`, or the only one of them
+/// in a folder `shop/util`.
+fn Resolver.declaring(r: Resolver, files: openez.resolve.Files, path: str) -> Option<u64> {
+    let parts: Vec<str> = []
+    for p in path.split(".") { if !p.is_empty() { parts.push(p.clone()) } }
+    let .Some(places) = r.by_name.get_view_str(parts.pop() ?? "") else { return .None }
+    let all: Vec<u64> = []
+    for p in places.view_of() {
+        let f = files.list[p.file]
+        if f.language == "kotlin" && openez.text.listed(CALLABLE, f.code.symbols[p.symbol].kind) && !all.contains(p.file) { all.push(p.file) }
+    }
+    if all.len() > 1 {
+        let dir = "/${std.text.join(parts, "/")}/"
+        all.retain({ i => !parts.is_empty() && "/${files.list[i].path}".contains(dir) })
+    }
+    if all.len() == 1 { .Some(all[0]) } else { .None }
+}
+
+// ── Dart ──
+
+/// What Dart files see of each other, found when first asked for.
+struct Dart {
+    /// `package:` imports, which mean the same file everywhere.
+    imports: Map<str, Option<u64>>,
+    exports: Map<u64, Vec<u64>>,
+    visible: Map<u64, Visible>,
+    /// The folder of the package around a folder.
+    roots: Map<str, Option<str>>,
+}
+
+struct Visible { files: Set<u64>, imports: bool }
+
+/// A file sees itself, what it imports, and what those export in turn. One that imports nothing
+/// (a `part of` a library) sees its package.
+fn Dart.sees(mut d: Dart, files: openez.resolve.Files, from: u64, other: u64) -> bool needs { std.sys.Fs } {
+    if !d.visible.contains(from) {
+        let v = Visible { files: Set.new(), imports: false }
+        let _ = v.files.insert(from)
+        let queue: Vec<u64> = []
+        for path in files.list[from].code.imports { if d.import(files, from, path) is .Some(i) { queue.push(i) } }
+        v.imports = !queue.is_empty()
+        while !queue.is_empty() {
+            let i = queue.pop() ?? from
+            if v.files.insert(i) { for e in d.exported(files, i) { queue.push(e) } }
+        }
+        d.visible.insert(from, v)
+    }
+    let .Some(v) = d.visible.get_view(from) else { return false }
+    if v.files.contains(other) { return true }
+    if v.imports { return false }
+    let own = d.package(files.root, openez.resolve.before(files.list[from].path, "/"))
+    own is .Some(_) && own == d.package(files.root, openez.resolve.before(files.list[other].path, "/"))
+}
+
+const EXPORT: openez.re.Regex = openez.re.compile(r#"^\s*export\s+['"]([^'"]+)['"]"#, "m")
+
+/// The files that file `i` exports. The index does not keep them apart from imports.
+fn Dart.exported(mut d: Dart, files: openez.resolve.Files, i: u64) -> Vec<u64> needs { std.sys.Fs } {
+    if d.exports.lookup(i) is .Some(known) { return known }
+    let out: Vec<u64> = []
+    if files.list[i].language == "dart" {
+        let text = try { std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded("${files.root}/${files.list[i].path}", 4194304)?) } catch { std.sys.IoError { .. } => "" }
+        for m in EXPORT.all(text) { if d.import(files, i, m.get(text, 1).to_owned()) is .Some(e) { out.push(e) } }
+    }
+    d.exports.insert(i, out.clone())
+    out
+}
+
+/// The nearest folder at or above `dir` with a `pubspec.yaml`.
+fn Dart.package(mut d: Dart, root: str, dir: str) -> Option<str> needs { std.sys.Fs } {
+    if d.roots.lookup_str(dir) is .Some(known) { return known }
+    let here = try { std.sys.Fs.exists("$root/$dir/pubspec.yaml")? } catch { std.sys.IoError { .. } => false }
+    let found: Option<str> = if here { .Some(dir.clone()) } else if dir.is_empty() { .None } else { d.package(root, openez.resolve.before(dir, "/")) }
+    d.roots.insert(dir.clone(), found.clone())
+    found
+}
+
+/// `package:shop/util/money.dart` is `lib/util/money.dart` of package `shop`: the only file at such
+/// a path, or the only one of them in a folder `shop`.
+fn Dart.import(mut d: Dart, files: openez.resolve.Files, from: u64, path: str) -> Option<u64> {
+    if !path.starts_with("package:") { return by_path(files, from, path) }
+    if d.imports.lookup_str(path) is .Some(known) { return known }
+    let slash = path.find("/") ?? 8
+    let found: Option<u64> = .None
+    if slash > 8 {
+        let inside = "/lib${path[slash..]}"
+        let all: Vec<u64> = []
+        for i in 0..files.list.len() { if "/${files.list[i].path}".ends_with(inside) { all.push(i) } }
+        if all.len() > 1 { all.retain({ i => "/${files.list[i].path}".ends_with("/${path[8..slash]}$inside") }) }
+        if all.len() == 1 { found = .Some(all[0]) }
+    }
+    d.imports.insert(path.clone(), found)
+    found
+}

@@ -1,0 +1,282 @@
+/// Web routes: which code serves a method and path. Each framework's file finds the routes its source
+/// declares; here they become `route` nodes that point at the symbols that handle them. Paths come from
+/// string literals, and a handler is named only when the code names it directly.
+namespace openez.routes
+
+pub struct Name { pub module: str, pub name: str, pub member: str = "" }
+
+/// How a route names its handler; `None` for an inline function or an expression that names nothing.
+pub enum Handler {
+    None,
+    /// A symbol of the route's own file. `line` is where the function starts, or 0 when unknown.
+    Local { name: str, line: u64 },
+    /// An export of another module, or one of its members.
+    Import { to: Name },
+    /// An export of the route's own file.
+    Export { name: str },
+    /// The first of these names that exists in the workspace's Python modules.
+    Python { names: Vec<Name> },
+    /// A class of a known file, or one of its methods.
+    Class { file: u64, name: str, method: str },
+}
+
+pub struct Route {
+    pub framework: str,
+    /// Renders a page (Next.js) instead of serving requests.
+    pub page: bool = false,
+    /// An HTTP method, or `ANY`.
+    pub method: str,
+    pub path: str,
+    pub file: u64,
+    pub line: u64,
+    pub handler: Handler = .None,
+    /// The handler as written, shown when it names no symbol.
+    pub code: str = "",
+    pub middleware: Vec<str> = [],
+    /// The router is mounted nowhere, so a prefix may be missing.
+    pub unmounted: bool = false,
+    /// The handler is a class whose `get`, `post` and so on each serve one method.
+    pub by_method: bool = false,
+    pub note: str = "",
+}
+
+/// A `route` node of the graph.
+pub struct Node {
+    /// `GET /orders/:id`
+    pub label: str,
+    pub metadata: str,
+    /// `handled_by` edges, from the node to a symbol.
+    pub handlers: Vec<Edge>,
+    /// Files with a `declares_route` edge to the node.
+    pub files: Vec<u64>,
+}
+
+pub struct Edge { pub to: openez.resolve.Target, pub metadata: str }
+
+/// The path parts of `a`, then of `b`, with a slash before each and none at the end.
+pub fn join(a: str, b: str) -> str {
+    let out: str = ""
+    for p in "$a/$b".split("/") { if !p.is_empty() { out.push("/$p") } }
+    if out.is_empty() { "/" } else { out }
+}
+
+/// A placeholder for a part of a path the code computes: `${settings.API}`.
+pub fn computed(code: str) -> str {
+    let out: str = "$${"
+    for c in openez.text.squeeze(code).chars() { if c != '/' && c != '{' && c != '}' && c != '$' { out.push_scalar(c) } }
+    out.push("}")
+    out
+}
+
+/// The first `max` UTF-16 units of `s`.
+pub fn cut(s: str, max: u64) -> str {
+    let i: u64 = 0
+    let units: u64 = 0
+    while i < s.len() {
+        let c = std.text.decode_char(s, i)
+        units = units + (if c.c >= 0x10000 { 2 } else { 1 })
+        if units > max { break }
+        i = i + c.len
+    }
+    s[..i].clone()
+}
+
+/// The indexed text of a file, or nothing when it is gone or grew past `limit`.
+pub fn read(files: openez.resolve.Files, file: u64, limit: u64) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded("${files.root}/${files.list[file].path}", limit)?)) } catch { std.sys.IoError { .. } => .None }
+}
+
+/// The folder of `path`, or nothing at the top.
+pub fn folder(path: str) -> str { path[..path.rfind("/") ?? 0].clone() }
+
+// ── Mounted routers ──
+
+const MAX_PREFIXES: u64 = 16
+/// A longer chain of mounts counts as a cycle.
+const MAX_DEPTH: u64 = 1000
+
+/// Routers of one framework, and which of them mount which.
+pub struct Mounts { ids: Map<str, u64>, list: Vec<Router> }
+
+/// `own` is the prefix the router gives itself; `into` its parents with the prefix each adds.
+struct Router { own: str, into: Vec<(u64, str)>, prefixes: Vec<str>, open: bool }
+
+pub fn Mounts.new() -> Mounts { Mounts { ids: Map.new(), list: [] } }
+
+/// The number of the router called `name` in `file`. `solve` takes routers in the order they came here.
+pub fn Mounts.id(mut m: Mounts, file: u64, name: str, own: str) -> u64 {
+    let key = "$file $name"
+    if m.ids.lookup_str(key) is .Some(i) { return i }
+    m.ids.insert(key, m.list.len())
+    m.list.push(Router { own: own.clone(), into: [], prefixes: [], open: false })
+    m.list.len() - 1
+}
+
+pub fn Mounts.add(mut m: Mounts, parent: u64, child: u64, move prefix: str) { m.list[child].into.push((parent, prefix)) }
+
+pub fn Mounts.mounted(m: Mounts, i: u64) -> bool { !m.list[i].into.is_empty() }
+
+pub fn Mounts.solve(mut m: Mounts) { for i in 0..m.list.len() { let _ = m.resolve(i, 0) } }
+
+/// Every prefix the router is reached under, after `solve`.
+pub fn Mounts.prefixes(m: Mounts, i: u64) -> [str] { m.list[i].prefixes }
+
+fn Mounts.resolve(mut m: Mounts, i: u64, depth: u64) -> Vec<str> {
+    if !m.list[i].prefixes.is_empty() { return m.list[i].prefixes.clone() }
+    if m.list[i].open || depth > MAX_DEPTH { return [m.list[i].own.clone()] }
+    let found: Vec<str> = []
+    if m.list[i].into.is_empty() { found.push(m.list[i].own.clone()) }
+    m.list[i].open = true
+    for p in m.list[i].into.clone() {
+        for above in m.resolve(p.0, depth + 1) { if found.len() < MAX_PREFIXES { openez.text.push_new(mut found, join(above, p.1)) } }
+    }
+    m.list[i].open = false
+    m.list[i].prefixes = found.clone()
+    found
+}
+
+// ── Finding ──
+
+/// Every route the workspace declares, as nodes. `limit` is the largest source file openez reads.
+pub fn find(files: openez.resolve.Files, limit: u64, mut js: openez.resolve_script.Resolver, mut py: openez.resolve_python.Resolver) -> Vec<Node>
+    needs { openez.tree.Ts, std.sys.Fs } {
+    let found: Vec<Route> = []
+    openez.routes_script.find(files, limit, mut js, mut found)
+    openez.routes_python.find(files, limit, mut py, mut found)
+    openez.routes_django.find(files, limit, mut py, mut found)
+    let graph = Graph { at: Map.new(), nodes: [] }
+    for r in found {
+        let to = handler(files, r, mut js, mut py)
+        let split = false
+        if r.by_method && r.method == "ANY" && to is .Some(t) {
+            for m in ["get", "post", "put", "patch", "delete", "head", "options"] {
+                let .Some(own) = member(files, t.file, t.name, m) else { continue }
+                graph.add(files, r, std.text.upper(m), .Some(own))
+                split = true
+            }
+        }
+        if !split { graph.add(files, r, r.method, to) }
+    }
+    let out: Vec<Node> = []
+    for n in move graph.nodes { out.push(n.finish()) }
+    out
+}
+
+/// The place of the first symbol called `name` in a file.
+fn symbol(files: openez.resolve.Files, file: u64, name: str) -> Option<u64> { files.list[file].code.symbols.find_index({ s => s.name == name }) }
+
+fn named(files: openez.resolve.Files, file: u64, name: str) -> Option<openez.resolve.Target> {
+    if symbol(files, file, name) is .Some(_) { .Some(openez.resolve.Target { file, name: name.clone() }) } else { .None }
+}
+
+/// `member` of `owner`, as each language spells it.
+fn member(files: openez.resolve.Files, file: u64, owner: str, member: str) -> Option<openez.resolve.Target> {
+    if named(files, file, "$owner.$member") is .Some(t) { .Some(t) } else { named(files, file, "$owner::$member") }
+}
+
+/// `OrdersController.findOne` → `findOne`
+fn last_name(label: str) -> str {
+    let parts = label.replace("::", ".").split(".")
+    parts[parts.len() - 1].clone()
+}
+
+/// The symbol that handles `r`, when the workspace has it.
+fn handler(files: openez.resolve.Files, r: Route, mut js: openez.resolve_script.Resolver, mut py: openez.resolve_python.Resolver) -> Option<openez.resolve.Target>
+    needs { std.sys.Fs } {
+    match r.handler {
+        .None => .None,
+        .Local { name, line } => {
+            if named(files, r.file, name) is .Some(t) { return .Some(t) }
+            // Symbol names differ by language, so take the one with this last name between the route and its function.
+            let wanted = last_name(name)
+            let low = std.num.min(r.line, line)
+            for s in files.list[r.file].code.symbols {
+                if s.first > 0 && s.first >= low && s.first <= line && last_name(s.name) == wanted { return .Some(openez.resolve.Target { file: r.file, name: s.name.clone() }) }
+            }
+            .None
+        }
+        .Export { name } => {
+            if js.export(files, r.file, name) is .Some(t) { if named(files, t.file, t.name) is .Some(_) { return .Some(t) } }
+            named(files, r.file, name)
+        }
+        .Class { file, name, method } => if method.is_empty() { named(files, file, name) } else { member(files, file, name, method) },
+        .Python { names } => {
+            for n in names {
+                let .Some(file) = py.import(files, r.file, n.module) else { continue }
+                let found = if n.member.is_empty() { named(files, file, n.name) } else { member(files, file, n.name, n.member) }
+                if found is .Some(_) { return found }
+            }
+            .None
+        }
+        .Import { to } => {
+            let .Some(file) = js.import(files, r.file, to.module) else { return .None }
+            let .Some(base) = js.export(files, file, to.name) else { return .None }
+            if to.member.is_empty() { return named(files, base.file, base.name) }
+            if named(files, base.file, "${base.name}.${to.member}") is .Some(t) { return .Some(t) }
+            named(files, base.file, "${base.name}.static.${to.member}")
+        }
+    }
+}
+
+// ── Nodes ──
+
+struct Graph { at: Map<str, u64>, nodes: Vec<Draft> }
+
+/// A node under construction: routes with the same method and path share one that lists each definition.
+struct Draft { method: str, path: str, places: Vec<(u64, u64)>, definitions: std.json.Writer, start: str, handlers: Vec<Edge>, files: Vec<u64> }
+
+fn Graph.add(mut g: Graph, files: openez.resolve.Files, r: Route, method: str, to: Option<openez.resolve.Target>) {
+    let label = "$method ${r.path}"
+    let i = g.at.lookup_str(label) ?? g.nodes.len()
+    let file = files.list[r.file].path
+    if i == g.nodes.len() {
+        g.at.insert(label, i)
+        let list = std.json.Writer.new()
+        list.begin_array()
+        let start = "\"filePath\":${openez.chunks.quoted(file)},\"startLine\":${r.line}"
+        g.nodes.push(Draft { method: method.clone(), path: r.path.clone(), places: [], definitions: list, start, handlers: [], files: [] })
+    }
+    if g.nodes[i].places.contains((r.file, r.line)) { return }
+    g.nodes[i].places.push((r.file, r.line))
+    if !g.nodes[i].files.contains(r.file) { g.nodes[i].files.push(r.file) }
+    definition(mut g.nodes[i].definitions, files, r, to)
+    if to is .Some(t) { g.nodes[i].handlers.push(Edge { to: t.clone(), metadata: "{\"framework\":\"${r.framework}\",\"line\":${r.line}}" }) }
+}
+
+fn definition(mut w: std.json.Writer, files: openez.resolve.Files, r: Route, to: Option<openez.resolve.Target>) {
+    w.begin_object()
+    w.field_str("framework", r.framework)
+    w.field_str("kind", if r.page { "page" } else { "handler" })
+    w.field_str("filePath", files.list[r.file].path)
+    w.field_u64("line", r.line)
+    if to is .Some(t) {
+        w.key("handler")
+        w.begin_object()
+        w.field_str("label", t.name)
+        w.field_str("path", files.list[t.file].path)
+        if symbol(files, t.file, t.name) is .Some(i) {
+            let s = files.list[t.file].code.symbols[i]
+            if s.first > 0 { w.field_u64("startLine", s.first); w.field_u64("endLine", s.last) }
+        }
+        w.end_object()
+    }
+    if !r.code.is_empty() { w.field_str("handlerText", r.code) }
+    if !r.middleware.is_empty() {
+        w.key("middleware")
+        w.begin_array()
+        for m in r.middleware { w.str(m) }
+        w.end_array()
+    }
+    if r.unmounted { w.field_bool("unmounted", true) }
+    if !r.note.is_empty() { w.field_str("note", r.note) }
+    w.end_object()
+}
+
+fn Draft.finish(move d: Draft) -> Node {
+    d.definitions.end_array()
+    Node {
+        label: "${d.method} ${d.path}",
+        metadata: "{\"method\":${openez.chunks.quoted(d.method)},\"path\":${openez.chunks.quoted(d.path)},${d.start},\"definitions\":${d.definitions.finish()}}",
+        handlers: d.handlers, files: d.files,
+    }
+}

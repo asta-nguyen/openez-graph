@@ -1,0 +1,133 @@
+/// `code_context`: what the graph knows about a symbol or a file, within a token budget.
+namespace openez.context
+
+pub struct Context {
+    /// Nothing when the reference names no symbol.
+    pub symbol: Option<openez.graph.Symbol>,
+    pub callers: Vec<openez.graph.Symbol>,
+    pub callees: Vec<openez.graph.Symbol>,
+    pub total_callers: u64,
+    pub total_callees: u64,
+    pub supertypes: Vec<openez.graph.Related>,
+    pub subtypes: Vec<openez.graph.Related>,
+    pub files: Vec<str>,
+    /// Nearby code, labelled with its heading.
+    pub chunks: Vec<openez.graph.Symbol>,
+    pub others: Vec<openez.graph.Symbol>,
+    pub definitions: u64,
+    /// As JSON, with the source of the symbol and of the chunks.
+    pub json: str,
+}
+
+/// Room for `items` more records of `tokens` in all.
+struct Room { items: u64, tokens: u64, used: u64 }
+
+fn Room.fits(mut r: Room, json: str) -> bool {
+    if r.items == 0 || r.used >= r.tokens { return false }
+    let n = openez.tokens.count(json)
+    if r.used + n > r.tokens { return false }
+    r.used = r.used + n
+    r.items = r.items - 1
+    true
+}
+
+fn lines(s: openez.graph.Symbol) -> str {
+    "${if s.start is .Some(n) { ",\"startLine\":$n" } else { "" }}${if s.end is .Some(n) { ",\"endLine\":$n" } else { "" }}"
+}
+
+fn named(s: openez.graph.Symbol, more: str = "") -> str {
+    let label = openez.chunks.quoted(s.label)
+    "{\"symbol\":$label,\"label\":$label,\"path\":${openez.chunks.quoted(s.path)}${lines(s)}$more}"
+}
+
+fn caller(c: openez.graph.Caller) -> str {
+    let more = if c.overloads > 0 { ",\"overloads\":${c.overloads}" } else { "" }
+    if !c.module { return named(c.symbol, more) }
+    let path = openez.chunks.quoted(c.symbol.path)
+    "{\"symbol\":$path,\"label\":${openez.chunks.quoted(c.symbol.label)},\"path\":$path,\"scope\":\"module\"$more}"
+}
+
+fn related(name: str, list: Vec<openez.graph.Related>) -> str {
+    if list.is_empty() { "" } else { ",\"$name\":[${std.text.join(list.map { r => named(r.symbol, ",\"relation\":\"${r.relation}\"") }, ",")}]" }
+}
+
+/// `hops` is how far related files and chunks may lie, `limit` the most records in all.
+pub fn of(db: openez.db.Db, reference: str, rules: openez.rank.Rules, hops: u64, limit: u64, max_tokens: u64) -> Context needs { openez.db.Sqlite } fails { openez.Fail } {
+    let matched: u64 = 0
+    let found = openez.graph.ranked(db, reference, rules, mut matched)?
+    let seed: Vec<openez.graph.Node> = if found.is_empty() { openez.graph.find(db, reference, 1)? } else { [found[0].node.clone()] }
+    let near = openez.neighbors.walk(db, seed, hops, std.num.min(limit * 3, 200), [])?
+    let c = Context { symbol: .None, callers: [], callees: [], total_callers: 0, total_callees: 0, supertypes: [], subtypes: [], files: [], chunks: [], others: [], definitions: 0, json: "" }
+    let into: Vec<openez.graph.Caller> = []
+    let from: Vec<openez.graph.Symbol> = []
+    let facts: str = ""
+    if !found.is_empty() {
+        let id = found[0].node.id.clone()
+        for e in openez.graph.edges_ranked(db, id, "calls", true, limit, rules)? { if e.node.is_symbol || e.node.is_file { into.push(openez.graph.caller(db, e)?) } }
+        for e in openez.graph.edges_ranked(db, id, "calls", false, limit, rules)? { if e.node.is_symbol { from.push(openez.graph.describe(db, e.node)?) } }
+        c.total_callers = openez.graph.count(db, id, "to_node_id", "'calls'")?
+        c.total_callees = openez.graph.count(db, id, "from_node_id", "'calls'")?
+        c.supertypes = openez.graph.related(db, id, false, limit)?
+        c.subtypes = openez.graph.related(db, id, true, limit)?
+        let rest = openez.graph.others(db, reference, found, matched)?
+        c.others = rest.0.clone()
+        c.definitions = rest.1
+        facts = ",\"totalCallers\":${c.total_callers},\"totalCallees\":${c.total_callees}"
+        if !c.others.is_empty() {
+            facts.push(",\"otherDefinitions\":[${std.text.join(c.others.map { o => "{\"label\":${openez.chunks.quoted(o.label)},\"path\":${openez.chunks.quoted(o.path)}${lines(o)}}" }, ",")}],\"definitionCount\":${c.definitions}")
+        }
+        facts.push("${related("supertypes", c.supertypes)}${related("subtypes", c.subtypes)}")
+    }
+
+    let room = Room { items: limit, tokens: max_tokens, used: openez.tokens.count("{\"files\":[],\"callers\":[],\"callees\":[],\"relatedChunks\":[]$facts}") }
+    if !found.is_empty() {
+        let s = openez.graph.describe(db, found[0].node)?
+        // The source takes at most half the budget.
+        let text = openez.tokens.truncate(openez.graph.snippet(db, found[0].node)?, std.num.max(50, max_tokens / 2))
+        let json = named(s, ",\"snippet\":${openez.chunks.quoted(text)}")
+        if openez.tokens.count(json) + room.used > max_tokens {
+            text = openez.tokens.truncate(text, if max_tokens > room.used + 40 { max_tokens - room.used - 40 } else { 0 })
+            json = named(s, ",\"snippet\":${openez.chunks.quoted(text)}")
+        }
+        room.used = room.used + openez.tokens.count(json)
+        room.items = room.items - 1
+        c.symbol = .Some(s)
+        facts.push(",\"symbol\":$json")
+    }
+
+    // Callers and callees take turns, so neither uses up the room of the other.
+    let callers: Vec<str> = []
+    let callees: Vec<str> = []
+    for i in 0..std.num.max(into.len(), from.len()) {
+        if i < into.len() {
+            let json = caller(into[i])
+            if room.fits(json) { callers.push(json); c.callers.push(into[i].symbol.clone()) }
+        }
+        if i < from.len() {
+            let json = named(from[i])
+            if room.fits(json) { callees.push(json); c.callees.push(from[i].clone()) }
+        }
+    }
+    let files: Vec<str> = []
+    let chunks: Vec<str> = []
+    for low in [false, true] {
+        for n in near.nodes {
+            if !n.is_file || rules.is_lowered(n.label) != low { continue }
+            let json = "{\"path\":${openez.chunks.quoted(n.label)}}"
+            if room.fits(json) { files.push(json); c.files.push(n.label.clone()) }
+        }
+    }
+    for low in [false, true] {
+        for n in near.nodes {
+            if !n.is_symbol { continue }
+            let rows = openez.db.rows(db, "SELECT d.path, json_extract(c.metadata, '$$.startLine'), json_extract(c.metadata, '$$.endLine'), coalesce(c.heading, ''), c.content FROM chunks c JOIN documents d ON d.id = c.document_id WHERE c.id = ?", [.Text(n.ref_id.clone())])?
+            if rows.is_empty() || rules.is_lowered(rows[0].text(0)) != low { continue }
+            let s = openez.graph.Symbol { label: rows[0].text(3), path: rows[0].text(0), start: rows[0].int(1), end: rows[0].int(2) }
+            let heading = if s.label.is_empty() { "" } else { ",\"heading\":${openez.chunks.quoted(s.label)}" }
+            let json = "{\"path\":${openez.chunks.quoted(s.path)}${lines(s)}$heading,\"snippet\":${openez.chunks.quoted(rows[0].text(4))}}"
+            if room.fits(json) { chunks.push(json); c.chunks.push(s) }
+        }
+    }
+    c.json = "{\"files\":[${std.text.join(files, ",")}],\"callers\":[${std.text.join(callers, ",")}],\"callees\":[${std.text.join(callees, ",")}],\"relatedChunks\":[${std.text.join(chunks, ",")}]$facts}"
+    c
+}

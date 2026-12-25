@@ -1,0 +1,107 @@
+/// Workspace files on disk, split into lines, and whether they still match the index.
+namespace openez.source
+
+/// `text.split("\n")` without copying the lines.
+pub struct Lines { pub text: str, priv starts: Vec<u64> }
+
+pub fn Lines.from_text(move text: str) -> Lines {
+    let starts: Vec<u64> = [0]
+    let bytes = openez.text.as_bytes(text)
+    let at: u64 = 0
+    while true {
+        at = std.bytes.find_byte(bytes, at, bytes.len(), '\n')
+        if at == bytes.len() { break }
+        at = at + 1
+        starts.push(at)
+    }
+    Lines { text, starts }
+}
+
+pub fn Lines.len(l: Lines) -> u64 { l.starts.len() }
+
+/// Line `i`, counted from 0, without its newline.
+pub fn Lines.at(l: Lines, i: u64) -> view str {
+    let end = if i + 1 < l.starts.len() { l.starts[i + 1] - 1 } else { l.text.len() }
+    l.text[l.starts[i]..end]
+}
+
+/// Lines `from..to`, counted from 0, joined as in the file.
+pub fn Lines.span(l: Lines, from: u64, to: u64) -> view str {
+    let end = if to < l.starts.len() { l.starts[to] - 1 } else { l.text.len() }
+    l.text[l.starts[from]..end]
+}
+
+/// `span`, or nothing when there are no lines between them.
+pub fn Lines.span_or_empty(l: Lines, from: u64, to: u64) -> view str {
+    if from >= to { l.text[0..0] } else { l.text[l.starts[from]..if to < l.starts.len() { l.starts[to] - 1 } else { l.text.len() }] }
+}
+
+/// Files already read. One that is missing, too large or outside the workspace is kept as `.None`.
+pub struct Reader {
+    pub root: str,
+    priv max_bytes: u64,
+    priv slots: Map<str, Option<u64>>,
+    priv files: Vec<Lines>,
+}
+
+pub fn Reader.new(root: str, max_bytes: u64) -> Reader {
+    Reader { root: root.clone(), max_bytes, slots: Map.new(), files: [] }
+}
+
+/// Reads `path` (relative to the workspace) on first use. Pass the answer to `Reader.file`.
+pub fn Reader.load(mut r: Reader, path: str) -> Option<u64> needs { std.sys.Fs } {
+    if r.slots.lookup_str(path) is .Some(known) { return known }
+    let full = std.path.normalize(std.path.join(r.root, path))
+    let slot: Option<u64> = try {
+        let st = std.sys.Fs.stat(full)?
+        if full.starts_with("${r.root}/") && st.kind == .File && st.len <= r.max_bytes {
+            r.files.push(Lines.from_text(std.text.from_utf8_lossy(std.sys.Fs.read(full)?)))
+            .Some(r.files.len() - 1)
+        } else { .None }
+    } catch { std.sys.IoError { .. } => .None }
+    r.slots.insert(path.clone(), slot)
+    slot
+}
+
+pub fn Reader.file(r: Reader, slot: u64) -> view Lines { r.files[slot] }
+
+/// The chunk with a line number before each line, or `.None` when the file on disk no longer has
+/// these lines at `first` (counted from 1). A chunk cut mid-line may hold only the end of its first
+/// line or the start of its last one.
+pub fn number_chunk(content: str, first: i64, file: Lines) -> Option<str> {
+    if first < 1 { return .None }
+    let base = first.to_u64() - 1
+    let chunk = Lines.from_text(content.clone())
+    let n = chunk.len()
+    if base + n > file.len() { return .None }
+    let out: str = ""
+    for i in 0..n {
+        let have = file.at(base + i)
+        let want = chunk.at(i)
+        let same = if n == 1 { have.contains(want) }
+            else if i == 0 { have.ends_with(want) }
+            else if i == n - 1 { have.starts_with(want) }
+            else { have == want }
+        if !same { return .None }
+        if i > 0 { out.push("\n") }
+        out.push("${base + i + 1}\t")
+        out.push(want)
+    }
+    .Some(out)
+}
+
+@derive(Copy, Eq)
+pub enum State { Current, Changed, Deleted }
+
+/// Compares a file with its row in `documents`; the hash is read only when size or time moved.
+pub fn state(root: str, path: str, size: i64, mtime_ms: i64, hash: str) -> State needs { std.sys.Fs } {
+    let full = std.path.normalize(std.path.join(root, path))
+    try {
+        let st = std.sys.Fs.stat(full)?
+        if st.kind != .File { return .Deleted }
+        if st.len.to_i64() == size && st.modified.ns == mtime_ms * 1000000 { return .Current }
+        let text = std.text.from_utf8_lossy(std.sys.Fs.read(full)?)
+        let sum = std.crypto.sha256(text)
+        if std.text.to_hex(sum.to_vec()) == hash { .Current } else { .Changed }
+    } catch { std.sys.IoError { .. } => .Deleted }
+}

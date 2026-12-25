@@ -1,0 +1,15 @@
+namespace openez.receivers
+
+fn code(language: str, text: str) -> openez.code.Code needs { openez.tree.Ts } {
+    let .Some(l) = openez.walk.Lang.of(language) else { return openez.code.Code {} }
+    let .Some(t) = openez.tree.parse(language, text, text) else { return openez.code.Code {} }
+    openez.walk.run(l, t)
+}
+
+test "namespace keys" {
+    provide { openez.tree.Ts } {
+        let c = code("csharp", "namespace A {\nclass B { }\n}")
+        assert c.symbols.len() == 2
+        assert c.symbols[1].receiver == "A@1"
+    }
+}

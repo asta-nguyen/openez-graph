@@ -1,0 +1,29 @@
+/// Expected values come from Node 22.
+namespace openez.re
+
+const CALL: Regex = compile(r#"(\w+(?:::\w+)*)\s*\("#)
+
+fn spans(r: Regex, text: str) -> str {
+    let out: Vec<str> = []
+    for m in r.all(text) { out.push("${m.start}-${m.end}:${m.get(text, 0)}") }
+    std.text.join(out, " ")
+}
+
+test "matches like JavaScript" {
+    assert spans(CALL, "a::b (x) + c(y)") == "0-6:a::b ( 11-13:c("
+    assert spans(compile("a+?b|c{2,3}"), "aab ccccc") == "0-3:aab 4-7:ccc 7-9:cc"
+    assert spans(compile(r#"(?<![\w.])self\.x(?!\w)"#), "self.x a.self.x self.xy") == "0-6:self.x"
+    assert spans(compile(r#"^\s*$"#, "m"), "a\n\nb") == "2-2:"
+    assert spans(compile(r#"(['"])(?:\\.|(?!\1).)*\1"#), "x 'a\\'b' \"c'\"") == "2-8:'a\\'b' 9-13:\"c'\""
+    assert spans(compile("(a*)*b"), "aaab") == "0-4:aaab"
+    assert compile("É.").matches("xÉé")
+    assert spans(compile(r#"[\s\S]*$"#), "a→b") == "0-5:a→b 5-5:"
+    assert compile("a").replace("banana") { m => "[${m.start}]" } == "b[1]n[3]n[5]"
+}
+
+test "knows the text every match holds" {
+    for (pattern, text) in [(r#"[;\n]\s*(?:if\s+|for\s+)?(\w+)\s*:=\s*"#, ":="), ("(?:ab|cd)+", ""), ("a(?:b|)c", "a"), ("(abc)?de", "de"), ("(?:x+y)*z", "z"), ("abc|b", ""), ("x(?!abc)y", "xy"), ("(?:ab){2}", "abab")] {
+        assert compile(pattern).needed == text
+    }
+    assert spans(compile("(?:var|let) (\\w+) ="), "let a = 1, let b, var c = 2, let d") == "0-7:let a = 18-25:var c ="
+}

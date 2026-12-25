@@ -1,0 +1,382 @@
+/// Rust.
+namespace openez.rust
+
+pub fn rule(kind: str) -> Option<openez.walk.Rule> {
+    match kind {
+        "function_item" => openez.walk.Rule.symbol("function", true),
+        "struct_item" => openez.walk.Rule.symbol("struct", false),
+        "enum_item" => openez.walk.Rule.symbol("enum", false),
+        "trait_item" => openez.walk.Rule.symbol("trait", true),
+        "impl_item" => openez.walk.Rule.symbol("impl", true),
+        "type_item" => openez.walk.Rule.symbol("type", false),
+        "const_item" | "static_item" => openez.walk.Rule.symbol("const", false),
+        "mod_item" => openez.walk.Rule.symbol("module", false),
+        _ => .None,
+    }
+}
+
+pub fn impl_type(t: openez.tree.Tree, n: u64) -> Option<str> {
+    let f = t.field(n, "type")
+    if f == openez.tree.NONE { .None } else { .Some(t.code(f).to_owned()) }
+}
+
+pub fn name(t: openez.tree.Tree, n: u64) -> Option<str> {
+    if t.kind(n) != "impl_item" { return openez.walk.field_name(t, n, "name") }
+    let .Some(of) = impl_type(t, n) else { return .None }
+    let shape = t.field(n, "trait")
+    if shape == openez.tree.NONE { .Some("impl $of") } else { .Some("impl ${t.code(shape)} for $of") }
+}
+
+pub fn exported(t: openez.tree.Tree, n: u64) -> bool { t.kind(n) != "impl_item" && t.code(n).starts_with("pub ") }
+
+pub fn imports(t: openez.tree.Tree, n: u64, mut out: Vec<str>) {
+    let f = t.field(n, "argument")
+    let path = std.text.trim(t.code(if f == openez.tree.NONE { n } else { f }).to_owned().trim_bytes({ b => b == ';' }))
+    if !path.is_empty() { out.push(path) }
+}
+
+/// `crate::util::parse::<u8>` → `crate::util::parse`; `_.name` when the receiver is not a plain path.
+pub fn normalize(raw: str) -> str {
+    let s = openez.text.squeeze(raw)
+    let b = openez.text.as_bytes(s)
+    let path: str = ""
+    let depth: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        if depth == 0 && i + 2 < b.len() && b[i] == ':' && b[i + 1] == ':' && b[i + 2] == '<' { depth = 1; i = i + 3; continue }
+        if depth > 0 {
+            if b[i] == '<' { depth = depth + 1 } else if b[i] == '>' { depth = depth - 1 }
+            i = i + 1
+            continue
+        }
+        let to = i + 1
+        while to < b.len() && (b[to] & 0xC0) == 0x80 { to = to + 1 }
+        path.push(s[i..to])
+        i = to
+    }
+    let plain = !path.is_empty()
+    for part in path.replace("::", ".").split(".") { if !openez.text.all_bytes(part, openez.text.is_word) { plain = false } }
+    if plain { return path }
+    let dot = path.rfind(".") ?? 0
+    let method = path[dot + (if dot > 0 { 1 } else { 0 })..].clone()
+    if dot > 0 && openez.text.is_identifier(method) { "_.$method" } else { "" }
+}
+
+const OWN: str = " if while for loop match return let as in println print eprintln eprint format vec Box Some None Ok Err String str Vec Option Result self Self true false "
+
+pub fn ignored(name: str) -> bool { openez.text.listed(OWN, name) }
+
+// ── The text pass ──
+
+pub fn finish(text: str, mut c: openez.code.Code) {
+    if text.contains("!") { macro_calls(text, mut c) }
+    shadow(text, mut c)
+}
+
+fn is_blank(b: u8) -> bool { b == ' ' || (b >= 9 && b <= 13) }
+
+/// Where the word that ends at `end` starts.
+fn word_start(s: str, end: u64) -> u64 { std.text.rskip_bytes(s, end, openez.text.is_word) }
+
+/// Adds a space for each byte from `from` to `to`, and keeps line breaks.
+fn wipe(b: [u8], from: u64, to: u64, mut out: Vec<u8>) { for i in from..std.num.min(to, b.len()) { out.push(if b[i] == '\n' { '\n' } else { ' ' }) } }
+
+/// Where `mark` next ends, or the end of the text.
+fn past(s: str, mark: str, from: u64) -> u64 { if from > s.len() { return s.len() }; let at = std.text.find_from(s, mark, from) ?? s.len(); std.num.min(at + mark.len(), s.len()) }
+
+/// `'x'` or `'\n'`; any other quote starts a lifetime.
+const CHAR: openez.re.Regex = openez.re.compile(r#"'(?:\\(?:u\{[0-9a-fA-F]+\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])'"#)
+
+/// Comments, strings and characters become spaces, so offsets stay.
+pub fn blank(text: str) -> str {
+    let b = openez.text.as_bytes(text)
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        let next: u8 = if i + 1 < b.len() { b[i + 1] } else { 0 }
+        let to = i
+        if b[i] == '/' && next == '/' {
+            to = std.text.find_from(text, "\n", i) ?? b.len()
+        } else if b[i] == '/' && next == '*' {
+            let depth: u64 = 1
+            to = i + 2
+            while to < b.len() && depth > 0 {
+                if b[to] == '/' && to + 1 < b.len() && b[to + 1] == '*' { depth = depth + 1; to = to + 2 }
+                else if b[to] == '*' && to + 1 < b.len() && b[to + 1] == '/' { depth = depth - 1; to = to + 2 }
+                else { to = to + 1 }
+            }
+        } else if (b[i] == 'r' || (b[i] == 'b' && next == 'r')) && (i == 0 || !openez.text.is_word(b[i - 1])) {
+            let hashes = if b[i] == 'b' { i + 2 } else { i + 1 }
+            let open = std.text.skip_bytes(text, hashes, { c => c == '#' })
+            if open < b.len() && b[open] == '"' { to = past(text, "\"${text[hashes..open]}", open + 1) }
+        } else if b[i] == '"' {
+            to = i + 1
+            while to < b.len() && b[to] != '"' { to = to + (if b[to] == '\\' { 2 } else { 1 }) }
+            to = to + 1
+        } else if b[i] == '\'' {
+            if CHAR.here(text, i) is .Some(m) { to = m.end }
+        }
+        if to == i { out.push(b[i]); i = i + 1 } else { wipe(b, i, to, mut out); i = to }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+const MACRO_CALL: openez.re.Regex = openez.re.compile(r#"(\.\s*)?(\b[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)\s*(?:::\s*<[^()]*>\s*)?\("#)
+const PATH_END: openez.re.Regex = openez.re.compile(r#"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)$"#)
+const NO_MACRO_CALL: str = " if while for match loop return fn move in as Some Ok Err Box Vec None self Self crate super "
+
+/// Calls inside `assert_eq!(..)` or `vec![..]`: the grammar keeps a macro's arguments as loose tokens.
+fn macro_calls(text: str, mut c: openez.code.Code) {
+    let functions: Vec<u64> = []
+    for i in 0..c.symbols.len() { if c.symbols[i].kind == "function" || c.symbols[i].kind == "method" { functions.push(i) } }
+    if functions.is_empty() { return }
+    let code = blank(text)
+    let seen: Set<str> = Set.new()
+    for k in c.calls { let _ = seen.insert("${k.caller} ${k.callee}") }
+    let from: u64 = 0
+    let line: u64 = 1
+    let counted: u64 = 0
+    while from < code.len() {
+        let bang = std.text.find_from(code, "!", from) ?? code.len()
+        if bang == code.len() { break }
+        let name_end = std.text.rskip_bytes(code, bang, is_blank)
+        let start = std.num.max(word_start(code, name_end), from)
+        let open = openez.text.skip_space(code, bang + 1)
+        let mark: u8 = if open < code.len() { code.byte(open) } else { ' ' }
+        if start >= name_end || (mark != '(' && mark != '[' && mark != '{') { from = bang + 1; continue }
+        let close: u8 = match mark { '(' => ')', '[' => ']', _ => '}' }
+        let depth: u64 = 0
+        let end = open
+        while end < code.len() {
+            if code.byte(end) == mark { depth = depth + 1 }
+            if code.byte(end) == close { depth = depth - 1; if depth == 0 { break } }
+            end = end + 1
+        }
+        from = end + 1
+        for i in counted..start { if code.byte(i) == '\n' { line = line + 1 } }
+        counted = start
+        // `macro_rules! name { .. }` holds patterns, not code.
+        if code[start..name_end] == "macro_rules" { continue }
+        let caller: Option<u64> = .None
+        for i in functions {
+            let s = c.symbols[i]
+            if line < s.first || line > s.last { continue }
+            if caller is .Some(b) { if s.last - s.first >= c.symbols[b].last - c.symbols[b].first { continue } }
+            caller = .Some(i)
+        }
+        let .Some(owner) = caller else { continue }
+        let args = code[open + 1..std.num.max(end, open + 1)]
+        for m in MACRO_CALL.all(args) {
+            let path = m.get(args, 2)
+            let before = std.text.rskip_bytes(args, m.start, is_blank)
+            if openez.text.listed(NO_MACRO_CALL, path) || args[word_start(args, before)..before] == "fn" { continue }
+            let callee = path.to_owned()
+            if m.has(1) {
+                // After anything but a plain path the receiver is unknown.
+                let tail = args[std.text.rskip_bytes(args, before, { b => b == '.' || openez.text.is_word(b) })..before]
+                callee = if PATH_END.exec(tail, 0) is .Some(p) { "${p.get(tail, 1)}.$path" } else { "_.$path" }
+            }
+            if seen.insert("${c.symbols[owner].name} $callee") { c.calls.push(openez.code.Call { caller: c.symbols[owner].name.clone(), callee }) }
+        }
+    }
+}
+
+const COMMENT: openez.re.Regex = openez.re.compile(r#"\/\*[\s\S]*?\*\/"#)
+const LINE_COMMENT: openez.re.Regex = openez.re.compile(r#"\/\/[^\n]*"#)
+const RAW: openez.re.Regex = openez.re.compile(r#"(?:br|r)(#{0,})"[\s\S]*?"\1"#)
+const STRING: openez.re.Regex = openez.re.compile(r#""(?:\\[\s\S]|[^"\\])*""#)
+const QUOTED: openez.re.Regex = openez.re.compile(r#"b?'(?:\\[\s\S]|[^'\\])'"#)
+
+fn without(r: openez.re.Regex, text: str) -> str {
+    r.replace(text) { m =>
+        let out: Vec<u8> = []
+        wipe(openez.text.as_bytes(text), m.start, m.end, mut out)
+        std.text.from_utf8_lossy(out)
+    }
+}
+
+/// Marks calls of names the caller binds itself: parameters, `let`, loops, closures and match arms.
+/// A name bound anywhere in the function counts for all of it, so no wrong edge is made.
+pub fn shadow(text: str, mut c: openez.code.Code) {
+    if c.calls.is_empty() { return }
+    let code = openez.source.Lines.from_text(without(LINE_COMMENT, without(COMMENT, text)))
+    let by_name: Map<str, u64> = Map.new()
+    for i in 0..c.symbols.len() { by_name.insert(c.symbols[i].name.clone(), i) }
+    let slots: Map<str, u64> = Map.new()
+    let bound: Vec<Set<str>> = []
+    for i in 0..c.calls.len() {
+        let caller = c.calls[i].caller.clone()
+        if caller.is_empty() { continue }
+        if !slots.contains_str(caller) {
+            let names: Set<str> = Set.new()
+            if by_name.lookup_str(caller) is .Some(k) {
+                let s = c.symbols[k]
+                if s.first > 0 && s.last >= s.first { binds(code.span_or_empty(s.first - 1, std.num.min(s.last, code.len())), mut names) }
+            }
+            bound.push(names)
+            slots.insert(caller.clone(), bound.len() - 1)
+        }
+        let callee = c.calls[i].callee
+        let root = callee[0..std.text.skip_bytes(callee, 0, { b => b != '.' && b != ':' })]
+        if bound[slots.lookup_str(caller) ?? 0].contains(root) { c.calls[i].shadowed = true }
+    }
+}
+
+const NO_NAME: str = " let mut ref in if else while for loop match fn return break continue self Self crate super where move const static type as pub use mod impl struct enum trait Some None Ok Err true false _ "
+
+/// Identifiers in `s`, as `[A-Za-z_]\w*` finds them.
+fn words(s: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < s.len() {
+        if !openez.text.is_name_start(s.byte(i)) || s.byte(i) == '$' { i = i + 1; continue }
+        let end = std.text.skip_bytes(s, i, openez.text.is_word)
+        out.push((i, end))
+        i = end
+    }
+    out
+}
+
+/// Every name in a parameter list. Capitalized names are types there.
+fn params(s: str, mut out: Set<str>) {
+    for w in words(s) {
+        let name = s[w.0..w.1]
+        if (name.byte(0) < 'A' || name.byte(0) > 'Z') && !openez.text.listed(NO_NAME, name) { let _ = out.insert(s[w.0..w.1].clone()) }
+    }
+}
+
+/// Names a pattern binds, without paths, types, constructors and generic arguments.
+fn pattern(s: str, mut out: Set<str>) {
+    let depth: u64 = 0
+    let at: u64 = 0
+    for w in words(s) {
+        while at < w.0 {
+            if s.byte(at) == '<' { depth = depth + 1 }
+            if s.byte(at) == '>' && depth > 0 { depth = depth - 1 }
+            at = at + 1
+        }
+        if depth > 0 || openez.text.listed(NO_NAME, s[w.0..w.1]) { continue }
+        let before = std.text.rskip_bytes(s, w.0, is_blank)
+        if before >= 2 && s.byte(before - 1) == ':' && s.byte(before - 2) == ':' { continue }
+        let after = openez.text.skip_space(s, w.1)
+        if after < s.len() && (s.byte(after) == ':' || s.byte(after) == '(' || s.byte(after) == '{') { continue }
+        let _ = out.insert(s[w.0..w.1].clone())
+    }
+}
+
+const CAPITAL: openez.re.Regex = openez.re.compile(r#"(?:^|,)\s*(?:(?:mut|ref)\s+)*([A-Z]\w*)\s*:"#)
+const SIGNATURE: openez.re.Regex = openez.re.compile(r#"\bfn\s+\w+\s*(?:<[^>]*>)?\s*\(([^)]*)\)"#)
+const LET: openez.re.Regex = openez.re.compile(r#"\blet\s+([^=;]+?)\s*(?:=|;|:)"#)
+const FOR: openez.re.Regex = openez.re.compile(r#"\bfor\s+(.+?)\s+in\b"#)
+const IF_LET: openez.re.Regex = openez.re.compile(r#"\b(?:if|while)\s+let\s+([^=]+?)\s*=[^=]"#)
+const CLOSURE: openez.re.Regex = openez.re.compile(r#"\|([^|]*)\|"#)
+const MATCH: openez.re.Regex = openez.re.compile(r#"\bmatch\b"#)
+const GUARD: openez.re.Regex = openez.re.compile(r#"\bif\b"#)
+
+/// Capitalized names with a type after them are values too.
+fn capitals(s: str, mut out: Set<str>) { for m in CAPITAL.all(s) { let _ = out.insert(m.get(s, 1).to_owned()) } }
+
+fn binds(s: str, mut out: Set<str>) {
+    if SIGNATURE.exec(s, 0) is .Some(m) { params(m.get(s, 1), mut out); capitals(m.get(s, 1), mut out) }
+    for m in LET.all(s) {
+        let end = std.text.rskip_bytes(s, m.start, is_blank)
+        let word = s[word_start(s, end)..end]
+        if end < m.start && (word == "if" || word == "while") { continue }
+        pattern(m.get(s, 1), mut out)
+    }
+    for m in FOR.all(s) { pattern(m.get(s, 1), mut out) }
+    for m in IF_LET.all(s) { pattern(m.get(s, 1), mut out) }
+    for m in CLOSURE.all(s) {
+        let list = m.get(s, 1)
+        params(list, mut out)
+        if !list.contains(":") { pattern(list, mut out) }
+        capitals(list, mut out)
+    }
+    if !s.contains("match") { return }
+    let code = without(QUOTED, without(STRING, without(RAW, s)))
+    for m in MATCH.all(code) { if arms_start(code, m.end) is .Some(at) { arms(code, at, mut out) } }
+}
+
+/// How deep a byte goes into or out of round and square brackets.
+fn nesting(c: u8) -> i64 { match c { '(' | '[' => 1, ')' | ']' => -1, _ => 0 } }
+
+fn is_arrow(s: str, i: u64) -> bool { s.byte(i) == '=' && i + 1 < s.len() && s.byte(i + 1) == '>' }
+
+/// The first brace after `match` whose block holds `=>` opens the arms; others belong to the matched value.
+fn arms_start(s: str, from: u64) -> Option<u64> {
+    let round: i64 = 0
+    let square: i64 = 0
+    let i = from
+    while i < s.len() {
+        let c = s.byte(i)
+        let outside = round == 0 && square == 0
+        if c == '{' && outside {
+            match block(s, i + 1) { .Arms => return .Some(i + 1), .Ends(at) => i = at, .Open => return .None }
+        }
+        if c == ';' && outside { return .None }
+        if c == '(' || c == ')' { round = round + nesting(c) }
+        if c == '[' || c == ']' { square = square + nesting(c) }
+        i = i + 1
+    }
+    .None
+}
+
+enum Block { Arms, Ends(u64), Open }
+
+fn block(s: str, from: u64) -> Block {
+    let round: i64 = 0
+    let square: i64 = 0
+    let curly: u64 = 0
+    for i in from..s.len() {
+        let c = s.byte(i)
+        if round == 0 && square == 0 && curly == 0 {
+            if is_arrow(s, i) { return .Arms }
+            if c == '}' { return .Ends(i) }
+        }
+        match c {
+            '(' | ')' => round = round + nesting(c),
+            '[' | ']' => square = square + nesting(c),
+            '{' => curly = curly + 1,
+            '}' => if curly > 0 { curly = curly - 1 },
+            _ => {}
+        }
+    }
+    .Open
+}
+
+/// Reads the patterns of the arms that start at `from`.
+fn arms(s: str, from: u64, mut out: Set<str>) {
+    let start = from
+    let round: i64 = 0
+    let square: i64 = 0
+    let curly: u64 = 0
+    let in_body = false
+    let i = from
+    while i < s.len() {
+        let c = s.byte(i)
+        if round == 0 && square == 0 && curly == 0 {
+            if c == '}' { return }
+            if is_arrow(s, i) {
+                let arm = s[std.num.min(start, i)..i]
+                let end = arm.len()
+                if GUARD.exec(arm, 0) is .Some(m) { if m.start == 0 || arm.byte(m.start - 1) != '#' { end = m.start } }
+                pattern(arm[0..end], mut out)
+                in_body = true
+                i = i + 2
+                continue
+            }
+            if c == ',' { start = i + 1; in_body = false; i = i + 1; continue }
+        }
+        match c {
+            '(' | ')' => round = round + nesting(c),
+            '[' | ']' => square = square + nesting(c),
+            '{' => curly = curly + 1,
+            '}' => if curly > 0 {
+                curly = curly - 1
+                if in_body && curly == 0 && round == 0 && square == 0 { start = i + 1; in_body = false }
+            },
+            _ => {}
+        }
+        i = i + 1
+    }
+}

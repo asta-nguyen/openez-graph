@@ -1,0 +1,154 @@
+/// `openez setup` and `openez uninstall`.
+namespace openez.cmd_setup
+
+fn say(text: str) needs { std.sys.Stdio } { openez.command.print(text) }
+
+fn wrong(message: str) -> openez.Fail { openez.Fail { message: message.clone() } }
+
+/// The root of the Git repository around a folder, unless that is the home folder or `/`.
+pub fn repository(start: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let at = openez.workspace.real(start) ?? start.clone()
+    while true {
+        if openez.workspace.real(std.path.join(at, ".git")) is .Some(_) { return if at == "/" || openez.workspace.same_folder(at, openez.workspace.home()) { .None } else { .Some(at) } }
+        let up = openez.workspace.parent(at)
+        if up == at { return .None }
+        at = up
+    }
+    .None
+}
+
+fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind == .Dir } catch { std.sys.IoError { .. } => false }
+}
+
+/// Registers the project, so that the agent's tools have one to search.
+fn register(path: str, project: Option<str>) needs { openez.db.Sqlite, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { openez.Fail } {
+    openez.seed.ignore_file(project ?? path.clone())?
+    let .Some(root) = project else {
+        say("$path is not inside a Git repository, so no project was registered. Run 'openez init' there to index it; until then the agent's OpenEZ tools have no project to search.")
+        return
+    }
+    let reg = openez.workspace.open_registry_write()?
+    defer openez.db.close(reg.db)
+    if openez.registry.at(reg, root)? is .Some(_) { return }
+    openez.workspace.make_data_dir(std.path.join(root, ".openez"))?
+    let w = openez.registry.add(reg, root)?
+    openez.workspace.write_hint(w)?
+    say("Registered workspace '${w.name}' (${w.id}) at $root. The agent indexes it on first start, or run 'openez index' now.")
+}
+
+fn describe(path: str, project: Option<str>) needs { openez.db.Sqlite, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { openez.Fail } {
+    let ignore = std.path.join(project ?? path.clone(), ".openezignore")
+    if openez.workspace.real(ignore) is .None { say("Would create $ignore") }
+    let .Some(root) = project else { say("$path is not inside a Git repository, so no project would be registered."); return }
+    let known = false
+    if openez.workspace.open_registry()? is .Some(reg) {
+        known = openez.registry.at(reg, root)? is .Some(_)
+        openez.db.close(reg.db)
+    }
+    if !known { say("Would register $root as an OpenEZ project.") }
+}
+
+const OPTIONS: str = " --dry-run --print-config --prompt-context --no-prompt-context --search-context --no-search-context "
+
+/// Its options belong to `setup` itself and may come before or after the agent's name.
+pub fn setup(args: [str]) -> u8 needs { openez.db.Sqlite, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let (rest, given): (Vec<str>, Vec<str>) = ([], [])
+    for a in args { if openez.text.listed(OPTIONS, a) { given.push(a.clone()) } else { rest.push(a.clone()) } }
+    let name = match openez.command.pick("setup", rest) { .Ok(name) => name, .Err(status) => return status }
+    let a = match openez.command.read(name, rest[1..]) { .Ok(a) => a, .Err(status) => return status }
+    let id = name[6..].clone()
+    let choice = openez.agents.Choice { prompt: .None, search: .None }
+    for g in given {
+        match g {
+            "--prompt-context" => { choice.prompt = .Some(true) }
+            "--no-prompt-context" => { choice.prompt = .Some(false) }
+            "--search-context" => { choice.search = .Some(true) }
+            "--no-search-context" => { choice.search = .Some(false) }
+            _ => {}
+        }
+    }
+    if choice.prompt is .Some(_) && !openez.text.listed(" claude codex gemini ", id) { std.sys.Stdio.eprintln("Note: --prompt-context is for claude, codex and gemini; $id has no prompt hook that can add context, so it is ignored.") }
+    if choice.search is .Some(_) && !openez.text.listed(" claude codex ", id) { std.sys.Stdio.eprintln("Note: --search-context is for claude and codex; $id has no search hook that can add context, so it is ignored.") }
+    try {
+        let path = openez.workspace.absolute(if a.words.is_empty() { "." } else { a.words[0] })
+        if openez.workspace.real(path) is .None { fail wrong("path does not exist: $path") }
+        if !is_folder(path) { fail wrong("path is not a directory: $path") }
+        let project = repository(path)
+        let plan = openez.plan.Plan {}
+        let dry = given.contains("--dry-run")
+        if dry { describe(path, project)? }
+        let (said, entry) = openez.agents.setup(mut plan, id, project ?? path.clone(), choice)?
+        if given.contains("--print-config") {
+            say("$entry\n")
+            say("'openez setup $id' also adds the OpenEZ block to the project's instruction file and, for some agents, hooks; --dry-run shows every change.")
+            return 0
+        }
+        if dry {
+            let lines = plan.describe()
+            say("")
+            if lines.is_empty() { say("Dry run: openez setup $id would change nothing."); return 0 }
+            say("Dry run: openez setup $id would make these changes (nothing was written).\n")
+            for l in lines { say(l) }
+            return 0
+        }
+        // Planned once before anything is written, so that a settings file nobody can read stops it
+        // here, and again after registering, which writes to the project's Git excludes too.
+        register(path, project)?
+        plan = openez.plan.Plan {}
+        said = openez.agents.setup(mut plan, id, project ?? path.clone(), choice)?.0
+        let skipped = plan.apply()?
+        for l in said { say(l) }
+        for file in skipped { std.sys.Stdio.eprintln("! Skipped $file: it changed while setup ran. Run 'openez setup $id' again.") }
+        if skipped.is_empty() { 0 } else { 1 }
+    } catch { openez.Fail { message } => openez.command.refuse(false, "error", message) }
+}
+
+/// The folders of all registered projects that are still there.
+fn projects() -> Vec<str> needs { openez.db.Sqlite, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { openez.Fail } {
+    let .Some(reg) = openez.workspace.open_registry()? else { return [] }
+    defer openez.db.close(reg.db)
+    [e.workspace.root.clone() for e in openez.registry.all(reg)? if is_folder(e.workspace.root)]
+}
+
+/// The agents named, or all of them.
+pub fn chosen(words: Vec<str>) -> Vec<str> fails { openez.Fail } {
+    let all: Vec<str> = [id.clone() for id in openez.agents.IDS]
+    let unknown: Vec<str> = [w.clone() for w in words if !all.contains(w)]
+    if !unknown.is_empty() { fail wrong("unknown agent ${std.text.join(unknown, ", ")}. Supported: ${std.text.join(all, ", ")}.") }
+    if words.is_empty() { all } else { words.clone() }
+}
+
+pub fn uninstall(args: [str]) -> u8 needs { openez.db.Sqlite, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let a = match openez.command.read("uninstall", args) { .Ok(a) => a, .Err(status) => return status }
+    try {
+        let ids = chosen(a.words)?
+        let path = openez.workspace.absolute(if a.has("--path") { a.text("--path") } else { "." })
+        let folders: Vec<str> = []
+        if is_folder(path) { folders.push(repository(path) ?? path) }
+        if a.has("--all-projects") { for p in projects()? { openez.text.push_new(mut folders, p.clone()) } }
+        let plan = openez.plan.Plan {}
+        let (done, kept) = try { openez.agents.uninstall(mut plan, ids, folders)? } catch { openez.Fail { message } => fail wrong("$message\nNothing was changed.") }
+        for k in kept { say("Note: $k") }
+        if done.is_empty() { say("OpenEZ is not set up for ${if a.words.is_empty() { "any agent" } else { std.text.join(ids, ", ") }} here. Nothing to remove."); return 0 }
+        if a.has("--dry-run") {
+            say("Dry run: these changes would be made (nothing was written).\n")
+            for l in plan.describe() { say(l) }
+            return 0
+        }
+        say("openez uninstall will:")
+        for d in done { say("  - $d") }
+        if !a.has("--yes") {
+            if !std.sys.Stdio.is_tty(0) { std.sys.Stdio.eprintln("Not a terminal: rerun with --yes to confirm, or --dry-run to preview."); return 1 }
+            if !openez.command.confirm("Proceed?")? { say("Aborted. Nothing was changed."); return 0 }
+        }
+        let skipped = plan.apply()?
+        for file in skipped { say("! Skipped $file: it changed while uninstall ran. Run 'openez uninstall' again.") }
+        say("✓ Removed OpenEZ from ${if ids.len() == openez.agents.IDS.len() { "every agent" } else { std.text.join(ids, ", ") }}.")
+        say("Restart the agents for the change to take effect.\n")
+        say("The openez program and project indexes are still here.")
+        say("  Index data: openez remove <path> for each project (openez list shows them)")
+        say("  Program:    ${openez.install.here().removal()}")
+        if skipped.is_empty() { 0 } else { 1 }
+    } catch { openez.Fail { message } => openez.command.refuse(false, "error", message) }
+}

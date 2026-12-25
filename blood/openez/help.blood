@@ -1,0 +1,708 @@
+/// The help text of every command, word for word what openez 1.11 prints. The options and arguments
+/// a command takes are read from here too. `{cwd}` stands for the current folder.
+namespace openez.help
+
+pub fn of(command: str) -> str {
+    match command {
+        "" => "Usage: openez [options] [command]
+
+OpenEZ Graph - Local-first knowledge retrieval system
+
+Options:
+  -V, --version                     output the version number
+  -h, --help                        display help for command
+
+Commands:
+  init [options] [path]             Initialize a workspace at the given path and
+                                    run initial index
+  index [path]                      Index files in a workspace
+  embed [options] [path]            Create embeddings for indexed workspace
+                                    chunks
+  reindex [path]                    Full rebuild of a workspace index
+  watch [path]                      Watch files and re-index on changes
+  serve [options]                   Start the web dashboard or MCP server
+  status [path]                     Show workspace status
+  diff [options] [ref]              Analyze git diff and extract affected AST
+                                    symbols and caller graph context
+  impact [options] [targets...]     Show what a change reaches: callers of the
+                                    symbols (or of the git diff), their callers,
+                                    and subtypes, up to --depth hops
+  tests [options] [targets...]      List the test files to run for a change:
+                                    tests that call into the symbols or files
+                                    (or the git diff), import a changed file, or
+                                    changed
+  path [options] <from> <to>        Show how one symbol reaches another: the
+                                    shortest call chains, with call lines
+  query [options] <question...>     Search the index like the code_query MCP
+                                    tool: ranked snippets with line numbers, and
+                                    a symbol card for a symbol name or 'what
+                                    calls X'
+  callers [options] <symbol>        List the callers of a symbol with the line
+                                    of each call (name or path#name)
+  callees [options] <symbol>        List the symbols a symbol calls, with where
+                                    each is defined (name or path#name)
+  outline [options] <file>          Outline one file like the code_outline MCP
+                                    tool: functions, classes and exports with
+                                    line numbers
+  context [options] <symbolOrPath>  Graph context like the code_context MCP
+                                    tool: a symbol's definition, callers,
+                                    callees, related files and chunks (or a
+                                    file's)
+  memory                            See and delete the notes agents saved with
+                                    the memory_write MCP tool
+  doctor [options] [agents...]      Check the install, the current project's
+                                    index and each agent's OpenEZ setup
+  uninstall [options] [agents...]   Remove what 'openez setup' wrote (MCP
+                                    entries, hooks, instruction blocks) for the
+                                    given agents, or all of them
+  hook                              Commands that agent hooks run (written by
+                                    'openez setup')
+  upgrade [options]                 Update openez through the channel it was
+                                    installed from (npm, Scoop or install
+                                    script)
+  report [options]                  Architecture overview like the
+                                    architecture_report MCP tool: file clusters,
+                                    most connected and bridge symbols, hub
+                                    files, entry points and dependencies between
+                                    clusters
+  routes [options] [query...]       Find which handler serves a web route ('POST
+                                    /orders/42'), or list routes (Express, Hono,
+                                    Next.js, NestJS, FastAPI, Flask, Django,
+                                    Django REST framework)
+  list                              List all registered workspaces
+  remove|rm [options] [path]        Remove a workspace from the registry and
+                                    delete its .openez data directory
+  prune [options]                   Remove registry entries whose directory is
+                                    gone (or is the filesystem root)
+  config                            Manage configuration stored in the registry
+                                    DB
+  setup [options]                   Configure terminal agent integrations
+                                    (codex, claude, opencode, devin, gemini,
+                                    antigravity, cursor, kiro, copilot)
+  help [command]                    display help for command
+",
+        "init" => "Usage: openez init [options] [path]
+
+Initialize a workspace at the given path and run initial index
+
+Arguments:
+  path        path to the project directory (default: \"{cwd}\")
+
+Options:
+  --no-index  skip initial indexing
+  -h, --help  display help for command
+",
+        "index" => "Usage: openez index [options] [path]
+
+Index files in a workspace
+
+Arguments:
+  path        path to the workspace directory (default: \"{cwd}\")
+
+Options:
+  -h, --help  display help for command
+",
+        "embed" => "Usage: openez embed [options] [path]
+
+Create embeddings for indexed workspace chunks
+
+Arguments:
+  path        path to the workspace directory (default: \"{cwd}\")
+
+Options:
+  --force     delete and rebuild vectors for the active provider/model
+  -h, --help  display help for command
+",
+        "reindex" => "Usage: openez reindex [options] [path]
+
+Full rebuild of a workspace index
+
+Arguments:
+  path        path to the workspace directory (default: \"{cwd}\")
+
+Options:
+  -h, --help  display help for command
+",
+        "watch" => "Usage: openez watch [options] [path]
+
+Watch files and re-index on changes
+
+Arguments:
+  path        path to the workspace directory (default: \"{cwd}\")
+
+Options:
+  -h, --help  display help for command
+",
+        "serve" => "Usage: openez serve [options]
+
+Start the web dashboard or MCP server
+
+Options:
+  --mcp              run as MCP server instead of web
+  --web              start the web dashboard API server
+  -p, --path <path>  workspace path
+  --port <port>      API server port (default: 11368)
+  -h, --help         display help for command
+",
+        "status" => "Usage: openez status [options] [path]
+
+Show workspace status
+
+Arguments:
+  path        path to the workspace directory (default: \"{cwd}\")
+
+Options:
+  -h, --help  display help for command
+",
+        "diff" => "Usage: openez diff [options] [ref]
+
+Analyze git diff and extract affected AST symbols and caller graph context
+
+Arguments:
+  ref                   Git ref or commit range (e.g. HEAD~1, origin/main)
+
+Options:
+  -s, --staged          Inspect staged git changes
+  -j, --json            Output JSON review context bundle
+  -l, --limit <number>  Maximum callers and callees to display per symbol
+                        (default: \"5\")
+  -h, --help            display help for command
+",
+        "impact" => "Usage: openez impact [options] [targets...]
+
+Show what a change reaches: callers of the symbols (or of the git diff), their
+callers, and subtypes, up to --depth hops
+
+Arguments:
+  targets                  symbols or files: name, Class.method, path#symbol,
+                           path:line, file
+
+Options:
+  --diff                   use the symbols changed in the git diff (working tree
+                           vs HEAD)
+  -r, --ref <ref>          diff against this git ref or range instead
+  -s, --staged             diff staged changes only
+  --stdin                  also read symbols or files from stdin, one per line
+  -p, --path <path>        project directory (default: current directory)
+  -j, --json               print JSON
+  -v, --verbose            show indexing logs
+  -d, --depth <number>     hops to follow (max 10) (default: \"3\")
+  -l, --limit <number>     most affected symbols to list (default: \"100\")
+  -e, --edge-types <list>  edges to follow (default calls,extends,implements)
+  -h, --help               display help for command
+",
+        "tests" => "Usage: openez tests [options] [targets...]
+
+List the test files to run for a change: tests that call into the symbols or
+files (or the git diff), import a changed file, or changed
+
+Arguments:
+  targets               symbols or files: name, Class.method, path#symbol,
+                        path:line, file
+
+Options:
+  --diff                use the symbols changed in the git diff (working tree vs
+                        HEAD)
+  -r, --ref <ref>       diff against this git ref or range instead
+  -s, --staged          diff staged changes only
+  --stdin               also read symbols or files from stdin, one per line
+  -p, --path <path>     project directory (default: current directory)
+  -j, --json            print JSON
+  -v, --verbose         show indexing logs
+  -d, --depth <number>  call hops to follow (max 20) (default: \"8\")
+  -l, --limit <number>  most test files to list (default 200, 1000 with --list)
+  --no-imports          leave out test files that only import a changed file
+  --list                print only the test file paths, one per line
+  -h, --help            display help for command
+",
+        "path" => "Usage: openez path [options] <from> <to>
+
+Show how one symbol reaches another: the shortest call chains, with call lines
+
+Arguments:
+  from                      start symbol: name, Class.method, path#symbol or
+                            path:line
+  to                        end symbol: name, Class.method, path#symbol or
+                            path:line
+
+Options:
+  -d, --max-depth <number>  longest path to look for (max 20) (default: \"10\")
+  -l, --limit <number>      most shortest paths to print (max 20) (default: \"3\")
+  -e, --edge-types <list>   edges to follow (default calls)
+  -p, --path <path>         project directory (default: current directory)
+  -j, --json                print JSON
+  -v, --verbose             show indexing logs
+  -h, --help                display help for command
+",
+        "query" => "Usage: openez query [options] <question...>
+
+Search the index like the code_query MCP tool: ranked snippets with line
+numbers, and a symbol card for a symbol name or 'what calls X'
+
+Arguments:
+  question                   plain-language question or symbol name
+
+Options:
+  -p, --path <path>          project directory (default: current directory)
+  -t, --max-tokens <number>  token budget for the answer (default: \"4000\")
+  -j, --json                 print the full result as JSON
+  -v, --verbose              show indexing and retrieval logs
+  -h, --help                 display help for command
+",
+        "callers" => "Usage: openez callers [options] <symbol>
+
+List the callers of a symbol with the line of each call (name or path#name)
+
+Arguments:
+  symbol                symbol name, qualified name (Class.method), path#name or
+                        path:line
+
+Options:
+  -p, --path <path>     project directory (default: current directory)
+  -l, --limit <number>  most callers to list (max 200) (default: \"200\")
+  -j, --json            print JSON
+  -v, --verbose         show indexing logs
+  -h, --help            display help for command
+",
+        "callees" => "Usage: openez callees [options] <symbol>
+
+List the symbols a symbol calls, with where each is defined (name or path#name)
+
+Arguments:
+  symbol                symbol name, qualified name (Class.method), path#name or
+                        path:line
+
+Options:
+  -p, --path <path>     project directory (default: current directory)
+  -l, --limit <number>  most callees to list (max 200) (default: \"200\")
+  -j, --json            print JSON
+  -v, --verbose         show indexing logs
+  -h, --help            display help for command
+",
+        "outline" => "Usage: openez outline [options] <file>
+
+Outline one file like the code_outline MCP tool: functions, classes and exports
+with line numbers
+
+Arguments:
+  file               file path, relative to the current directory or the project
+                     root
+
+Options:
+  -p, --path <path>  project directory (default: the file's project)
+  -j, --json         print JSON
+  -v, --verbose      show indexing logs
+  -h, --help         display help for command
+",
+        "context" => "Usage: openez context [options] <symbolOrPath>
+
+Graph context like the code_context MCP tool: a symbol's definition, callers,
+callees, related files and chunks (or a file's)
+
+Arguments:
+  symbolOrPath               symbol name, qualified name, path#name, path:line
+                             or file path
+
+Options:
+  -p, --path <path>          project directory (default: current directory)
+  --hops <number>            graph hops for related files and chunks (default:
+                             \"1\")
+  -l, --limit <number>       most records to return (max 200) (default: \"50\")
+  -t, --max-tokens <number>  token budget for the JSON result (default: \"4000\")
+  -j, --json                 print the full result as JSON (with source
+                             snippets)
+  -v, --verbose              show indexing logs
+  -h, --help                 display help for command
+",
+        "memory" => "Usage: openez memory [options] [command]
+
+See and delete the notes agents saved with the memory_write MCP tool
+
+Options:
+  -h, --help                display help for command
+
+Commands:
+  list|ls [options]         List the active notes of the current project's
+                            workspace, newest first
+  rm|remove [options] <id>  Delete one note (and the earlier versions it
+                            replaced) by id
+  help [command]            display help for command
+",
+        "memory list" => "Usage: openez memory list|ls [options]
+
+List the active notes of the current project's workspace, newest first
+
+Options:
+  -p, --path <path>     project directory (default: current directory)
+  -w, --workspace <id>  workspace id (takes precedence over --path)
+  -l, --limit <number>  most notes to list (default: \"100\")
+  -j, --json            print JSON with the full notes
+  -h, --help            display help for command
+",
+        "memory rm" => "Usage: openez memory rm|remove [options] <id>
+
+Delete one note (and the earlier versions it replaced) by id
+
+Arguments:
+  id                    note id, as shown by 'openez memory list'
+
+Options:
+  -p, --path <path>     project directory (default: current directory)
+  -w, --workspace <id>  workspace id (takes precedence over --path)
+  -j, --json            print the deleted notes as JSON
+  -h, --help            display help for command
+",
+        "doctor" => "Usage: openez doctor [options] [agents...]
+
+Check the install, the current project's index and each agent's OpenEZ setup
+
+Arguments:
+  agents             agents to check: claude, codex, opencode, devin, gemini,
+                     antigravity, cursor, kiro, copilot (default: all)
+
+Options:
+  -p, --path <path>  project to check (default: current directory)
+  -j, --json         print the checks as JSON
+  -h, --help         display help for command
+",
+        "uninstall" => "Usage: openez uninstall [options] [agents...]
+
+Remove what 'openez setup' wrote (MCP entries, hooks, instruction blocks) for
+the given agents, or all of them
+
+Arguments:
+  agents             agents to remove: claude, codex, opencode, devin, gemini,
+                     antigravity, cursor, kiro, copilot (default: all)
+
+Options:
+  -p, --path <path>  project whose instruction files to clean (default: current
+                     directory)
+  --all-projects     also clean every registered project, not only the current
+                     one
+  --dry-run          show what would change, and change nothing
+  -y, --yes          skip the confirmation prompt
+  -h, --help         display help for command
+",
+        "hook" => "Usage: openez hook [options] [command]
+
+Commands that agent hooks run (written by 'openez setup')
+
+Options:
+  -h, --help                display help for command
+
+Commands:
+  prompt-context [options]  Print index context for the symbols and files a
+                            prompt names, in an agent's hook format
+  search-context [options]  Print index context for the name a grep, rg or Grep
+                            search looks for, in an agent's hook format
+  search-reminder           Remind Claude Code of code_query at the first search
+                            of a session
+  prompt-reminder           Remind Claude Code of code_query before a prompt
+  session-reminder          Remind an agent of the OpenEZ tools when a session
+                            starts
+  help [command]            display help for command
+",
+        "hook search-reminder" => "Usage: openez hook search-reminder [options]
+
+Remind Claude Code of code_query at the first search of a session
+
+Options:
+  -h, --help  display help for command
+",
+        "hook prompt-reminder" => "Usage: openez hook prompt-reminder [options]
+
+Remind Claude Code of code_query before a prompt
+
+Options:
+  -h, --help  display help for command
+",
+        "hook session-reminder" => "Usage: openez hook session-reminder [options]
+
+Remind an agent of the OpenEZ tools when a session starts
+
+Options:
+  --flat      print the text on its own, as Copilot CLI reads it
+  -h, --help  display help for command
+",
+        "hook prompt-context" => "Usage: openez hook prompt-context [options]
+
+Print index context for the symbols and files a prompt names, in an agent's hook
+format
+
+Options:
+  -a, --agent <agent>        hook format: claude, codex or gemini (default:
+                             \"claude\")
+  --prompt <text>            prompt to look up instead of reading a hook event
+                             on stdin
+  -p, --path <path>          project directory (default: the event's cwd)
+  -t, --max-tokens <number>  token budget, 200..2400 (or
+                             OPENEZ_PROMPT_CONTEXT_TOKENS)
+  --time-limit <ms>          print nothing if the lookup takes longer (default:
+                             \"3000\")
+  --format <format>          hook (default), text, or json (the full result)
+                             (default: \"hook\")
+  -h, --help                 display help for command
+",
+        "hook search-context" => "Usage: openez hook search-context [options]
+
+Print index context for the name a grep, rg or Grep search looks for, in an
+agent's hook format
+
+Options:
+  -a, --agent <agent>        hook format: claude or codex (default: \"claude\")
+  --pattern <pattern>        search pattern to look up instead of reading a hook
+                             event
+  -p, --path <path>          project directory (default: the event's cwd)
+  -t, --max-tokens <number>  token budget, 200..1200 (or
+                             OPENEZ_SEARCH_CONTEXT_TOKENS)
+  --time-limit <ms>          print nothing if the lookup takes longer (default:
+                             \"2000\")
+  --session-limit <n>        most blocks added in one agent session (default:
+                             \"8\")
+  --format <format>          hook (default), text, or json (the full result)
+                             (default: \"hook\")
+  -h, --help                 display help for command
+",
+        "upgrade" => "Usage: openez upgrade [options]
+
+Update openez through the channel it was installed from (npm, Scoop or install
+script)
+
+Options:
+  --check         only report the installed and latest versions
+  --to <version>  install this version instead of the latest
+  -h, --help      display help for command
+",
+        "report" => "Usage: openez report [options]
+
+Architecture overview like the architecture_report MCP tool: file clusters, most
+connected and bridge symbols, hub files, entry points and dependencies between
+clusters
+
+Options:
+  -p, --path <path>     project directory (default: current directory)
+  -l, --limit <number>  entries per list (max 30) (default: \"8\")
+  -j, --json            print the report as JSON
+  -v, --verbose         show indexing logs
+  -h, --help            display help for command
+",
+        "routes" => "Usage: openez routes [options] [query...]
+
+Find which handler serves a web route ('POST /orders/42'), or list routes
+(Express, Hono, Next.js, NestJS, FastAPI, Flask, Django, Django REST framework)
+
+Arguments:
+  query                  'METHOD /path', '/path', a method, or a word from a
+                         path or handler; empty lists every route
+
+Options:
+  -p, --path <path>      project directory (default: current directory)
+  -m, --method <method>  only routes that serve this HTTP method
+  -l, --limit <number>   most routes to print (max 500) (default: \"50\")
+  -j, --json             print JSON
+  -v, --verbose          show indexing logs
+  -h, --help             display help for command
+",
+        "list" => "Usage: openez list [options]
+
+List all registered workspaces
+
+Options:
+  -h, --help  display help for command
+",
+        "remove" => "Usage: openez remove|rm [options] [path]
+
+Remove a workspace from the registry and delete its .openez data directory
+
+Arguments:
+  path                path to the workspace directory (default: \"{cwd}\")
+
+Options:
+  --id <workspaceId>  workspace id (takes precedence over path)
+  -y, --yes           skip confirmation prompt
+  -h, --help          display help for command
+",
+        "prune" => "Usage: openez prune [options]
+
+Remove registry entries whose directory is gone (or is the filesystem root)
+
+Options:
+  -y, --yes   remove them (default: only list)
+  -h, --help  display help for command
+",
+        "config" => "Usage: openez config [options] [command]
+
+Manage configuration stored in the registry DB
+
+Options:
+  -h, --help         display help for command
+
+Commands:
+  get [key]          Get a config value (or all if no key given)
+  set <key> <value>  Set a config value. Keys: embedding.provider,
+                     embedding.openai_api_key, embedding.openai_base_url,
+                     embedding.openai_model, embedding.ollama_base_url,
+                     embedding.ollama_model, embedding.local_model,
+                     mcp.cross_workspace, index.max_file_bytes,
+                     index.max_code_file_bytes, index.serial_parse_bytes
+  list               List all config values (same as 'config get' without key)
+  help [command]     display help for command
+",
+        "config get" => "Usage: openez config get [options] [key]
+
+Get a config value (or all if no key given)
+
+Options:
+  -h, --help  display help for command
+",
+        "config set" => "Usage: openez config set [options] <key> <value>
+
+Set a config value. Keys: embedding.provider, embedding.openai_api_key,
+embedding.openai_base_url, embedding.openai_model, embedding.ollama_base_url,
+embedding.ollama_model, embedding.local_model, mcp.cross_workspace,
+index.max_file_bytes, index.max_code_file_bytes, index.serial_parse_bytes
+
+Options:
+  -h, --help  display help for command
+",
+        "config list" => "Usage: openez config list [options]
+
+List all config values (same as 'config get' without key)
+
+Options:
+  -h, --help  display help for command
+",
+        "setup" => "Usage: openez setup [options] [command]
+
+Configure terminal agent integrations (codex, claude, opencode, devin, gemini,
+antigravity, cursor, kiro, copilot)
+
+Options:
+  --dry-run            show the changes setup would make, and write nothing
+  --print-config       print the MCP server entry for the agent's config, and
+                       write nothing
+  --prompt-context     claude, codex, gemini: add a prompt hook that looks up
+                       the symbols and files each prompt names (off by default)
+  --no-prompt-context  remove that prompt hook
+  --search-context     claude, codex: add a search hook that looks up the name a
+                       grep or rg search looks for (off by default)
+  --no-search-context  remove that search hook
+  -h, --help           display help for command
+
+Commands:
+  codex [path]         Add or update the shared OpenEZ MCP server entry in
+                       $$CODEX_HOME/config.toml (default ~/.codex)
+  claude [path]        Add or update the shared OpenEZ MCP server entry in
+                       ~/.claude.json (Claude Code user scope)
+  opencode [path]      Add or update the shared OpenEZ MCP server entry in
+                       ~/.config/opencode/opencode.json(c)
+  devin [path]         Add or update the shared OpenEZ MCP server entry in
+                       ~/.config/devin/mcp_config.json
+  gemini [path]        Add or update the shared OpenEZ MCP server entry in
+                       ~/.gemini/settings.json (Gemini CLI, `gemini`)
+  antigravity [path]   Add or update the shared OpenEZ MCP server entry in
+                       ~/.gemini/config/mcp_config.json (Antigravity CLI, `agy`)
+  cursor [path]        Add or update the shared OpenEZ MCP server entry in
+                       ~/.cursor/mcp.json (Grok Build CLI, `grok`, formerly
+                       Cursor)
+  kiro [path]          Add or update the shared OpenEZ MCP server entry in
+                       ~/.kiro/settings/mcp.json (Kiro CLI, `kiro-cli`)
+  copilot [path]       Add or update the shared OpenEZ MCP server entry in
+                       $$COPILOT_HOME/mcp-config.json (default ~/.copilot; GitHub
+                       Copilot CLI, `copilot`)
+  help [command]       display help for command
+",
+        "setup codex" => "Usage: openez setup codex [options] [path]
+
+Add or update the shared OpenEZ MCP server entry in $$CODEX_HOME/config.toml
+(default ~/.codex)
+
+Arguments:
+  path        path to the project directory (default: \"{cwd}\")
+
+Options:
+  -h, --help  display help for command",
+        "setup claude" => "Usage: openez setup claude [options] [path]
+
+Add or update the shared OpenEZ MCP server entry in ~/.claude.json (Claude Code
+user scope)
+
+Arguments:
+  path        path to the project directory (default: \"{cwd}\")
+
+Options:
+  -h, --help  display help for command",
+        "setup opencode" => "Usage: openez setup opencode [options] [path]
+
+Add or update the shared OpenEZ MCP server entry in
+~/.config/opencode/opencode.json(c)
+
+Arguments:
+  path        path to the project directory (default: \"{cwd}\")
+
+Options:
+  -h, --help  display help for command",
+        "setup devin" => "Usage: openez setup devin [options] [path]
+
+Add or update the shared OpenEZ MCP server entry in
+~/.config/devin/mcp_config.json
+
+Arguments:
+  path        path to the project directory (default: \"{cwd}\")
+
+Options:
+  -h, --help  display help for command",
+        "setup gemini" => "Usage: openez setup gemini [options] [path]
+
+Add or update the shared OpenEZ MCP server entry in ~/.gemini/settings.json
+(Gemini CLI, `gemini`)
+
+Arguments:
+  path        path to the project directory (default: \"{cwd}\")
+
+Options:
+  -h, --help  display help for command",
+        "setup antigravity" => "Usage: openez setup antigravity [options] [path]
+
+Add or update the shared OpenEZ MCP server entry in
+~/.gemini/config/mcp_config.json (Antigravity CLI, `agy`)
+
+Arguments:
+  path        path to the project directory (default: \"{cwd}\")
+
+Options:
+  -h, --help  display help for command",
+        "setup cursor" => "Usage: openez setup cursor [options] [path]
+
+Add or update the shared OpenEZ MCP server entry in ~/.cursor/mcp.json (Grok
+Build CLI, `grok`, formerly Cursor)
+
+Arguments:
+  path        path to the project directory (default: \"{cwd}\")
+
+Options:
+  -h, --help  display help for command",
+        "setup kiro" => "Usage: openez setup kiro [options] [path]
+
+Add or update the shared OpenEZ MCP server entry in ~/.kiro/settings/mcp.json
+(Kiro CLI, `kiro-cli`)
+
+Arguments:
+  path        path to the project directory (default: \"{cwd}\")
+
+Options:
+  -h, --help  display help for command",
+        "setup copilot" => "Usage: openez setup copilot [options] [path]
+
+Add or update the shared OpenEZ MCP server entry in
+$$COPILOT_HOME/mcp-config.json (default ~/.copilot; GitHub Copilot CLI,
+`copilot`)
+
+Arguments:
+  path        path to the project directory (default: \"{cwd}\")
+
+Options:
+  -h, --help  display help for command",
+        _ => "",
+    }
+}

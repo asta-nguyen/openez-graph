@@ -1,0 +1,120 @@
+/// TypeScript and JavaScript files, read with tree-sitter into what openez 1.11 gets from the oxc parser.
+namespace openez.script
+
+/// A longer line marks a generated or minified file, which has no symbols worth a parse. Hand-written lines
+/// stay well below it.
+const LONG_LINE: u64 = 20000
+
+pub fn is_long(line: str) -> bool { line.len() > LONG_LINE && openez.text.js_len(line) > LONG_LINE }
+
+pub fn file(path: str, language: str, text: str) -> Option<openez.parse.Parsed> needs { openez.tree.Ts } {
+    for line in text.split("\n") {
+        if is_long(line) {
+            return .Some(openez.parse.Parsed { chunks: openez.chunks.pieces(text), code: openez.code.Code {}, version: openez.parse.PLAIN })
+        }
+    }
+    let .Some(p) = parse(language, text, language) else { return .None }
+    to_utf16(text, mut p.code)
+    .Some(p)
+}
+
+// Newer syntax the grammar cannot read gets a stand-in of the same length, so every line and offset stays.
+
+/// `await using a = ..` and `using a = ..` declare a constant.
+const USING: openez.re.Regex = openez.re.compile(r#"\b(?:await[ \t]+)?using(?=[ \t]+[A-Za-z_$][\w$]*\s*[=:])"#)
+/// `run<typeof import("x")>()`, which test mocks are full of, and `import("x").Name<T>`: the module becomes a plain name.
+const IMPORT_TYPE: openez.re.Regex = openez.re.compile(r#"(typeof\s+|<\s*)import(\s*\(\s*(?:"[^"\n]*"|'[^'\n]*')\s*\))"#)
+const IMPORT_MEMBER: openez.re.Regex = openez.re.compile(r#"\bimport(\s*\(\s*(?:"[^"\n]*"|'[^'\n]*')\s*\))(?=\s*\.\s*[A-Z])"#)
+/// `export { a } from "x" with { type: "json" }`
+const ATTRIBUTES: openez.re.Regex = openez.re.compile(r#"(\bfrom\s*(?:"[^"\n]*"|'[^'\n]*')\s*)(with\s*\{[^{}]*\})"#)
+/// `export type * from "x"`
+const TYPE_STAR: openez.re.Regex = openez.re.compile(r#"(export\s+)type(\s*\*)"#)
+/// Interface members that start with `<T extends ..` and have no `;` before them read as part of the member above.
+const SIGNATURE: openez.re.Regex = openez.re.compile(r#"((?:[\w\])}"']|[^=]>)[ \t\r]*(?:\n[ \t]*(?:\/\/[^\n]*|\/\*[\s\S]*?\*\/[ \t\r]*)?)*\n[ \t]*)[ \t](?=<\s*\w+(?:\s+extends\b|\s*[,=]))"#)
+
+fn repaired(text: str, typed: bool) -> str {
+    let out = ATTRIBUTES.replace(text) { m => "${m.get(text, 1)}${openez.text.blank(m.get(text, 2))}" }
+    if !typed { return out }
+    out = IMPORT_TYPE.replace(out) { m => "${m.get(out, 1)}Import${openez.text.blank(m.get(out, 2))}" }
+    out = IMPORT_MEMBER.replace(out) { m => "Import${openez.text.blank(m.get(out, 1))}" }
+    out = TYPE_STAR.replace(out) { m => "${m.get(out, 1)}    ${m.get(out, 2)}" }
+    SIGNATURE.replace(out) { m => "${m.get(out, 1)};" }
+}
+
+/// Reads one script, with offsets in bytes. `shown` is the language its chunks are labelled with: `vue` for a script
+/// in a component.
+pub fn parse(language: str, text: str, shown: str) -> Option<openez.parse.Parsed> needs { openez.tree.Ts } {
+    let grammar = if language == "jsx" { "javascript" } else { language.clone() }
+    let typed = language == "typescript" || language == "tsx"
+    let source = if text.contains("using ") { USING.replace(text) { m => "const${std.text.repeat(" ", m.end - m.start - 5)}" } } else { text.clone() }
+    let .Some(t) = openez.tree.parse(grammar, source, text) else { return .None }
+    // `a<typeof import("x")>("x")` can also be read as two comparisons.
+    if t.broken || (typed && source.contains("<typeof import(")) {
+        let better = repaired(source, typed)
+        // The TypeScript grammar reads some JavaScript that the JavaScript one trips over.
+        if !typed || better != source { if openez.tree.parse(if typed { grammar } else { "tsx" }, better, text) is .Some(again) { if typed || !again.broken { t = again } } }
+    }
+    let code = openez.code.Code {}
+    let owners = openez.script_symbols.top_level(t)
+    openez.script_modules.read(t, typed, mut code, mut owners)
+    openez.script_symbols.nested(t, mut owners)
+    for o in owners { code.symbols.push(o.symbol.clone()) }
+    openez.script_calls.read(t, owners, typed, mut code)
+    templates(owners, mut code)
+
+    let chunks = openez.chunks.symbols(text, shown, code.symbols)
+    let covered: Vec<bool> = Vec.filled(t.line_count(), false)
+    for s in code.symbols { for i in s.first - 1..s.last { covered[i] = true } }
+    // Imports are kept as such, so their lines need no chunk.
+    for n in openez.script_tree.kids(t, 0) { if openez.script_modules.is_import(t, n) { for i in t.first_line(n) - 1..t.last_line(n) { covered[i] = true } } }
+    chunks.append_cloned(openez.chunks.gaps(text, covered, "\"language\":${openez.chunks.quoted(shown)},"))
+    .Some(openez.parse.Parsed { chunks, code, version: openez.parse.SCRIPT })
+}
+
+/// The files and inline templates of Angular components: a component depends on its files, and calls what its template does.
+fn templates(owners: Vec<openez.script_symbols.Owner>, mut c: openez.code.Code) {
+    let names = Set.new<str>()
+    for s in c.symbols { names.insert(s.name.clone()) }
+    for o in owners {
+        let .Some(a) = o.angular else { continue }
+        for file in a.files { openez.text.push_new(mut c.imports, if file.starts_with(".") { file.clone() } else { "./$file" }) }
+        let .Some(template) = a.template else { continue }
+        for r in openez.angular.references(template.0) {
+            // `<app-cart>` is a selector and `cart.total()` a call on a field, both looked up when the graph is
+            // built (`ng:` marks the second); `save()` is a member of the class.
+            let callee = if r.tag { "<${r.name}>" } else if r.name.contains(".") { "ng:${r.name}" } else { "${o.symbol.name}.${r.name}" }
+            if !r.tag && !r.name.contains(".") && !names.contains(callee) { continue }
+            c.calls.push(openez.code.Call { caller: o.symbol.name.clone(), callee: callee.clone(), start: .Some(template.1 + r.start) })
+            openez.text.push_new(mut c.called, callee)
+        }
+    }
+}
+
+/// The parsers count bytes; the index counts UTF-16 units, as JavaScript does.
+pub fn to_utf16(text: str, mut c: openez.code.Code) {
+    // For every character outside ASCII: the byte after it, and how many bytes more than units there are up to there.
+    let ends: Vec<u64> = []
+    let extra: Vec<u64> = []
+    let sum: u64 = 0
+    let b = openez.text.as_bytes(text)
+    for i in 0..b.len() {
+        if b[i] < 0xC0 { continue }
+        let len: u64 = if b[i] >= 0xF0 { 4 } else if b[i] >= 0xE0 { 3 } else { 2 }
+        sum = sum + (if len == 2 { 1 } else { 2 })
+        ends.push(i + len)
+        extra.push(sum)
+    }
+    if ends.is_empty() { return }
+    for i in 0..c.calls.len() { if c.calls[i].start is .Some(at) { c.calls[i].start = .Some(units(ends, extra, at)) } }
+    for i in 0..c.bindings.len() { if c.bindings[i].scope is .Some(s) { c.bindings[i].scope = .Some((units(ends, extra, s.0), units(ends, extra, s.1))) } }
+}
+
+fn units(ends: Vec<u64>, extra: Vec<u64>, at: u64) -> u64 {
+    let low: u64 = 0
+    let high = ends.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if ends[mid] <= at { low = mid + 1 } else { high = mid }
+    }
+    if low == 0 { at } else { at - extra[low - 1] }
+}

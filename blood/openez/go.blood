@@ -1,0 +1,47 @@
+/// Go.
+namespace openez.go
+
+pub fn rule(kind: str) -> Option<openez.walk.Rule> {
+    match kind {
+        "function_declaration" | "method_declaration" => openez.walk.Rule.symbol("function", true),
+        "type_spec" => openez.walk.Rule.symbol("type", false),
+        _ => .None,
+    }
+}
+
+pub fn exported(name: str) -> bool { !name.is_empty() && name.byte(0) >= 'A' && name.byte(0) <= 'Z' }
+
+fn bracket(b: u8) -> bool { b == '(' || b == ')' }
+
+/// `(s *Store)` → `s *Store`
+pub fn receiver(raw: str) -> str { std.text.trim(raw.trim_bytes(bracket)) }
+
+pub fn receiver_name(receiver: str) -> str {
+    let parts = std.text.split_whitespace(receiver)
+    if parts.is_empty() { "" } else { parts[0].clone() }
+}
+
+/// `s *Store` → `Store`, `s []byte` → `byte`
+pub fn receiver_type(receiver: str) -> str {
+    let parts = std.text.split_whitespace(receiver)
+    if parts.is_empty() { return "" }
+    let last = parts[parts.len() - 1]
+    let from = last.skip_bytes(0) { b => b == '*' }
+    while last[from..].starts_with("[]") { from = from + 2 }
+    last[from..].clone()
+}
+
+pub fn imports(t: openez.tree.Tree, n: u64, mut out: Vec<str>) {
+    let specs = t.inside(n, "import_spec")
+    let paths: Vec<u64> = []
+    for s in specs { let p = t.field(s, "path"); if p != openez.tree.NONE { paths.push(p) } }
+    if specs.is_empty() { paths = t.inside(n, "interpreted_string_literal") }
+    for p in paths {
+        let path = t.code(p).to_owned().trim_bytes({ b => b == '"' })
+        if !path.is_empty() { out.push(path) }
+    }
+}
+
+const OWN: str = " if for switch select case go defer return make len cap append copy delete panic recover new print println close complex real imag min max clear string int int8 int16 int32 int64 uint float32 float64 bool byte rune error "
+
+pub fn ignored(name: str) -> bool { openez.text.listed(OWN, name) }

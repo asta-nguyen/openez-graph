@@ -1,0 +1,108 @@
+/// Imports and exports of a JavaScript or TypeScript file, ESM and static CommonJS.
+namespace openez.script_modules
+
+const NONE: u64 = openez.tree.NONE
+
+/// `import .. from "x"`, but not `import x = require("x")`.
+pub fn is_import(t: openez.tree.Tree, n: u64) -> bool { t.kind(n) == "import_statement" && t.field(n, "source") != NONE }
+
+/// Fills in the imports and exports of the top-level statements, and adds the functions and classes that
+/// CommonJS exports hold as symbols.
+pub fn read(t: openez.tree.Tree, typed: bool, mut c: openez.code.Code, mut owners: Vec<openez.script_symbols.Owner>) {
+    let required: Vec<str> = []
+    for n in openez.script_tree.kids(t, 0) {
+        match t.kind(n) {
+            "import_statement" => if openez.script_tree.string(t, t.field(n, "source")) is .Some(module) && !module.is_empty() { imported(t, n, module, typed, mut c) },
+            "export_statement" => exported(t, n, typed, mut c),
+            "lexical_declaration" | "variable_declaration" => for d in t.children(n) {
+                let .Some(module) = openez.script_tree.required(t, if t.kind(d) == "variable_declarator" { t.field(d, "value") } else { NONE }) else { continue }
+                for b in openez.script_tree.required_names(t, t.field(d, "name")) { c.bindings.push(openez.code.Binding { local: b.0.clone(), module: module.clone(), imported: b.1.clone() }) }
+                required.push(module)
+            },
+            "expression_statement" => {
+                let e = openez.script_tree.first(t, n)
+                if openez.script_tree.required(t, e) is .Some(module) { required.push(module) }
+                if t.is(e, "assignment_expression") { assigned(t, e, mut c, mut owners) }
+            }
+            _ => {}
+        }
+    }
+    for module in required { c.imports.push(module.clone()) }
+    for o in owners {
+        if o.symbol.exported == .Some(true) && !o.default { c.exports.push(openez.code.Export { name: o.symbol.name.clone(), kind: .Local, local: o.symbol.name.clone() }) }
+    }
+}
+
+/// `import type ..`, `export type ..` or `{ type A }`: gone at run time, so it carries no calls.
+fn is_type(t: openez.tree.Tree, statement: u64, part: u64) -> bool {
+    openez.script_tree.marked(t, statement, "type") || (part != NONE && openez.script_tree.marked(t, part, "type"))
+}
+
+fn imported(t: openez.tree.Tree, n: u64, module: str, typed: bool, mut c: openez.code.Code) {
+    c.imports.push(module.clone())
+    let clause = t.child(n, "import_clause")
+    if clause == NONE { return }
+    for p in openez.script_tree.kids(t, clause) {
+        match t.kind(p) {
+            "identifier" => bind(t, n, p, p, "default", module, typed, mut c),
+            "namespace_import" => bind(t, n, p, openez.script_tree.first(t, p), "*", module, typed, mut c),
+            _ => for s in openez.script_tree.kids(t, p) {
+                let name = openez.script_tree.name(t, s, "name")
+                let alias = t.field(s, "alias")
+                if !name.is_empty() { bind(t, n, s, if alias == NONE { t.field(s, "name") } else { alias }, name, module, typed, mut c) }
+            },
+        }
+    }
+}
+
+fn bind(t: openez.tree.Tree, statement: u64, part: u64, local: u64, imported: str, module: str, typed: bool, mut c: openez.code.Code) {
+    if local == NONE { return }
+    c.bindings.push(openez.code.Binding { local: t.code(local).to_owned(), module: module.clone(), imported: imported.clone(), type_only: typed && is_type(t, statement, part) })
+}
+
+fn exported(t: openez.tree.Tree, n: u64, typed: bool, mut c: openez.code.Code) {
+    let inner = openez.script_symbols.exported_node(t, n)
+    if inner != NONE {
+        if !openez.script_tree.marked(t, n, "default") { return }
+        let kind = t.kind(inner)
+        let local = if kind == "identifier" || kind == "undefined" { t.code(inner).to_owned() } else if kind.contains("declaration") || kind == "class" || kind.contains("function") { openez.script_tree.name(t, inner, "name") } else { "" }
+        if local.is_empty() { local = "default" }
+        c.exports.push(openez.code.Export { name: "default", kind: .Local, local, type_only: typed && (kind == "interface_declaration" || kind == "type_alias_declaration") })
+        return
+    }
+    let module = openez.script_tree.string(t, t.field(n, "source")) ?? ""
+    if !module.is_empty() { c.imports.push(module.clone()) }
+    let clause = t.child(n, "export_clause")
+    if clause == NONE {
+        // `export * as ns` exports one object, not the names in it.
+        if !module.is_empty() && t.child(n, "namespace_export") == NONE { c.exports.push(openez.code.Export { name: "*", kind: .Star, module, type_only: typed && openez.text.squeeze(t.code(n)).starts_with("exporttype*") }) }
+        return
+    }
+    for s in openez.script_tree.kids(t, clause) {
+        let own = openez.script_tree.name(t, s, "name")
+        let name = if t.field(s, "alias") == NONE { own.clone() } else { openez.script_tree.name(t, s, "alias") }
+        if own.is_empty() || name.is_empty() { continue }
+        let type_only = typed && is_type(t, n, s)
+        c.exports.push(if module.is_empty() { openez.code.Export { name, kind: .Local, local: own, type_only } } else { openez.code.Export { name, kind: .Reexport, module: module.clone(), imported: own, type_only } })
+    }
+}
+
+/// `exports.a = ..`, `module.exports.a = ..` and `module.exports = { a, b: .. }`.
+fn assigned(t: openez.tree.Tree, n: u64, mut c: openez.code.Code, mut owners: Vec<openez.script_symbols.Owner>) {
+    let target = openez.script_tree.path(t, t.field(n, "left")) ?? return
+    let value = t.field(n, "right")
+    if value == NONE { return }
+    if target == "module.exports" {
+        if t.kind(value) != "object" { return }
+        for p in openez.script_tree.properties(t, value) { if p.bare { export_value(t, p.key, p.value, mut c, mut owners) } }
+        return
+    }
+    let name = if target.starts_with("module.exports.") { target[15..].clone() } else if target.starts_with("exports.") { target[8..].clone() } else { return }
+    if !name.contains(".") { export_value(t, name, value, mut c, mut owners) }
+}
+
+fn export_value(t: openez.tree.Tree, name: str, value: u64, mut c: openez.code.Code, mut owners: Vec<openez.script_symbols.Owner>) {
+    if value == NONE { return }
+    if openez.script_symbols.assigned(t, name, value) is .Some(o) { owners.push(o); return }
+    if t.kind(value) == "identifier" || t.kind(value) == "shorthand_property_identifier" { c.exports.push(openez.code.Export { name: name.clone(), kind: .Local, local: t.code(value).to_owned() }) }
+}

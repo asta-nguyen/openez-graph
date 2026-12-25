@@ -1,0 +1,253 @@
+/// `openez query`, `callers`, `callees`, `outline`, `context` and `routes`: the MCP tools for the shell.
+namespace openez.cmd_query
+
+fn at(s: openez.graph.Symbol) -> str { "${s.path}:${openez.graph.span(s)}" }
+
+/// The symbols an ambiguous name also matches, so the one shown is never taken for the only one.
+fn other_lines(reference: str, others: Vec<openez.graph.Symbol>, all: u64) -> Vec<str> {
+    if others.is_empty() { return [] }
+    let out: Vec<str> = ["", "$all symbols match '$reference'; the others (pass path:line to pick one):"]
+    for o in others { out.push("${at(o)} ${o.label}") }
+    if all > others.len() + 1 { out.push("… ${all - others.len() - 1} more") }
+    out
+}
+
+fn plural(n: u64, word: str) -> str { "$n $word${if n == 1 { "" } else { "s" }}" }
+
+/// The fields of a symbol's place, inside an object that is already open.
+fn place(mut w: std.json.Writer, s: openez.graph.Symbol) {
+    w.field_str("path", s.path)
+    if s.start is .Some(n) { w.field_i64("startLine", n) }
+    if s.end is .Some(n) { w.field_i64("endLine", n) }
+}
+
+fn head(mut w: std.json.Writer, k: openez.graph.Card, total: u64) {
+    w.field_str("symbol", k.symbol.label)
+    w.key("definition")
+    w.begin_object()
+    place(mut w, k.symbol)
+    w.end_object()
+    w.field_u64("total", total)
+}
+
+fn tail(mut w: std.json.Writer, k: openez.graph.Card) {
+    if k.others.is_empty() { return }
+    w.field_bool("ambiguous", true)
+    w.field_u64("definitionCount", k.definitions)
+    w.key("otherDefinitions")
+    w.begin_array()
+    for o in k.others { w.begin_object(); w.field_str("label", o.label); place(mut w, o); w.end_object() }
+    w.end_array()
+}
+
+fn callers_json(k: openez.graph.Card) -> str {
+    openez.json.of { w =>
+        w.begin_object()
+        head(mut w, k, k.total_callers)
+        w.key("callers")
+        w.begin_array()
+        for c in k.callers {
+            for line in call_lines(c) {
+                w.begin_object()
+                w.field_str("label", c.symbol.label)
+                w.field_str("path", c.symbol.path)
+                if line is .Some(n) { w.field_i64("line", n) }
+                if c.overloads > 0 { w.field_i64("overloads", c.overloads) }
+                w.end_object()
+            }
+        }
+        w.end_array()
+        tail(mut w, k)
+        w.end_object()
+    }
+}
+
+/// Each line `c` calls from: top-level code can call several times.
+fn call_lines(c: openez.graph.Caller) -> Vec<Option<i64>> {
+    if c.lines.is_empty() { return [if c.line is .Some(_) { c.line } else { c.symbol.start }] }
+    c.lines.map { n => Option.Some(n) }
+}
+
+fn callers_text(k: openez.graph.Card, reference: str) -> str {
+    let out: Vec<str> = []
+    for c in k.callers {
+        let fits = if c.overloads > 0 { " (fits ${c.overloads} overloads)" } else { "" }
+        for line in call_lines(c) { out.push("${c.symbol.path}:${if line is .Some(n) { "$n" } else { "?" }} ${c.symbol.label}$fits") }
+    }
+    let shown = if k.callers.len() < k.total_callers { "${k.callers.len()} of ${plural(k.total_callers, "caller")}" } else { plural(k.total_callers, "caller") }
+    let lines: Vec<str> = ["${k.symbol.label} (${k.symbol.path}:${if k.symbol.start is .Some(n) { "$n" } else { "?" }}): $shown, ${plural(out.len(), "call site")}"]
+    lines.append_move(out)
+    lines.append_move(other_lines(reference, k.others, k.definitions))
+    std.text.join(lines, "\n")
+}
+
+fn callees_json(k: openez.graph.Card) -> str {
+    openez.json.of { w =>
+        w.begin_object()
+        head(mut w, k, k.total_callees)
+        w.key("callees")
+        w.begin_array()
+        for c in k.callees { w.begin_object(); w.field_str("label", c.label); place(mut w, c); w.end_object() }
+        w.end_array()
+        tail(mut w, k)
+        w.end_object()
+    }
+}
+
+fn callees_text(k: openez.graph.Card, reference: str) -> str {
+    let shown = if k.callees.len() < k.total_callees { "${k.callees.len()} of ${plural(k.total_callees, "symbol")}" } else { plural(k.total_callees, "symbol") }
+    let lines: Vec<str> = ["${k.symbol.label} (${k.symbol.path}:${if k.symbol.start is .Some(n) { "$n" } else { "?" }}): calls $shown"]
+    for c in k.callees { lines.push("${at(c)} ${c.label}") }
+    lines.append_move(other_lines(reference, k.others, k.definitions))
+    std.text.join(lines, "\n")
+}
+
+fn context_text(c: openez.context.Context, reference: str) -> str {
+    let out: Vec<str> = [if c.symbol is .Some(s) { "[symbol: ${s.label} | ${at(s)}]" } else { "[$reference]" }]
+    if c.symbol is .Some(_) && c.total_callers == 0 { out.push("Callers: none found in the index.") }
+    list(mut out, "Callers", c.callers, c.total_callers)
+    list(mut out, "Calls", c.callees, c.total_callees)
+    list(mut out, "Extends or implements", c.supertypes.map { r => r.symbol.clone() }, 0)
+    list(mut out, "Extended or implemented by", c.subtypes.map { r => r.symbol.clone() }, 0)
+    if !c.files.is_empty() { out.push("Related files (${c.files.len()}):") }
+    for f in c.files { out.push("- $f") }
+    if !c.chunks.is_empty() { out.push("Related chunks (${c.chunks.len()}):") }
+    for s in c.chunks { out.push("- ${at(s)}${if s.label.is_empty() { "" } else { " ${s.label}" }}") }
+    out.append_move(other_lines(reference, c.others, c.definitions))
+    // Quoted so that the hint is safe to paste into a shell.
+    out.push("\nSource snippets: openez context '${reference.replace("'", "'\\''")}' --json")
+    std.text.join(out, "\n")
+}
+
+fn list(mut out: Vec<str>, title: str, entries: Vec<openez.graph.Symbol>, total: u64) {
+    if entries.is_empty() { return }
+    out.push("$title (${if total > entries.len() { "${entries.len()} of $total" } else { "${entries.len()}" }}):")
+    for e in entries { out.push("- ${at(e)} ${e.label}") }
+}
+
+fn not_found(message: str, key: str, value: str) -> openez.command.Stop {
+    openez.command.Stop { code: "not_found", message: message.clone(), key: key.clone(), value: openez.chunks.quoted(value) }
+}
+
+/// A file that exists here is looked up by its path in the project, so the command works from any folder.
+fn outline(a: openez.command.Args) -> u8
+    needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { openez.Fail, openez.command.Stop } {
+    let here = openez.workspace.absolute(a.words[0])
+    let exists = try { std.sys.Fs.stat(here)?.kind == .File } catch { std.sys.IoError { .. } => false }
+    let p = if exists && !a.has("--path") {
+        let start = std.path.parent(here) ?? "/"
+        let .Some(p) = openez.command.open(start, false)? else { fail openez.command.no_workspace(start) }
+        p.clone()
+    } else { openez.command.open_for(a, false)? }
+    defer p.close()
+    let name = a.words[0].clone()
+    if exists {
+        let file = try { std.sys.Fs.resolve(here)? } catch { std.sys.IoError { .. } => here.clone() }
+        let root = try { std.sys.Fs.resolve(p.workspace.root)? } catch { std.sys.IoError { .. } => p.workspace.root.clone() }
+        if file.starts_with("$root/") { name = file[root.len() + 1..].clone() }
+    }
+    let .Some(o) = openez.outline.of(p.db, name)? else {
+        fail not_found("File not found in the index: '${a.words[0]}'. Check the path, or that the file is not ignored.", "path", a.words[0])
+    }
+    openez.command.print(if a.has("--json") { openez.json.of { w => o.write(mut w) } } else { o.text() })
+    0
+}
+
+fn routes(a: openez.command.Args) -> u8
+    needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { openez.Fail, openez.command.Stop } {
+    let limit = openez.command.positive(a.text("--limit"), "--limit", 500)?
+    let p = openez.command.open_for(a)?
+    defer p.close()
+    let query = openez.text.trim(std.text.join(a.words, " "))
+    let f = openez.route_search.find(p.db, query, a.text("--method"), limit)?
+    if f.total == 0 {
+        let asked = openez.text.trim("${a.text("--method")} $query")
+        fail not_found(if asked.is_empty() { "No routes found. Route detection covers Express, Hono, Next.js, NestJS, FastAPI, Flask, Django and Django REST framework." }
+            else { "No route matches '$asked'. Try 'openez routes' to list them, or 'openez query'." }, "query", query)
+    }
+    if a.has("--json") { openez.command.print(openez.json.of { w => f.write(mut w) }) } else {
+        let lines = f.routes.map { m => m.text_line() }
+        if f.routes.len() < f.total { lines.push("… ${f.total - f.routes.len()} more (raise --limit)") }
+        if f.ambiguous { lines.push("\nSeveral handlers serve the same route; check which app handles the request.") }
+        openez.command.print(std.text.join(lines, "\n"))
+    }
+    if f.ambiguous { 3 } else { 0 }
+}
+
+fn query(a: openez.command.Args) -> u8
+    needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { openez.Fail, openez.command.Stop } {
+    let budget = openez.command.positive(a.text("--max-tokens"), "--max-tokens", 1000000000)?
+    let p = openez.command.open_for(a)?
+    defer p.close()
+    let max_bytes = openez.workspace.max_file_bytes(p.registry)?
+    let files = openez.source.Reader.new(p.workspace.root, max_bytes)
+    let question = std.text.join(a.words, " ")
+    let provider = openez.embed.Provider {}
+    openez.embed.renew(mut provider, p.registry)?
+    let r = openez.query.run(p.db, mut files, question, openez.embed.near(p.db, mut provider, question)?, budget)?
+    if r.text.is_empty() && r.sources.is_empty() { fail not_found("No results. Try other words, or grep for exact strings.", "query", question) }
+    openez.command.print(if a.has("--json") { openez.json.answer(r, .Some(openez.query.full_file_tokens(p.db, mut files, r, max_bytes)?)) } else { r.text.clone() })
+    0
+}
+
+/// `callers` and `callees` are the two halves of a symbol's card.
+fn half(a: openez.command.Args, callers: bool) -> u8
+    needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { openez.Fail, openez.command.Stop } {
+    let limit = openez.command.positive(a.text("--limit"), "--limit", 200)?
+    let p = openez.command.open_for(a)?
+    defer p.close()
+    let files = openez.source.Reader.new(p.workspace.root, openez.workspace.max_file_bytes(p.registry)?)
+    let name = a.words[0]
+    let .Some(k) = openez.graph.card(p.db, name, openez.rank.load(p.workspace.root), mut files, limit, 1000000000)? else {
+        fail not_found("No symbol '$name' in the index. Try 'openez query $name'.", "symbol", name)
+    }
+    openez.command.print(match (callers, a.has("--json")) {
+        (true, true) => callers_json(k),
+        (true, false) => callers_text(k, name),
+        (false, true) => callees_json(k),
+        (false, false) => callees_text(k, name),
+    })
+    if k.others.is_empty() { 0 } else { 3 }
+}
+
+fn context(a: openez.command.Args) -> u8
+    needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { openez.Fail, openez.command.Stop } {
+    let hops = openez.command.positive(a.text("--hops"), "--hops", 1000000000)?
+    let limit = openez.command.positive(a.text("--limit"), "--limit", 200)?
+    let budget = openez.command.positive(a.text("--max-tokens"), "--max-tokens", 1000000000)?
+    let p = openez.command.open_for(a)?
+    defer p.close()
+    let name = a.words[0]
+    let c = openez.context.of(p.db, name, openez.rank.load(p.workspace.root), hops, limit, budget)?
+    if c.symbol is .None && c.files.is_empty() && c.chunks.is_empty() {
+        fail not_found("No symbol or file '$name' in the index. Try 'openez query $name'.", "symbolOrPath", name)
+    }
+    let json = if c.others.is_empty() { c.json.clone() } else { "${c.json[..c.json.len() - 1]},\"ambiguous\":true}" }
+    openez.command.print(if a.has("--json") { openez.json.laid_out(json) } else { context_text(c, name) })
+    if c.others.is_empty() { 0 } else { 3 }
+}
+
+fn report(a: openez.command.Args) -> u8
+    needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { openez.Fail, openez.command.Stop } {
+    let limit = try { openez.command.positive(a.text("--limit"), "--limit", 31)? } catch { openez.command.Stop { .. } => 31 }
+    if limit > 30 { fail openez.Fail { message: "--limit must be a whole number from 1 to 30, got '${a.text("--limit")}'" } }
+    let p = openez.command.open_for(a)?
+    defer p.close()
+    let r = openez.report.of(p.db, p.workspace, limit)?
+    if r.code_files == 0 { fail not_found(openez.report.EMPTY, "workspaceId", p.workspace.id) }
+    openez.command.print(if a.has("--json") { openez.json.of { w => r.write(mut w) } } else { r.text() })
+    0
+}
+
+/// `args` starts with the command's name.
+pub fn run(args: [str]) -> u8 needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let a = match openez.command.read(args[0], args[1..]) { .Ok(a) => a, .Err(status) => return status }
+    try {
+        match args[0] {
+            "query" => query(a)?, "callers" => half(a, true)?, "callees" => half(a, false)?, "outline" => outline(a)?, "context" => context(a)?, "report" => report(a)?, _ => routes(a)?,
+        }
+    } catch {
+        openez.Fail { message } => openez.command.refuse(a.has("--json"), "error", message),
+        openez.command.Stop { code, message, key, value } => openez.command.refuse(a.has("--json"), code, message, key, value),
+    }
+}

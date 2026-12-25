@@ -1,0 +1,89 @@
+/// Java.
+namespace openez.java
+
+pub fn rule(kind: str) -> Option<openez.walk.Rule> {
+    match kind {
+        "package_declaration" => openez.walk.Rule.symbol("package", false),
+        "class_declaration" => openez.walk.Rule.symbol("class", true),
+        "interface_declaration" => openez.walk.Rule.symbol("interface", true),
+        "enum_declaration" => openez.walk.Rule.symbol("enum", true),
+        "record_declaration" => openez.walk.Rule.symbol("record", true),
+        "enum_constant" => openez.walk.Rule.symbol("const", true),
+        "method_declaration" => openez.walk.Rule.symbol("function", true),
+        "constructor_declaration" | "compact_constructor_declaration" => openez.walk.Rule.symbol("constructor", true),
+        "object_creation_expression" => .Some(openez.walk.Rule { kind: "", opens: false, only_scope: true }),
+        _ => .None,
+    }
+}
+
+pub fn name(t: openez.tree.Tree, n: u64) -> Option<str> {
+    if t.kind(n) != "package_declaration" { return openez.walk.field_name(t, n, "name") }
+    let f = t.pick(n) { k => k == "scoped_identifier" || k == "identifier" }
+    if f == openez.tree.NONE { .None } else { .Some(t.code(f).to_owned()) }
+}
+
+fn has_modifier(t: openez.tree.Tree, n: u64, modifier: str) -> bool {
+    for m in t.children(n) {
+        if t.kind(m) == "modifiers" { for k in t.parts(m) { if t.kind(k) == modifier { return true } } }
+    }
+    false
+}
+
+pub fn exported(t: openez.tree.Tree, n: u64) -> bool { t.kind(n) == "package_declaration" || t.kind(n) == "enum_constant" || has_modifier(t, n, "public") }
+
+/// `import static` reaches static methods only, so they have a kind of their own.
+pub fn symbol_kind(t: openez.tree.Tree, n: u64, base: str) -> str {
+    if t.kind(n) == "method_declaration" && has_modifier(t, n, "static") { "static_function" } else { base.clone() }
+}
+
+/// `new Task() { .. }` is a class without a name; a plain `new Task()` holds nothing.
+pub fn anonymous(t: openez.tree.Tree, n: u64, w: openez.walk.Walk) -> Option<str> {
+    if t.child(n, "class_body") == openez.tree.NONE { .None } else { .Some(openez.walk.prefixed(w, "<anonymous>")) }
+}
+
+/// `import static a.B.c;` → `static a.B.c`
+pub fn imports(t: openez.tree.Tree, n: u64, mut out: Vec<str>) {
+    let words = std.text.split_whitespace(t.code(n).to_owned().replace(";", " "))
+    if words.len() > 1 { out.push(std.text.join(words.slice(1, words.len()), " ")) }
+}
+
+/// `a.b().c(1)` → `a.b().c`
+pub fn callee(t: openez.tree.Tree, n: u64) -> Option<str> {
+    let name = t.field(n, "name")
+    if name == openez.tree.NONE { return .None }
+    let on = t.field(n, "object")
+    let path = if on == openez.tree.NONE { "" } else { "${t.code(on)}." }
+    // `Outer.super.run()`
+    for k in t.parts(n) { if k != on && t.kind(k) == "super" { path.push("super.") } }
+    path.push(t.code(name))
+    .Some(path)
+}
+
+/// In a class without a name a bare call may reach a method of the class it extends, so it is dropped.
+pub fn qualify(t: openez.tree.Tree, n: u64, name: str, mut c: openez.receivers.Cache) -> Option<str> {
+    if openez.receivers.typed(t, n, name, mut c) is .Some(typed) { return .Some(typed) }
+    if name.contains(".") && !name.starts_with("this.") { return .None }
+    let body = t.around(n) { k => k == "class_body" || k == "interface_body" || k == "enum_body" || k == "enum_body_declarations" || k == "annotation_type_body" }
+    if !t.is(body, "class_body") { return .None }
+    let owner = t.parent(body)
+    if t.is(owner, "object_creation_expression") || t.is(owner, "enum_constant") { .Some("") } else { .None }
+}
+
+const OWN: str = " if for while switch catch return throw new super this assert synchronized try do else case instanceof null true false void break continue default finally package import "
+
+pub fn normalize(raw: str) -> str { openez.receivers.path(raw) }
+
+pub fn ignored(name: str) -> bool { openez.text.listed(OWN, name) }
+
+pub fn params(t: openez.tree.Tree, n: u64) -> Option<(i64, i64)> {
+    if t.kind(n) != "method_declaration" && t.kind(n) != "constructor_declaration" { return .None }
+    let list = t.field(n, "parameters")
+    if list == openez.tree.NONE { return .None }
+    let count: i64 = 0
+    let any = false
+    for p in t.children(list) {
+        if t.kind(p) == "formal_parameter" { count = count + 1 }
+        if t.kind(p) == "spread_parameter" { any = true }
+    }
+    .Some((count, if any { -1 } else { count }))
+}

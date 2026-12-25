@@ -1,0 +1,52 @@
+/// Angular templates, inline (`template: "..."`) or in a `templateUrl` file.
+namespace openez.angular
+
+/// A call (`addItem`, or `cart.total` on a field) or a custom element's tag, with the byte it starts at.
+pub struct Reference { pub tag: bool, pub name: str, pub start: u64 }
+
+const COMMENT: openez.re.Regex = openez.re.compile(r#"<!--[\s\S]*?-->"#)
+/// `let item`, `@for (item of`, `#form`, `as user`
+const VARIABLE: openez.re.Regex = openez.re.compile(r#"\blet\s+([A-Za-z_$][\w$]*)|@for\s*\(\s*([A-Za-z_$][\w$]*)|#([A-Za-z_$][\w$]*)|\bas\s+([A-Za-z_$][\w$]*)"#)
+/// `(click)=".."`, `[title]=".."`, `[(value)]=".."`, `*ngIf=".."`
+const BINDING: openez.re.Regex = openez.re.compile(r#"\s(\([\w.:-]+\)|\[\(?[\w.@-]+\)?\]|\*[\w-]+|on-[\w-]+|bind-[\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')"#)
+const MUSTACHE: openez.re.Regex = openez.re.compile(r#"\{\{([\s\S]*?)\}\}"#)
+const BLOCK: openez.re.Regex = openez.re.compile(r#"@(?:if|else if|for|switch|case|defer)\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)"#)
+const CALL: openez.re.Regex = openez.re.compile(r#"([A-Za-z_$][\w$]*(?:\s*!?\??\.\s*[A-Za-z_$][\w$]*)*)\s*\("#)
+const TAG: openez.re.Regex = openez.re.compile(r#"<([a-z][a-z0-9]*-[a-z0-9-]*)(?=[\s/>])"#)
+/// Template syntax and JavaScript that can stand before a `(`.
+const SYNTAX: str = " if for switch case while function return typeof new track let of as "
+
+fn calls(expression: str, at: u64, variables: Set<str>, mut out: Vec<Reference>) {
+    for m in CALL.all(expression) {
+        // `load().then(` is a call on a call's result, not on a name.
+        if openez.text.trim(expression[..m.start]).ends_with(".") { continue }
+        let name = openez.text.squeeze(m.get(expression, 1)).replace("!", "").replace("?", "")
+        let root = openez.text.root(name)
+        if !openez.text.listed(SYNTAX, root) && !variables.contains(root) { out.push(Reference { tag: false, name, start: at + m.start }) }
+    }
+}
+
+/// Calls on the template's own variables are left out.
+pub fn references(template: str) -> Vec<Reference> {
+    let text = COMMENT.blank(template)
+    let variables = Set.new<str>()
+    for m in VARIABLE.all(text) { for i in 1..5 { if m.has(i) { variables.insert(m.get(text, i).to_owned()) } } }
+    let out: Vec<Reference> = []
+    for m in BINDING.all(text) {
+        let span = m.span(2) ?? m.span(3) ?? (m.end, m.end)
+        calls(text[span.0..span.1], span.0, variables, mut out)
+    }
+    for r in [MUSTACHE, BLOCK] { for m in r.all(text) { let span = m.span(1) ?? (m.end, m.end); calls(text[span.0..span.1], span.0, variables, mut out) } }
+    for m in TAG.all(text) { out.push(Reference { tag: true, name: m.get(text, 1).to_owned(), start: m.start + 1 }) }
+    out
+}
+
+/// An HTML file may be a component's template. The graph drops these calls when no component names the file.
+pub fn page(text: str, mut c: openez.code.Code) {
+    for r in references(text) {
+        let callee = if r.tag { "<${r.name}>" } else { r.name.clone() }
+        c.calls.push(openez.code.Call { caller: "", callee: callee.clone(), start: .Some(r.start) })
+        openez.text.push_new(mut c.called, callee)
+    }
+    openez.script.to_utf16(text, mut c)
+}

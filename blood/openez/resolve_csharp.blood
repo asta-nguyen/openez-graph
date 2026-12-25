@@ -1,0 +1,377 @@
+/// Which method a C# call reaches. Names are looked up in the order of the language: types around
+/// the caller, then each namespace around it with its own using directives, then the usings of the
+/// file and of its project. The first step that knows a name decides, even when it is not certain.
+namespace openez.resolve_csharp
+
+/// A type of one project, with all parts of a partial type.
+struct Type {
+    project: str,
+    space: str,
+    /// `Outer::Inner` for a nested type.
+    name: str,
+    /// The file it is in, or nothing when it has parts in several.
+    file: Option<u64>,
+    methods: Map<str, Vec<openez.arity.Place>>,
+}
+
+/// What a name stands for. `Unclear` is taken, but not by one thing of this workspace.
+enum Bound { Free, Unclear, Type { id: u64 }, Space { name: str } }
+
+/// What the using directives of one namespace block, file or project bring in.
+struct Usings { aliases: Map<str, Option<u64>>, spaces: Vec<str>, statics: Vec<u64> }
+
+/// A namespace block has a key, `name@line`, with `#n` after it for the nth more of that name on that line.
+struct Source {
+    project: str,
+    /// The key of the block around each block.
+    outer: Map<str, str>,
+    /// Usings by the block they are in, "" for those of the whole file.
+    usings: Map<str, u64>,
+}
+
+pub struct Resolver {
+    types: Vec<Type>,
+    /// Types by `namespace|name`: one per project that has it.
+    by_name: Map<str, Vec<u64>>,
+    /// Every namespace, with the file that declares it, or nothing when several do.
+    spaces: Map<str, Option<u64>>,
+    usings: Vec<Usings>,
+    /// `global using` directives by project.
+    globals: Map<str, u64>,
+    sources: Map<u64, Source>,
+    callers: openez.arity.Callers,
+}
+
+const TYPES: str = " class struct interface record enum delegate "
+
+pub fn new(files: openez.resolve.Files) -> Resolver needs { std.sys.Fs } {
+    let r = Resolver { types: [], by_name: Map.new(), spaces: Map.new(), usings: [], globals: Map.new(), sources: Map.new(), callers: openez.arity.Callers {} }
+    let known: Map<str, bool> = Map.new()
+    for i in 0..files.list.len() {
+        if files.list[i].language == "csharp" { r.declare(files.list[i], i, project(files.root, files.list[i].path, mut known)) }
+    }
+    for i in 0..files.list.len() { if files.list[i].language == "csharp" { r.add_usings(files.list[i], i) } }
+    r
+}
+
+/// The nearest folder above `path` that holds a `.csproj` file, or "" for the workspace itself.
+fn project(root: str, path: str, mut known: Map<str, bool>) -> str needs { std.sys.Fs } {
+    let dir = path.clone()
+    while true {
+        dir = dir[..dir.rfind("/") ?? 0].clone()
+        if dir.is_empty() { break }
+        let has = known.lookup_str(dir) ?? has_project("$root/$dir")
+        known.insert(dir.clone(), has)
+        if has { break }
+    }
+    dir
+}
+
+fn has_project(dir: str) -> bool needs { std.sys.Fs } {
+    let list = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return false }
+    for e in list { if e.name.ends_with(".csproj") { return true } }
+    false
+}
+
+/// The namespace in a block's key.
+fn space_of(key: str) -> str { key[..key.rfind("@") ?? 0].clone() }
+
+/// `a` without what follows the last `sep`: the namespace or type around it.
+fn outer(a: str, sep: str) -> str { a[..a.rfind(sep) ?? 0].clone() }
+
+/// Where something is that was in `known` and now turns up in `file`.
+fn only(known: Option<Option<u64>>, file: u64) -> Option<u64> {
+    let .Some(had) = known else { return .Some(file) }
+    if had == .Some(file) { had } else { .None }
+}
+
+// ── What the workspace declares ──
+
+fn Resolver.declare(mut r: Resolver, f: openez.resolve.File, file: u64, move project: str) {
+    let outside: Map<str, str> = Map.new()
+    let times: Map<str, u64> = Map.new()
+    // The type a member belongs to is the last one of its name before it, with these lines.
+    let last: Map<str, (u64, u64, u64)> = Map.new()
+    for i in 0..f.code.symbols.len() {
+        let s = f.code.symbols[i]
+        if s.kind == "namespace" {
+            let key = "${s.name}@${s.first}"
+            let n = times.lookup_str(key) ?? 0
+            times.insert(key.clone(), n + 1)
+            outside.insert(if n > 0 { "$key#$n" } else { key }, s.receiver.clone())
+            // `A.B` declares `A` too.
+            let space = s.name.clone()
+            while !space.is_empty() {
+                let where = only(r.spaces.lookup_str(space), file)
+                r.spaces.insert(space.clone(), where)
+                space = outer(space, ".")
+            }
+        } else if s.kind == "method" || s.kind == "static_method" {
+            let cut = s.name.rfind("::") ?? continue
+            let .Some(owner) = last.lookup_str(s.name[..cut]) else { continue }
+            if s.first >= owner.1 && s.first <= owner.2 { r.types[owner.0].methods.push_entry(s.name[cut + 2..].clone(), openez.arity.Place { file, index: i }) }
+        } else if openez.text.listed(TYPES, s.kind) {
+            let space = space_of(s.receiver)
+            let id = r.in_project(r.types_in(space, s.name), project) ?? r.types.len()
+            if id == r.types.len() {
+                r.by_name.push_entry("$space|${s.name}", id)
+                r.types.push(Type { project: project.clone(), space, name: s.name.clone(), file: .Some(file), methods: Map.new() })
+            }
+            r.types[id].file = only(.Some(r.types[id].file), file)
+            last.insert(s.name.clone(), (id, s.first, s.last))
+        }
+    }
+    r.sources.insert(file, Source { project, outer: outside, usings: Map.new() })
+}
+
+/// Types called `name` in `space`, one per project.
+fn Resolver.types_in(r: Resolver, space: str, name: str) -> Vec<u64> { r.by_name.lookup_str("$space|$name") ?? [] }
+
+fn Resolver.in_project(r: Resolver, types: Vec<u64>, project: str) -> Option<u64> {
+    for id in types { if r.types[id].project == project { return .Some(id) } }
+    .None
+}
+
+/// The type `name` declared inside type `id`.
+fn Resolver.nested(r: Resolver, id: u64, name: str) -> Option<u64> {
+    let t = r.types[id]
+    r.in_project(r.types_in(t.space, "${t.name}::$name"), t.project)
+}
+
+/// Every type `path` may name in full, its namespace being at least `least` parts long.
+fn Resolver.types_at(r: Resolver, path: str, least: u64) -> Vec<u64> {
+    let parts = path.split(".")
+    let out: Vec<u64> = []
+    let space: str = ""
+    for i in 0..parts.len() {
+        if i > 0 {
+            space = if i == 1 { parts[0].clone() } else { "$space.${parts[i - 1]}" }
+            if !r.spaces.contains_str(space) { break }
+        }
+        if i < least { continue }
+        for id in r.types_in(space, parts[i]) {
+            let found: Option<u64> = .Some(id)
+            for k in i + 1..parts.len() { if found is .Some(t) { found = r.nested(t, parts[k]) } }
+            if found is .Some(t) { out.push(t) }
+        }
+    }
+    out
+}
+
+/// What `name` is among the types and namespaces of `space`.
+fn Resolver.inside(r: Resolver, space: str, name: str) -> Bound {
+    let types = r.types_in(space, name)
+    let full = if space.is_empty() { name.clone() } else { "$space.$name" }
+    let declared = r.spaces.contains_str(full)
+    if types.is_empty() { return if declared { .Space(full) } else { .Free } }
+    if types.len() == 1 && !declared { .Type(types[0]) } else { .Unclear }
+}
+
+// ── Using directives ──
+
+@derive(Copy, Eq)
+enum Kind { Space, Static, Alias }
+
+struct Using { kind: Kind, everywhere: bool, name: str, target: str }
+
+/// Reads `using X;`, `using static X;` or `using A = X;`, with or without `global`.
+fn parse(text: str) -> Option<Using> {
+    let body = openez.text.trim(text)
+    if body.ends_with(";") { body = openez.text.trim(body[..body.len() - 1]) }
+    let u = Using { kind: .Space, everywhere: body.starts_with("global "), name: "", target: "" }
+    if u.everywhere { body = openez.text.trim(body[7..]) }
+    if !body.starts_with("using ") { return .None }
+    body = openez.text.trim(body[6..])
+    let equals = body.find("=") ?? body.len()
+    if body.starts_with("static ") {
+        u.kind = .Static
+        body = openez.text.trim(body[7..])
+    } else if equals < body.len() {
+        u.kind = .Alias
+        u.name = openez.text.trim(body[..equals])
+        body = openez.text.trim(body[equals + 1..])
+        if !openez.text.is_identifier(u.name) { return .None }
+    }
+    if body.is_empty() { return .None }
+    u.target = if body.starts_with("global::") { body[8..].clone() } else { body }
+    .Some(u)
+}
+
+/// A directive inside a namespace block comes with the block's key and a NUL before it.
+fn split(raw: str) -> (str, str) {
+    let cut = raw.find("\0") ?? return ("", raw.clone())
+    (raw[..cut].clone(), raw[cut + 1..].clone())
+}
+
+/// What a directive names, read inside `space`: `A.B.target`, then `A.target`, then `target`.
+fn Resolver.look_up(r: Resolver, u: Using, move space: str) -> Bound {
+    while true {
+        let name = if space.is_empty() { u.target.clone() } else { "$space.${u.target}" }
+        if u.kind != .Space {
+            let types = r.types_at(name, 0)
+            if types.len() == 1 { return .Type(types[0]) }
+        }
+        if u.kind != .Static && r.spaces.contains_str(name) { return .Space(name) }
+        if space.is_empty() { break }
+        space = outer(space, ".")
+    }
+    .Free
+}
+
+fn Resolver.add_usings(mut r: Resolver, f: openez.resolve.File, file: u64) {
+    let .Some(source) = r.sources.lookup(file) else { return }
+    for raw in f.code.imports {
+        let (key, text) = split(raw)
+        let .Some(u) = parse(text) else { continue }
+        let found = r.look_up(u, if u.everywhere { "" } else { space_of(key) })
+        let known = if u.everywhere { r.globals.lookup_str(source.project) } else { source.usings.lookup_str(key) }
+        let id = known ?? r.usings.len()
+        if known is .None {
+            r.usings.push(Usings { aliases: Map.new(), spaces: [], statics: [] })
+            if u.everywhere { r.globals.insert(source.project.clone(), id) } else { source.usings.insert(key, id) }
+        }
+        match u.kind {
+            .Space => if found is .Space(s) { r.usings[id].spaces.push(s) },
+            .Static => if found is .Type(t) { r.usings[id].statics.push(t) },
+            // An alias of something outside the workspace still takes the name.
+            .Alias => if !r.usings[id].aliases.contains_str(u.name) { r.usings[id].aliases.insert(u.name, if found is .Type(t) { .Some(t) } else { .None }) },
+        }
+    }
+    r.sources.insert(file, source)
+}
+
+/// What the usings `groups`, taken together, make of `name`. An alias comes first.
+fn Resolver.brought(r: Resolver, groups: Vec<u64>, name: str) -> Bound {
+    let found: Vec<u64> = []
+    for g in groups { if r.usings[g].aliases.lookup_str(name) is .Some(a) { return if a is .Some(id) { .Type(id) } else { .Unclear } } }
+    for g in groups {
+        for s in r.usings[g].spaces { for id in r.types_in(s, name) { if !found.contains(id) { found.push(id) } } }
+        for t in r.usings[g].statics { if r.nested(t, name) is .Some(id) { if !found.contains(id) { found.push(id) } } }
+    }
+    if found.is_empty() { .Free } else if found.len() == 1 { .Type(found[0]) } else { .Unclear }
+}
+
+// ── Calls ──
+
+/// Where a call is made: the namespace block and type around it, "" when there is none.
+struct Scope { file: u64, key: str, type: str }
+
+/// The namespace blocks around the call, inside out, that have usings of their own.
+fn Resolver.blocks(r: Resolver, at: Scope) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    let .Some(source) = r.sources.get_view(at.file) else { return out }
+    let key = at.key.clone()
+    while !key.is_empty() {
+        if source.usings.lookup_str(key) is .Some(id) { out.push((space_of(key), id)) }
+        let next = source.outer.lookup_str(key) ?? ""
+        // A block is named after the one around it, so a longer name would be a damaged index.
+        if space_of(next).len() >= space_of(key).len() { break }
+        key = next
+    }
+    out
+}
+
+/// The usings of the whole file and of its project.
+fn Resolver.shared(r: Resolver, file: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let .Some(source) = r.sources.get_view(file) else { return out }
+    if source.usings.lookup_str("") is .Some(id) { out.push(id) }
+    if r.globals.lookup_str(source.project) is .Some(id) { out.push(id) }
+    out
+}
+
+/// What the first name of a path stands for at the call.
+fn Resolver.head(r: Resolver, at: Scope, name: str) -> Bound {
+    let space = space_of(at.key)
+    let type = at.type.clone()
+    while !type.is_empty() {
+        let found = r.types_in(space, "$type::$name")
+        if !found.is_empty() { return if found.len() == 1 { .Type(found[0]) } else { .Unclear } }
+        type = outer(type, "::")
+    }
+    let blocks = r.blocks(at)
+    while true {
+        let found = r.inside(space, name)
+        if !(found is .Free) { return found }
+        for b in blocks {
+            if b.0 != space { continue }
+            found = r.brought([b.1], name)
+            if !(found is .Free) { return found }
+            break
+        }
+        if space.is_empty() { break }
+        space = outer(space, ".")
+    }
+    r.brought(r.shared(at.file), name)
+}
+
+/// The type `A.B.C` stands for at the call.
+fn Resolver.type_named(r: Resolver, at: Scope, path: str) -> Option<u64> {
+    let parts = path.split(".")
+    let found = r.head(at, parts[0])
+    for i in 1..parts.len() {
+        found = match found {
+            .Space(s) => r.inside(s, parts[i]),
+            .Type(id) => if r.nested(id, parts[i]) is .Some(n) { .Type(n) } else { .Unclear },
+            _ => return .None,
+        }
+    }
+    if found is .Type(id) { .Some(id) } else { .None }
+}
+
+fn Resolver.methods(r: Resolver, id: Option<u64>, name: str) -> Vec<openez.arity.Place> {
+    let .Some(t) = id else { return [] }
+    r.types[t].methods.lookup_str(name) ?? []
+}
+
+/// Static methods `name` of the types that `using static` opens at the call.
+fn Resolver.opened(r: Resolver, files: openez.resolve.Files, at: Scope, name: str) -> Vec<openez.arity.Place> {
+    let groups: Vec<u64> = []
+    for b in r.blocks(at) { groups.push(b.1) }
+    groups.append_move(r.shared(at.file))
+    let types: Vec<u64> = []
+    for g in groups { for t in r.usings[g].statics { if !types.contains(t) { types.push(t) } } }
+    let out: Vec<openez.arity.Place> = []
+    for t in types { for p in r.methods(.Some(t), name) { if openez.arity.symbol(files, p).kind == "static_method" { out.push(p) } } }
+    out
+}
+
+/// The symbols `call`, made in file `from`, may reach; none when that is not certain.
+pub fn Resolver.targets(mut r: Resolver, files: openez.resolve.Files, from: u64, call: openez.code.Call) -> Vec<openez.resolve.Target> needs { std.sys.Fs } {
+    let symbols = files.list[from].code.symbols
+    let named = r.callers.named(files, from, call.caller)
+    let caller = if named.len() == 1 { named[0] } else { openez.arity.around(symbols, named, call.line) ?? return [] }
+    let at = Scope { file: from, key: symbols[caller].receiver.clone(), type: outer(call.caller, "::") }
+    let rooted = call.callee.starts_with("global::")
+    let callee = if rooted { call.callee[8..].clone() } else { call.callee.clone() }
+    let own: Option<u64> = if at.type.is_empty() { .None } else { r.in_project(r.types_in(space_of(at.key), at.type), r.project_of(from)) }
+    let dot = callee.rfind(".") ?? {
+        let found = r.methods(own, callee)
+        return openez.arity.pick(files, if found.is_empty() { r.opened(files, at, callee) } else { found }, call.args)
+    }
+    let path = callee[..dot].clone()
+    let method = callee[dot + 1..].clone()
+    let type: Option<u64> = if path == "this" { own }
+        else if path.starts_with("this.") { .None }
+        else if rooted {
+            // The same type in two projects is not certain, unless only one has the method.
+            let types = r.types_at(path, 1).filter { id => !r.methods(.Some(id), method).is_empty() }
+            if types.len() == 1 { .Some(types[0]) } else { .None }
+        } else { r.type_named(at, path) }
+    openez.arity.pick(files, r.methods(type, method), call.args)
+}
+
+fn Resolver.project_of(r: Resolver, file: u64) -> str {
+    if r.sources.get_view(file) is .Some(s) { s.project.clone() } else { "" }
+}
+
+/// The one file a using directive in file `from` leads to.
+pub fn Resolver.import(mut r: Resolver, files: openez.resolve.Files, from: u64, path: str) -> Option<u64> needs { std.sys.Fs } {
+    let (key, text) = split(path)
+    let .Some(u) = parse(text) else { return .None }
+    match r.look_up(u, space_of(key)) {
+        .Type(id) => r.types[id].file,
+        .Space(s) => r.spaces.lookup_str(s) ?? .None,
+        _ => .None,
+    }
+}

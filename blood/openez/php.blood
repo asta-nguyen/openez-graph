@@ -1,0 +1,130 @@
+/// PHP.
+namespace openez.php
+
+pub fn rule(kind: str) -> Option<openez.walk.Rule> {
+    match kind {
+        "function_definition" => openez.walk.Rule.symbol("function", true),
+        "class_declaration" => openez.walk.Rule.symbol("class", true),
+        "interface_declaration" => openez.walk.Rule.symbol("interface", true),
+        "trait_declaration" => openez.walk.Rule.symbol("trait", true),
+        "enum_declaration" => openez.walk.Rule.symbol("enum", true),
+        "method_declaration" => openez.walk.Rule.symbol("method", true),
+        _ => .None,
+    }
+}
+
+pub fn exported(t: openez.tree.Tree, n: u64) -> bool {
+    for c in t.children(n) { if t.kind(c) == "visibility_modifier" && t.code(c) == "private" { return false } }
+    true
+}
+
+/// Only paths written as one string.
+pub fn imports(t: openez.tree.Tree, n: u64, mut out: Vec<str>) {
+    let s = t.pick(n) { k => k == "string" || k == "encapsed_string" }
+    let text = if s == openez.tree.NONE { [] } else { t.inside(s, "string_content") }
+    if !text.is_empty() && !t.code(text[0]).is_empty() { out.push(t.code(text[0]).to_owned()) }
+}
+
+/// `$name` → `name`
+fn bare(name: str) -> str { if name.starts_with("$$") { name[1..].clone() } else { name.clone() } }
+
+/// `\App\Util\Money` → `Money`
+fn base(name: str) -> str { bare(if name.contains("\\") { name[(name.rfind("\\") ?? 0) + 1..].clone() } else { name.clone() }) }
+
+/// The class named directly in `n`.
+fn class_of(t: openez.tree.Tree, n: u64) -> str { base(openez.fields.text_of(t, t.pick(n) { k => k == "name" || k == "qualified_name" })) }
+
+/// `f()`, `$a->m()`, `A::m()` and `new A()`, with a dot between receiver and name.
+pub fn callee(t: openez.tree.Tree, n: u64) -> Option<str> {
+    let kind = t.kind(n)
+    if kind == "object_creation_expression" { return .Some(class_of(t, n)) }
+    if kind == "function_call_expression" {
+        let f = t.field(n, "function")
+        return if t.is(f, "name") || t.is(f, "qualified_name") { .Some(base(t.code(f).to_owned())) } else { .None }
+    }
+    let of = t.field(n, if kind == "scoped_call_expression" { "scope" } else { "object" })
+    let method = t.field(n, "name")
+    if of == openez.tree.NONE || !t.is(method, "name") { return .None }
+    let from = t.code(of).to_owned()
+    let receiver = if kind == "scoped_call_expression" { base(from) } else { from.replace("?->", ".").replace("->", ".").replace("$$", "") }
+    .Some("$receiver.${t.code(method)}")
+}
+
+/// `$cart->add()` → `Cart.add`, `$this->store->save()` → `Store.save`.
+pub fn qualify(t: openez.tree.Tree, n: u64, name: str, mut c: openez.fields.Cache) -> Option<str> {
+    let kind = t.kind(n)
+    if kind != "member_call_expression" && kind != "nullsafe_member_call_expression" { return .None }
+    let of = t.field(n, "object")
+    let method = t.code(t.field(n, "name"))
+    let class = ""
+    if t.is(of, "variable_name") {
+        if t.code(of) != "$$this" { class = openez.fields.local_class(.Php, t, n, t.code(of), mut c) }
+    } else if (t.is(of, "member_access_expression") || t.is(of, "nullsafe_member_access_expression")) && own_field(t, of) is .Some(field) {
+        class = openez.fields.field_class(.Php, t, n, field, false, mut c)
+    }
+    if class.is_empty() || method.is_empty() { .None } else { .Some("$class.$method") }
+}
+
+/// `$this->name` → `name`
+fn own_field(t: openez.tree.Tree, n: u64) -> Option<str> {
+    let name = t.field(n, "name")
+    if !t.is(name, "name") || openez.fields.text_of(t, t.field(n, "object")) != "$$this" { return .None }
+    .Some(t.code(name).to_owned())
+}
+
+/// The class `new Cart()` makes.
+fn made_class(t: openez.tree.Tree, value: u64) -> str { if t.is(value, "object_creation_expression") { class_of(t, value) } else { "" } }
+
+/// The name and class of `$cart = new Cart()`.
+pub fn local(t: openez.tree.Tree, n: u64) -> (str, str) { (openez.fields.text_of(t, t.field(n, "left")), made_class(t, t.field(n, "right"))) }
+
+/// `Store` or `?Store`.
+fn declared(t: openez.tree.Tree, type_node: u64) -> str {
+    let of = if t.is(type_node, "optional_type") { t.first(type_node) } else { type_node }
+    if t.is(of, "named_type") { openez.fields.plain_type(base(t.code(of).to_owned())) } else { "" }
+}
+
+/// The class a property or promoted constructor parameter is declared with, or without one, the class of
+/// everything ever stored in it.
+pub fn fields(t: openez.tree.Tree, body: u64, mut out: Map<str, str>) {
+    let typed: Map<str, str> = Map.new()
+    for m in t.children(body) {
+        if t.kind(m) == "property_declaration" {
+            let of = t.field(m, "type")
+            for e in t.children(m) {
+                if t.kind(e) != "property_element" { continue }
+                let name = bare(openez.fields.text_of(t, t.field(e, "name")))
+                let value = t.field(e, "default_value")
+                if of != openez.tree.NONE { openez.fields.note(mut typed, name, declared(t, of)) }
+                else if value != openez.tree.NONE && t.kind(value) != "null" { openez.fields.note(mut out, name, openez.fields.plain_type(made_class(t, value))) }
+            }
+        } else if t.kind(m) == "method_declaration" {
+            let list = t.field(m, "parameters")
+            if list != openez.tree.NONE && openez.fields.text_of(t, t.field(m, "name")) == "__construct" {
+                for p in t.children(list) {
+                    if t.kind(p) != "property_promotion_parameter" { continue }
+                    openez.fields.note(mut typed, bare(openez.fields.text_of(t, t.field(p, "name"))), declared(t, t.field(p, "type")))
+                }
+            }
+            stored(t, m, mut out)
+        }
+    }
+    for name in typed.keys() { out.insert(name.clone(), typed.lookup_str(name) ?? "") }
+}
+
+/// Notes what the method `m` stores in `$this->name`.
+fn stored(t: openez.tree.Tree, m: u64, mut out: Map<str, str>) {
+    let i = m + 1
+    while i < t.end(m) {
+        let kind = t.kind(i)
+        // `$this` is another object there.
+        if kind == "anonymous_class" { i = t.end(i); continue }
+        if kind == "assignment_expression" || kind == "augmented_assignment_expression" || kind == "reference_assignment_expression" {
+            let left = t.field(i, "left")
+            if t.is(left, "member_access_expression") && own_field(t, left) is .Some(name) {
+                openez.fields.note(mut out, name, if kind == "assignment_expression" { openez.fields.plain_type(made_class(t, t.field(i, "right"))) } else { "" })
+            }
+        }
+        i = i + 1
+    }
+}

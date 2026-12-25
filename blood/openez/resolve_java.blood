@@ -1,0 +1,134 @@
+/// Java calls and imports: found through packages, imports and the types around the caller.
+namespace openez.resolve_java
+
+/// The names a file imports: `Money` or `static of`, each with the full names it stands for.
+struct Imports { names: Map<str, Vec<str>>, package: str }
+
+pub struct Resolver {
+    files: Map<u64, Imports>,
+    /// Types by full name, `shop.Outer.Inner`.
+    types: Map<str, Vec<openez.resolve.Target>>,
+    /// Types outside any other, by package and name.
+    tops: Map<str, Vec<openez.resolve.Target>>,
+}
+
+fn is_type(kind: str) -> bool { openez.text.listed(" class interface enum record ", kind) }
+
+/// `a.b.C`
+fn is_dotted(s: str) -> bool { !s.is_empty() && openez.text.is_name_start(s.byte(0)) && openez.text.name_end(s, 0, false) == s.len() }
+
+pub fn new(files: openez.resolve.Files) -> Resolver needs { std.sys.Fs } {
+    let r = Resolver { files: Map.new(), types: Map.new(), tops: Map.new() }
+    for i in 0..files.list.len() {
+        if files.list[i].language != "java" { continue }
+        let code = files.list[i].code
+        let own = Imports { names: Map.new(), package: "" }
+        for s in code.symbols { if s.kind == "package" { own.package = s.name.clone() } }
+        for s in code.symbols {
+            if !is_type(s.kind) { continue }
+            let name = s.name.replace("::", ".")
+            r.types.push_entry(if own.package.is_empty() { name } else { "${own.package}.$name" }, openez.resolve.Target { file: i, name: s.name.clone() })
+            if !s.name.contains("::") { r.tops.push_entry("${own.package} ${s.name}", openez.resolve.Target { file: i, name: s.name.clone() }) }
+        }
+        for path in code.imports {
+            let of_member = is_static(path)
+            let full = imported(path)
+            if !is_dotted(full) { continue }
+            let name = openez.resolve.after(full, ".")
+            if !of_member { add(mut own, name, full) } else if name != full { add(mut own, "static $name", openez.resolve.before(full, ".")) }
+        }
+        r.files.insert(i, own)
+    }
+    r
+}
+
+fn is_static(path: str) -> bool { openez.text.trim(path).starts_with("static ") }
+
+/// `static shop.Money.of` → `shop.Money.of`
+fn imported(path: str) -> str {
+    let s = openez.text.trim(path)
+    if s.starts_with("static ") { openez.text.trim(s[7..]) } else { s }
+}
+
+fn add(mut own: Imports, name: str, full: str) {
+    let i = own.names.ensure_default(name.clone())
+    own.names.with_value_mut(i) { mut list => openez.text.push_new(mut list, full.clone()) }
+}
+
+/// The only entry of `list`: two are ambiguous.
+fn only(list: Option<Vec<openez.resolve.Target>>) -> Option<openez.resolve.Target> {
+    let .Some(l) = list else { return .None }
+    if l.len() == 1 { .Some(l[0].clone()) } else { .None }
+}
+
+/// The type a plain name means in `from`, seen from inside the types `around`. The first rule
+/// that knows the name decides, even when it finds two types or one outside the workspace.
+fn Resolver.type_named(r: Resolver, files: openez.resolve.Files, from: u64, around: Vec<str>, name: str) -> Option<openez.resolve.Target> {
+    let symbols = files.list[from].code.symbols
+    for outer in around {
+        let inner = "$outer::$name"
+        for i in files.all(from, inner) { if is_type(symbols[i].kind) { return .Some(openez.resolve.Target { file: from, name: inner }) } }
+    }
+    let own: Vec<openez.resolve.Target> = []
+    for i in files.all(from, name) { if is_type(symbols[i].kind) { own.push(openez.resolve.Target { file: from, name: name.clone() }) } }
+    if !own.is_empty() { return only(.Some(own)) }
+    let .Some(here) = r.files.get_view(from) else { return .None }
+    if here.names.get_view_str(name) is .Some(full) { return if full.len() == 1 { only(r.types.lookup_str(full[0])) } else { .None } }
+    only(r.tops.lookup_str("${here.package} $name"))
+}
+
+/// The methods called `name` of a type that take `args` arguments.
+fn methods(files: openez.resolve.Files, owner: openez.resolve.Target, name: str, args: Option<u64>, only_static: bool) -> Vec<openez.resolve.Target> {
+    let full = "${owner.name}::$name"
+    let out: Vec<openez.resolve.Target> = []
+    for i in files.all(owner.file, full) {
+        let kind = files.list[owner.file].code.symbols[i].kind
+        if kind == "static_function" || (kind == "function" && !only_static) { out.push(openez.resolve.Target { file: owner.file, name: full.clone(), index: .Some(i) }) }
+    }
+    files.fitting(out, args)
+}
+
+const MEMBERS: str = " class interface enum record function static_function constructor field const "
+
+/// The symbols `call`, made in file `from`, may reach; none when that is not certain.
+pub fn Resolver.targets(mut r: Resolver, files: openez.resolve.Files, from: u64, call: openez.code.Call) -> Vec<openez.resolve.Target> needs { std.sys.Fs } {
+    let symbols = files.list[from].code.symbols
+    // The named types around the call, innermost first.
+    let around: Vec<str> = []
+    let scope = call.caller.clone()
+    while !scope.is_empty() {
+        for i in files.all(from, scope) { if is_type(symbols[i].kind) { openez.text.push_new(mut around, scope.clone()) } }
+        scope = openez.resolve.before(scope, "::")
+    }
+    if !is_dotted(call.callee) { return [] }
+    let owner = openez.resolve.before(call.callee, ".")
+    let name = openez.resolve.after(call.callee, ".")
+    if !owner.is_empty() && owner != "this" {
+        let type = if owner.contains(".") { only(r.types.lookup_str(owner)) } else { r.type_named(files, from, around, owner) }
+        return if type is .Some(t) { methods(files, t, name, call.args, false) } else { [] }
+    }
+    // A method here wins over an imported one even when no overload fits, and any other member of
+    // that name, here or further out, hides the import too.
+    for i in 0..around.len() {
+        let full = "${around[i]}::$name"
+        for k in files.all(from, full) {
+            let kind = symbols[k].kind
+            if i == 0 && (kind == "function" || kind == "static_function") { return methods(files, openez.resolve.Target { file: from, name: around[0].clone() }, name, call.args, false) }
+        }
+        if !owner.is_empty() { return [] }
+        for k in files.all(from, full) { if openez.text.listed(MEMBERS, symbols[k].kind) { return [] } }
+    }
+    if !owner.is_empty() { return [] }
+    let .Some(here) = r.files.get_view(from) else { return [] }
+    let .Some(full) = here.names.get_view_str("static $name") else { return [] }
+    if full.len() != 1 { return [] }
+    if only(r.types.lookup_str(full[0])) is .Some(t) { methods(files, t, name, call.args, true) } else { [] }
+}
+
+/// The file of the type an import names; none for `.*` and for types outside the workspace.
+pub fn Resolver.import(mut r: Resolver, files: openez.resolve.Files, from: u64, path: str) -> Option<u64> needs { std.sys.Fs } {
+    let full = imported(path)
+    if full.ends_with(".*") { return .None }
+    if is_static(path) { full = openez.resolve.before(full, ".") }
+    if only(r.types.lookup_str(full)) is .Some(t) { .Some(t.file) } else { .None }
+}

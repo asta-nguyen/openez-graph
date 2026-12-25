@@ -1,0 +1,19 @@
+/// `openez diff`: what a git diff means for symbols and their callers.
+namespace openez.cmd_diff
+
+fn diff(a: openez.command.Args) needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { openez.Fail, openez.command.Stop } {
+    let limit = openez.command.positive(a.text("--limit"), "--limit", 1000000000)?
+    let rev = if a.words.is_empty() { "" } else { a.words[0].clone() }
+    if !rev.is_empty() && !openez.diff.is_rev(rev) { fail openez.Fail { message: openez.diff.bad_rev("invalid git ref '$rev'. Ref") } }
+    let here = openez.workspace.absolute(".")
+    let .Some(p) = openez.command.open(here)? else { fail openez.Fail { message: "no workspace registered at $here. Run 'openez init' first." } }
+    defer p.close()
+    let r = openez.diff.analyze(p.db, p.workspace.root, openez.diff.Scope { rev, staged: a.has("--staged") }, limit)?
+    openez.command.print(if a.has("--json") { openez.json.of { w => r.write(mut w) } } else { r.summary() })
+}
+
+/// Errors are plain text here, with `--json` too.
+pub fn run(args: [str]) -> u8 needs { openez.db.Sqlite, openez.tree.Ts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let a = match openez.command.read("diff", args) { .Ok(a) => a, .Err(status) => return status }
+    try { diff(a)?; 0 } catch { openez.Fail { message } | openez.command.Stop { message, .. } => openez.command.refuse(false, "error", message) }
+}

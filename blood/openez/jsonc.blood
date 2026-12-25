@@ -1,0 +1,420 @@
+/// Reads and edits JSON with comments and trailing commas, as agents keep their settings in. An edit
+/// touches only the property it changes: comments, order and layout elsewhere stay. The layout rules
+/// are those of the `jsonc-parser` package, which openez 1.x used.
+namespace openez.jsonc
+
+@derive(std.Eq, Copy)
+enum Token { OpenBrace, CloseBrace, OpenBracket, CloseBracket, Comma, Colon, Word, Text, Number, LineComment, BlockComment, LineBreak, Space, Unknown, End }
+
+pub struct Bad { why: str, at: u64 }
+
+struct Scan { at: u64, start: u64, wrong: str }
+
+struct Node {
+    /// `OpenBrace` for an object, `OpenBracket` for a list, else the token of a plain value.
+    kind: Token,
+    start: u64,
+    end: u64,
+    key: str,
+    key_at: u64,
+    kids: Vec<u64>,
+}
+
+pub struct Doc {
+    pub text: str,
+    /// The first is the value of the whole text.
+    nodes: Vec<Node>,
+}
+
+fn is_break(b: u8) -> bool { b == '\n' || b == '\r' }
+
+fn is_mark(b: u8) -> bool { match b { '{' | '}' | '[' | ']' | '"' | ':' | ',' | '/' => true, _ => false } }
+
+fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+fn is_hex(b: u8) -> bool { is_digit(b) || (b | 32) >= 'a' && (b | 32) <= 'f' }
+
+fn digits(text: str, at: u64) -> u64 { let i = at; while i < text.len() && is_digit(text.byte(i)) { i = i + 1 }; i }
+
+fn Scan.string(mut s: Scan, text: str) {
+    s.at = s.at + 1
+    while true {
+        if s.at >= text.len() { s.wrong = "UnexpectedEndOfString"; return }
+        let b = text.byte(s.at)
+        if b == '"' { s.at = s.at + 1; return }
+        if is_break(b) { s.wrong = "UnexpectedEndOfString"; return }
+        if b < 32 { s.wrong = "InvalidCharacter" }
+        s.at = s.at + 1
+        if b != '\\' { continue }
+        if s.at >= text.len() { s.wrong = "UnexpectedEndOfString"; return }
+        let e = text.byte(s.at)
+        s.at = s.at + 1
+        if e == 'u' {
+            let n: u64 = 0
+            while n < 4 && s.at < text.len() && is_hex(text.byte(s.at)) { s.at = s.at + 1; n = n + 1 }
+            if n < 4 { s.wrong = "InvalidUnicode" }
+        } else if !"\"\\/bfnrt".contains(text[s.at - 1..s.at]) { s.wrong = "InvalidEscapeCharacter" }
+    }
+}
+
+fn Scan.number(mut s: Scan, text: str) {
+    s.at = if text.byte(s.at) == '0' { s.at + 1 } else { digits(text, s.at) }
+    if s.at < text.len() && text.byte(s.at) == '.' {
+        let end = digits(text, s.at + 1)
+        if end == s.at + 1 { s.at = end; s.wrong = "UnexpectedEndOfNumber"; return }
+        s.at = end
+    }
+    if s.at < text.len() && (text.byte(s.at) | 32) == 'e' {
+        let from = s.at + 1
+        if from < text.len() && (text.byte(from) == '+' || text.byte(from) == '-') { from = from + 1 }
+        s.at = digits(text, from)
+        if s.at == from { s.wrong = "UnexpectedEndOfNumber" }
+    }
+}
+
+fn Scan.next(mut s: Scan, text: str) -> Token {
+    s.start = s.at
+    s.wrong = ""
+    if s.at >= text.len() { return .End }
+    let b = text.byte(s.at)
+    if b == ' ' || b == '\t' {
+        while s.at < text.len() && (text.byte(s.at) == ' ' || text.byte(s.at) == '\t') { s.at = s.at + 1 }
+        return .Space
+    }
+    if is_break(b) {
+        s.at = s.at + (if b == '\r' && text[s.at..].starts_with("\r\n") { 2 } else { 1 })
+        return .LineBreak
+    }
+    let mark: Option<Token> = match b { '{' => .Some(.OpenBrace), '}' => .Some(.CloseBrace), '[' => .Some(.OpenBracket), ']' => .Some(.CloseBracket), ':' => .Some(.Colon), ',' => .Some(.Comma), _ => .None }
+    if mark is .Some(t) { s.at = s.at + 1; return t }
+    if b == '"' { s.string(text); return .Text }
+    if b == '/' {
+        if text[s.at..].starts_with("//") {
+            while s.at < text.len() && !is_break(text.byte(s.at)) { s.at = s.at + 1 }
+            return .LineComment
+        }
+        if text[s.at..].starts_with("/*") {
+            let n = text[s.at + 2..].find("*/") ?? text.len()
+            if n == text.len() { s.at = n; s.wrong = "UnexpectedEndOfComment" } else { s.at = s.at + n + 4 }
+            return .BlockComment
+        }
+        s.at = s.at + 1
+        return .Unknown
+    }
+    if is_digit(b) { s.number(text); return .Number }
+    if b == '-' {
+        s.at = s.at + 1
+        if s.at >= text.len() || !is_digit(text.byte(s.at)) { return .Unknown }
+        s.number(text)
+        return .Number
+    }
+    while s.at < text.len() && text.byte(s.at) > 32 && !is_mark(text.byte(s.at)) { s.at = s.at + 1 }
+    if s.at == s.start { s.at = s.at + 1 }
+    if openez.text.listed(" true false null ", text[s.start..s.at]) { .Word } else { .Unknown }
+}
+
+// ── Reading ──
+
+/// The next token that is no space or comment.
+fn Scan.step(mut s: Scan, text: str) -> Token fails { Bad } {
+    while true {
+        let t = s.next(text)
+        if !s.wrong.is_empty() { fail Bad { why: s.wrong.clone(), at: s.start } }
+        if t == .Unknown { fail Bad { why: "InvalidSymbol", at: s.start } }
+        if t != .Space && t != .LineBreak && t != .LineComment && t != .BlockComment { return t }
+    }
+    .End
+}
+
+fn Doc.add(mut d: Doc, kind: Token, start: u64, end: u64) -> u64 {
+    d.nodes.push(Node { kind, start, end, key: "", key_at: 0, kids: [] })
+    d.nodes.len() - 1
+}
+
+/// Reads the value that starts with `t`, and gives back the token after it.
+fn Doc.value(mut d: Doc, mut s: Scan, t: Token, depth: u64) -> (u64, Token) fails { Bad } {
+    if t == .Word || t == .Text || t == .Number { return (d.add(t, s.start, s.at), s.step(d.text)?) }
+    if t != .OpenBrace && t != .OpenBracket || depth > 500 { fail Bad { why: "ValueExpected", at: s.start } }
+    let node = d.add(t, s.start, 0)
+    let close: Token = if t == .OpenBrace { .CloseBrace } else { .CloseBracket }
+    let next = s.step(d.text)?
+    let after_value = false
+    while next != close && next != .End {
+        if next == .Comma {
+            if !after_value { fail Bad { why: "ValueExpected", at: s.start } }
+            next = s.step(d.text)?
+            if next == close { break }
+        } else if after_value { fail Bad { why: "CommaExpected", at: s.start } }
+        let (key, key_at) = ("", s.start)
+        if t == .OpenBrace {
+            if next != .Text { fail Bad { why: "PropertyNameExpected", at: s.start } }
+            key = decoded(d.text[s.start..s.at])
+            if s.step(d.text)? != .Colon { fail Bad { why: "ColonExpected", at: s.start } }
+            next = s.step(d.text)?
+        }
+        let (kid, after) = d.value(mut s, next, depth + 1)?
+        d.nodes[kid].key = key
+        d.nodes[kid].key_at = key_at
+        d.nodes[node].kids.push(kid)
+        next = after
+        after_value = true
+    }
+    if next != close { fail Bad { why: if t == .OpenBrace { "CloseBraceExpected" } else { "CloseBracketExpected" }, at: s.start } }
+    d.nodes[node].end = s.at
+    (node, s.step(d.text)?)
+}
+
+/// The text of a string as written, with its quotes.
+fn decoded(raw: str) -> str {
+    let c = std.json.Cursor.new(openez.text.as_bytes(raw))
+    try { c.as_str()? } catch { std.json.Bad { .. } => raw[1..raw.len() - 1].clone() }
+}
+
+pub fn read(text: str) -> Doc fails { Bad } {
+    let d = Doc { text: text.clone(), nodes: [] }
+    let s = Scan { at: 0, start: 0, wrong: "" }
+    let first = s.step(text)?
+    let (_, after) = d.value(mut s, first, 0)?
+    if after != .End { fail Bad { why: "EndOfFileExpected", at: s.start } }
+    d
+}
+
+pub fn Doc.is_object(d: Doc, at: u64) -> bool { d.nodes[at].kind == .OpenBrace }
+
+pub fn Doc.is_list(d: Doc, at: u64) -> bool { d.nodes[at].kind == .OpenBracket }
+
+/// The keys of an object; a list has none.
+pub fn Doc.keys(d: Doc, at: u64) -> Vec<str> { if d.is_object(at) { [d.nodes[k].key.clone() for k in d.nodes[at].kids] } else { [] } }
+
+pub fn Doc.kids(d: Doc, at: u64) -> Vec<u64> { d.nodes[at].kids.clone() }
+
+pub fn Doc.under(d: Doc, at: u64, key: str) -> Option<u64> {
+    if !d.is_object(at) { return .None }
+    let found: Option<u64> = .None
+    for k in d.nodes[at].kids { if d.nodes[k].key == key { found = .Some(k) } }
+    found
+}
+
+pub fn Doc.find(d: Doc, path: [str]) -> Option<u64> {
+    let at: u64 = 0
+    for key in path { let .Some(k) = d.under(at, key) else { return .None }; at = k }
+    .Some(at)
+}
+
+/// The text of a string value.
+pub fn Doc.string(d: Doc, at: u64) -> Option<str> {
+    let n: view Node = d.nodes[at]
+    if n.kind == .Text { .Some(decoded(d.text[n.start..n.end])) } else { .None }
+}
+
+fn Doc.write(d: Doc, at: u64, mut out: std.bytes.Bytes) {
+    let n: view Node = d.nodes[at]
+    if n.kind == .Text { std.json.push_str(mut out, decoded(d.text[n.start..n.end])); return }
+    if n.kind != .OpenBrace && n.kind != .OpenBracket { out.push_str(d.text[n.start..n.end]); return }
+    out.push_byte(if n.kind == .OpenBrace { '{' } else { '[' })
+    for i in 0..n.kids.len() {
+        if i > 0 { out.push_byte(',') }
+        if n.kind == .OpenBrace { std.json.push_str(mut out, d.nodes[n.kids[i]].key); out.push_byte(':') }
+        d.write(n.kids[i], mut out)
+    }
+    out.push_byte(if n.kind == .OpenBrace { '}' } else { ']' })
+}
+
+/// A value on one line, without its comments.
+pub fn Doc.json(d: Doc, at: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    d.write(at, mut out)
+    std.text.from_utf8_lossy(out)
+}
+
+/// Whether two texts hold the same value, whatever the order of an object's keys.
+pub fn same(a: Doc, b: Doc) -> bool { same_at(a, 0, b, 0) }
+
+fn same_at(a: Doc, i: u64, b: Doc, j: u64) -> bool {
+    if a.is_object(i) != b.is_object(j) || a.is_list(i) != b.is_list(j) || a.nodes[i].kids.len() != b.nodes[j].kids.len() { return false }
+    if !a.is_object(i) && !a.is_list(i) { return a.json(i) == b.json(j) }
+    for k in 0..a.nodes[i].kids.len() {
+        let kid = a.nodes[i].kids[k]
+        let .Some(other) = (if a.is_object(i) { b.under(j, a.nodes[kid].key) } else { Option.Some(b.nodes[j].kids[k]) }) else { return false }
+        if !same_at(a, kid, b, other) { return false }
+    }
+    true
+}
+
+// ── Editing ──
+
+/// `length` bytes at `at` replaced by `content`, and the lines this touches laid out anew.
+fn Doc.replace(mut d: Doc, at: u64, length: u64, content: str) fails { Bad } {
+    let text = "${d.text[..at]}$content${d.text[at + length..]}"
+    let (from, to) = (at, at + content.len())
+    if length == 0 || content.is_empty() {
+        while from > 0 && !is_break(text.byte(from - 1)) { from = from - 1 }
+        while to < text.len() && !is_break(text.byte(to)) { to = to + 1 }
+    }
+    d = read(laid_out(text, from, to))?
+}
+
+/// Sets the value at `path`, given as JSON on one line. Objects on the way that are missing are made.
+fn Doc.set(mut d: Doc, path: [str], json: str) fails { Bad } {
+    let at: u64 = 0
+    for i in 0..path.len() {
+        let value = json.clone()
+        let j = path.len()
+        while j > i + 1 { j = j - 1; value = "{${openez.chunks.quoted(path[j])}:$value}" }
+        let .Some(kid) = d.under(at, path[i]) else {
+            let property = "${openez.chunks.quoted(path[i])}: $value"
+            let n: view Node = d.nodes[at]
+            let (place, put) = if n.kids.is_empty() { (n.start + 1, property) } else { (d.nodes[n.kids[n.kids.len() - 1]].end, ",$property") }
+            d.replace(place, 0, put)?
+            return
+        }
+        if i + 1 == path.len() || !d.is_object(kid) {
+            let (start, end) = (d.nodes[kid].start, d.nodes[kid].end)
+            d.replace(start, end - start, value)?
+            return
+        }
+        at = kid
+    }
+}
+
+/// Removes the property at `path`, if it is there.
+pub fn Doc.drop(mut d: Doc, path: [str]) fails { Bad } {
+    let .Some(parent) = d.find(path[..path.len() - 1]) else { return }
+    let .Some(kid) = d.under(parent, path[path.len() - 1]) else { return }
+    let n: view Node = d.nodes[parent]
+    let i: u64 = 0
+    while n.kids[i] != kid { i = i + 1 }
+    let from = if i > 0 { d.nodes[n.kids[i - 1]].end } else { n.start + 1 }
+    let to = if i == 0 && n.kids.len() > 1 { d.nodes[n.kids[1]].key_at } else { d.nodes[kid].end }
+    d.replace(from, to - from, "")?
+}
+
+/// Removes the property at `path`, and the object it is in when nothing else is there.
+pub fn Doc.prune(mut d: Doc, path: [str]) fails { Bad } {
+    let above = path[..path.len() - 1]
+    if d.find(path) is .Some(_) && d.find(above) is .Some(o) && d.kids(o).len() == 1 { d.drop(above)? } else { d.drop(path)? }
+}
+
+/// Makes the value at `path` equal to `json`, changing only what differs.
+pub fn Doc.put(mut d: Doc, path: [str], json: str) fails { Bad } { d.merge(path, read(json)?, 0)? }
+
+fn below(path: [str], key: str) -> Vec<str> { let out: Vec<str> = [s.clone() for s in path]; out.push(key.clone()); out }
+
+fn Doc.merge(mut d: Doc, path: [str], v: Doc, at: u64) fails { Bad } {
+    if d.find(path) is .Some(old) {
+        if d.is_object(old) && v.is_object(at) {
+            for key in d.keys(old) { if v.under(at, key) is .None { d.drop(below(path, key))? } }
+            for key in v.keys(at) { if v.under(at, key) is .Some(kid) { d.merge(below(path, key), v, kid)? } }
+            return
+        }
+        if d.json(old) == v.json(at) { return }
+    }
+    d.set(path, v.json(at))?
+}
+
+// ── Layout ──
+
+struct Layout {
+    /// The lines being laid out, and where the part to change starts and ends in them.
+    part: str,
+    from: i64,
+    to: i64,
+    eol: str,
+    first: u64,
+    depth: i64,
+    s: Scan,
+    out: std.bytes.Bytes,
+    /// How much of `part` was copied.
+    done: u64,
+    broken: bool,
+    new_line: bool,
+}
+
+fn Layout.line(l: Layout) -> str { "${l.eol}${"  ".repeat(std.num.max(l.first.to_i64() + l.depth, 0).to_u64())}" }
+
+fn Layout.next(mut l: Layout) -> Token {
+    l.new_line = false
+    let t = l.s.next(l.part)
+    while t == .Space || t == .LineBreak {
+        if t == .LineBreak { l.new_line = true }
+        t = l.s.next(l.part)
+    }
+    l.broken = t == .Unknown || !l.s.wrong.is_empty()
+    t
+}
+
+/// Puts `with` between two tokens, unless the space there is outside the part to change.
+fn Layout.gap(mut l: Layout, with: str, a: u64, b: u64) {
+    if l.broken || a.to_i64() >= l.to || b.to_i64() <= l.from || l.part[a..b] == with { return }
+    l.out.push_str(l.part[l.done..a])
+    l.out.push_str(with)
+    l.done = b
+}
+
+/// The text with the part between `from` and `to` laid out: one property a line, two spaces a level.
+fn laid_out(text: str, from: u64, to: u64) -> str {
+    let start = from
+    while start > 0 && !is_break(text.byte(start - 1)) { start = start - 1 }
+    let end = to
+    while end < text.len() && !is_break(text.byte(end)) { end = end + 1 }
+    let part = text[start..end]
+    let width: u64 = 0
+    for b in openez.text.as_bytes(part) { if b == ' ' { width = width + 1 } else if b == '\t' { width = width + 2 } else { break } }
+    let first_break = 0
+    while first_break < text.len() && !is_break(text.byte(first_break)) { first_break = first_break + 1 }
+    let eol = if text[first_break..].starts_with("\r\n") { "\r\n" } else if text[first_break..].starts_with("\r") { "\r" } else { "\n" }
+    let l = Layout {
+        part: part.clone(), from: from.to_i64() - start.to_i64(), to: to.to_i64() - start.to_i64(), eol, first: width / 2, depth: 0,
+        s: Scan { at: 0, start: 0, wrong: "" }, out: std.bytes.Bytes.new(), done: 0, broken: false, new_line: false,
+    }
+    let first = l.next()
+    if first != .End { l.gap("  ".repeat(l.first), 0, l.s.start) }
+    while first != .End {
+        let first_end = l.s.at
+        let second = l.next()
+        let with = ""
+        let needs_line = false
+        while !l.new_line && (second == .LineComment || second == .BlockComment) {
+            l.gap(" ", first_end, l.s.start)
+            first_end = l.s.at
+            needs_line = second == .LineComment
+            with = if needs_line { l.line() } else { "" }
+            second = l.next()
+        }
+        let comment = second == .LineComment || second == .BlockComment
+        if second == .CloseBrace || second == .CloseBracket {
+            let opened: Token = if second == .CloseBrace { .OpenBrace } else { .OpenBracket }
+            if first != opened { l.depth = l.depth - 1; with = l.line() }
+        } else {
+            match first {
+                .OpenBrace | .OpenBracket => { l.depth = l.depth + 1; with = l.line() }
+                .Comma | .LineComment => { with = l.line() }
+                .BlockComment => { if l.new_line { with = l.line() } else if !needs_line { with = " " } }
+                .Colon => { if !needs_line { with = " " } }
+                .Text => { if second == .Colon && !needs_line { with = "" } }
+                .Unknown => { l.broken = true }
+                _ => { if comment && !needs_line { with = " " } else if second != .Comma && second != .End { l.broken = true } }
+            }
+            if l.new_line && comment { with = l.line() }
+        }
+        if second == .End { with = "" }
+        l.gap(with, first_end, l.s.start)
+        first = second
+    }
+    "${text[..start]}${std.text.from_utf8_lossy(l.out)}${l.part[l.done..]}${text[end..]}"
+}
+
+test "edits keep comments and layout" {
+    let why = try {
+        let d = read("{\n  // mine\n  \"a\": 1, /* x */\n  \"mcpServers\": {\"other\": {\"command\": \"x\"}},\n}")?
+        d.put(["mcpServers", "openez"], "{\"command\":\"o\",\"args\":[\"serve\"]}")?
+        assert(d.text.contains("// mine") && d.text.contains("/* x */"))
+        d.drop(["a"])?
+        assert(d.find(["mcpServers", "openez", "args"]) is .Some(_) && d.find(["a"]) is .None)
+        // As with jsonc-parser, a comment right before or after a removed entry goes with it.
+        assert(!d.text.contains("// mine") && !d.text.contains("/* x */"))
+        let _ = read("{\"a\" 1}")?
+        ""
+    } catch { Bad { why, at } => "$why $at" }
+    assert(why == "ColonExpected 5")
+}

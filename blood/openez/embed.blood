@@ -1,0 +1,244 @@
+/// Semantic search: vectors of chunks from OpenAI, Ollama or the local model, and `openez embed`.
+namespace openez.embed
+
+const BATCH: u64 = 50
+const LEAST: f64 = 0.3
+const LIMIT: u64 = 20
+const CODE_BONUS: f64 = 0.05
+/// Longer texts are cut before they go to Ollama, whose models take less.
+const OLLAMA_TOKENS: u64 = 1800
+
+fn wrong(message: str) -> openez.Fail { openez.Fail { message: message.clone() } }
+
+/// Where vectors come from. Without a name semantic search is off; `url` and `key` are empty for the local model.
+pub struct Provider { name: str = "", model: str = "", url: str = "", key: str = "", local: openez.model.Model = openez.model.Model {} }
+
+/// The provider the user chose.
+fn chosen(reg: openez.workspace.Registry) -> Provider needs { openez.db.Sqlite, std.sys.Env, std.sys.Fs } fails { openez.Fail } {
+    let saved = openez.registry.settings(reg)?
+    let name = openez.cmd_config.value(saved, "embedding.provider")
+    let get = "embedding.${name}_"
+    let model = openez.cmd_config.value(saved, "${get}model")
+    match name {
+        "openai" => {
+            let key = openez.cmd_config.value(saved, "${get}api_key")
+            if key.is_empty() { return Provider {} }
+            let base = openez.cmd_config.value(saved, "${get}base_url")
+            Provider { name, model, url: "${without_slash(if base.is_empty() { "https://api.openai.com/v1" } else { base })}/embeddings", key }
+        }
+        "ollama" => {
+            let base = openez.cmd_config.value(saved, "${get}base_url")
+            Provider { name, model, url: "${without_slash(base)}/api/embed" }
+        }
+        "local" => {
+            if model != openez.model.NAME { fail wrong("Unsupported local embedding model '$model'. Supported models: ${openez.model.NAME}") }
+            Provider { name, model }
+        }
+        _ => Provider {},
+    }
+}
+
+fn without_slash(url: str) -> str { url[..if url.ends_with("/") { url.len() - 1 } else { url.len() }].clone() }
+
+/// The name vectors are stored under. It changes when the text sent for a chunk does.
+fn Provider.stored(p: Provider) -> str { "${p.model}:openez-code-v1" }
+
+/// What some models want in front of a text.
+fn Provider.prefix(p: Provider, question: bool) -> str {
+    if p.name != "ollama" { return "" }
+    let nomic = if !p.model.contains("nomic-embed-text") { "" } else if question { "search_query: " } else { "search_document: " }
+    "$nomic${if question && p.model.contains("bge") { "Represent this sentence for searching relevant passages: " } else { "" }}"
+}
+
+fn Provider.vectors(mut p: Provider, texts: [str]) -> Vec<Vec<f64>> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { openez.Fail } {
+    if p.name == "local" {
+        if !p.local.is_loaded() { p.local = openez.model.load()? }
+        let out: Vec<Vec<f64>> = []
+        for t in texts { out.push(p.local.embed(t)?) }
+        return out
+    }
+    let body = openez.json.object { w =>
+        w.field_str("model", p.model)
+        w.key("input")
+        w.begin_array()
+        for t in texts { w.str(if p.name == "ollama" { openez.tokens.truncate(t, OLLAMA_TOKENS) } else { t.clone() }) }
+        w.end_array()
+    }
+    let answer = post(p.url, p.key, body)?
+    let out = try { read_vectors(answer, p.name == "openai")? } catch { std.json.Bad { .. } => fail wrong("${p.name} gave no embeddings: ${openez.text.js_cut(answer, 200)}") }
+    let width = if out.is_empty() { 0 } else { out[0].len() }
+    if out.len() != texts.len() { fail wrong("vector count mismatch (got ${out.len()}, expected ${texts.len()}) for provider ${p.name}") }
+    if width == 0 || out.view_of().any({ v => v.len() != width }) { fail wrong("vectors of different or no length from provider ${p.name}") }
+    out
+}
+
+fn read_vectors(answer: str, openai: bool) -> Vec<Vec<f64>> fails { std.json.Bad } {
+    let out: Vec<Vec<f64>> = []
+    let list = std.json.Cursor.new(answer).field(if openai { "data" } else { "embeddings" })?
+    while list.next_elem()? is .Some(e) {
+        let numbers = if openai { e.field("embedding")? } else { e }
+        let v: Vec<f64> = []
+        while numbers.next_elem()? is .Some(n) { v.push(n.as_f64()?) }
+        out.push(v)
+    }
+    out
+}
+
+/// Sends JSON with the system's `curl`, which tries again when the server is busy. The key goes in
+/// on standard input: arguments can be read by every user of the machine.
+fn post(url: str, key: str, body: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { openez.Fail } {
+    try {
+        let file = std.fs_ops.TempFile.create("openez-embed-")?
+        defer { file.remove() }
+        file.write_all(body)?
+        // On standard output a second try would follow the reply of the first.
+        let reply = std.fs_ops.TempFile.create("openez-embed-")?
+        defer { reply.remove() }
+        let c = std.sys.command("curl")
+        for a in ["-sS", "--proto", "=http,https", "--retry", "2", "--max-time", "600", "-K", "-", "-H", "Content-Type: application/json", "--data-binary", "@${file.path()}", "-o", reply.path(), "-w", "%{http_code}", "--url", url.clone()] { std.sys.arg(mut c, a) }
+        let child = std.sys.spawn_stdin(c)?
+        // A curl that ended early says why below.
+        if !key.is_empty() { let _ = try child.write_all("header = \"Authorization: Bearer ${key.replace("\\", "\\\\").replace("\"", "\\\"")}\"\n") }
+        let o = child.close()?
+        if o.status != .Code(0) { fail wrong("Could not reach $url. ${openez.text.trim(o.stderr)}") }
+        let answer = std.text.from_utf8_lossy(std.sys.Fs.read(reply.path())?)
+        if o.stdout != "200" { fail wrong("$url answered ${o.stdout}: ${openez.text.js_cut(answer, 200)}") }
+        answer
+    } catch {
+        std.sys.IoError { path, kind } => fail wrong("Could not run curl for $url: $path: ${kind.message()}")
+        openez.Fail { message } => fail wrong(message)
+    }
+}
+
+/// Keeps a provider, with the model it has loaded, until the settings change.
+pub fn renew(mut kept: Provider, reg: openez.workspace.Registry) needs { openez.db.Sqlite, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { openez.Fail } {
+    let now = try { chosen(reg)? } catch { openez.Fail { message } => { std.sys.Stdio.eprintln("Semantic search is off: $message"); Provider {} } }
+    if now.name != kept.name || now.model != kept.model || now.url != kept.url || now.key != kept.key { kept = now }
+}
+
+// ── Storing ──
+
+fn packed(v: Vec<f64>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for x in v { let b = std.f32.to_bits(x.to_f32()); for i in 0u32..4 { out.push(((b >> (8 * i)) & 0xff).to_u8()) } }
+    out
+}
+
+struct Waiting { chunk: str, text: str, hash: str }
+
+/// `openez embed`: gives every chunk of an index that has no vector yet one.
+pub fn run(args: [str]) -> u8 needs { openez.db.Sqlite, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let a = match openez.command.read("embed", args) { .Ok(a) => a, .Err(status) => return status }
+    try {
+        let reg = openez.workspace.open_registry_write()?
+        defer openez.db.close(reg.db)
+        let path = openez.workspace.absolute(if a.words.is_empty() { "." } else { a.words[0] })
+        let .Some(e) = openez.registry.at(reg, path)? else { fail wrong("no workspace registered at $path. Run 'openez init' first.") }
+        let w = e.workspace.clone()
+        openez.workspace.write_hint(w)?
+        let p = chosen(reg)?
+        if p.name.is_empty() { fail wrong("No embedding provider configured; set embedding.provider first") }
+        if p.name == "local" { openez.model.fetch()? }
+        let db = openez.store.open(w.root)?
+        defer openez.db.close(db)
+        let count = openez.db.rows(db, "SELECT count(*) FROM chunks", [])?[0].int(0) ?? 0
+        openez.command.print("[${if count == 0 { 100u64 } else { 10u64 }}%] Embedding $count chunks via ${p.name}/${p.model}")
+        if a.has("--force") { openez.db.run(db, "DELETE FROM embeddings WHERE provider = ? AND model = ?", [.Text(p.name.clone()), .Text(p.stored())])? }
+        let (written, failed) = fill(db, mut p)?
+        openez.command.print("[100%] Embedding complete")
+        openez.command.print(openez.json.of { o =>
+            o.begin_object()
+            o.field_str("workspaceId", w.id)
+            o.field_str("provider", p.name)
+            o.field_str("model", p.model)
+            o.field_i64("chunksConsidered", count)
+            o.field_u64("embeddingsWritten", written)
+            o.field_u64("embeddingFailures", failed)
+            o.end_object()
+        })
+        0
+    } catch { openez.Fail { message } => openez.command.refuse(false, "error", message) }
+}
+
+/// Returns how many vectors were written and how many batches failed.
+fn fill(db: openez.db.Db, mut p: Provider) -> (u64, u64) needs { openez.db.Sqlite, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { openez.Fail } {
+    let stored = p.stored()
+    let todo: Vec<Waiting> = []
+    let written: u64 = 0
+    let failed: u64 = 0
+    let missing = openez.db.rows(db, "SELECT chunks.id, documents.path, chunks.heading, chunks.content FROM chunks INNER JOIN documents ON documents.id = chunks.document_id WHERE NOT EXISTS (SELECT 1 FROM embeddings WHERE chunk_id = chunks.id AND provider = ? AND model = ?) ORDER BY documents.path, chunks.chunk_index",
+        [.Text(p.name.clone()), .Text(stored.clone())])?
+    let copy = openez.db.prepare(db, "INSERT INTO embeddings (id, chunk_id, provider, model, dimensions, embedding, input_hash, created_at) SELECT ?, ?, provider, model, dimensions, embedding, input_hash, ? FROM embeddings WHERE provider = ? AND model = ? AND input_hash = ? LIMIT 1")?
+    defer copy.close()
+    for r in missing {
+        let parts: Vec<str> = ["path: ${r.text(1)}"]
+        if !r.text(2).is_empty() { parts.push("heading: ${r.text(2)}") }
+        if !r.text(3).is_empty() { parts.push(r.text(3)) }
+        let text = "${p.prefix(false)}${std.text.join(parts, "\n")}"
+        let hash = openez.chunks.hash(text)
+        // The same text has the same vector, so a moved or unchanged chunk costs nothing.
+        if copy.run([.Text(openez.clock.new_id()?), .Text(r.text(0)), .Text(openez.clock.now()), .Text(p.name.clone()), .Text(stored.clone()), .Text(hash.clone())])? > 0 { written = written + 1 } else { todo.push(Waiting { chunk: r.text(0), text, hash }) }
+    }
+    let from: u64 = 0
+    while from < todo.len() {
+        let batch = todo[from..std.num.min(from + BATCH, todo.len())]
+        from = from + BATCH
+        try {
+            let vectors = p.vectors([t.text.clone() for t in batch])?
+            openez.db.run(db, "BEGIN IMMEDIATE", [])?
+            for i in 0..batch.len() {
+                openez.db.run(db, "INSERT OR REPLACE INTO embeddings (id, chunk_id, provider, model, dimensions, embedding, input_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [.Text(openez.clock.new_id()?), .Text(batch[i].chunk.clone()),
+                    .Text(p.name.clone()), .Text(stored.clone()), .Int(vectors[i].len().to_i64()), .Blob(packed(vectors[i])), .Text(batch[i].hash.clone()), .Text(openez.clock.now())])?
+            }
+            openez.db.run(db, "COMMIT", [])?
+            written = written + batch.len()
+        } catch {
+            openez.Fail { message } => { let _ = try openez.db.run(db, "ROLLBACK", []); failed = failed + 1; std.sys.Stdio.eprintln("Embedding batch failed (skipping): $message") }
+        }
+    }
+    (written, failed)
+}
+
+// ── Searching ──
+
+/// The chunks nearest to a question, one per file, best first. Without vectors there are none, and
+/// a provider that fails only costs its part of the answer.
+pub fn near(db: openez.db.Db, mut p: Provider, question: str) -> Vec<openez.query.Hit> needs { openez.db.Sqlite, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { openez.Fail } {
+    if p.name.is_empty() { return [] }
+    let key: [openez.db.Arg; 2] = [.Text(p.name.clone()), .Text(p.stored())]
+    if openez.db.rows(db, "SELECT 1 FROM embeddings WHERE provider = ? AND model = ? LIMIT 1", key)?.is_empty() { return [] }
+    let asked: Vec<f64> = try { p.vectors(["${p.prefix(true)}$question"])?[0].clone() } catch {
+        openez.Fail { message } => { std.sys.Stdio.eprintln("Semantic search failed, so results use text, names and the call graph: $message"); return [] }
+    }
+    let hits: Vec<openez.query.Hit> = []
+    for r in openez.db.rows(db, "SELECT chunks.id, documents.path, embeddings.embedding FROM embeddings INNER JOIN chunks ON chunks.id = embeddings.chunk_id INNER JOIN documents ON documents.id = chunks.document_id WHERE embeddings.provider = ? AND embeddings.model = ? AND embeddings.dimensions = ?",
+        [.Text(p.name.clone()), .Text(p.stored()), .Int(asked.len().to_i64())])? {
+        let path = r.text(1)
+        let score = likeness(asked, r.blob(2)) + (if CODE.matches(path) { CODE_BONUS } else { 0.0 })
+        if score >= LEAST { hits.push(openez.query.Hit { id: r.text(0), path, score }) }
+    }
+    openez.query.sort_by_score(mut hits)
+    openez.query.first_per_path(hits, LIMIT)
+}
+
+const CODE: openez.re.Regex = openez.re.compile(r#"\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|py|go|rs|rb|rake|gemspec|cpp|cc|cxx|c\+\+|hpp|hh|hxx|h\+\+|h|C|c|cs|csx|java|zig|php|kt|kts|swift|dart|sql|vue|svelte|astro)$"#)
+
+/// The cosine of the angle between a vector and a stored one.
+fn likeness(a: Vec<f64>, b: [u8]) -> f64 {
+    if b.len() != a.len() * 4 { return 0.0 }
+    let dot: f64 = 0.0
+    let left: f64 = 0.0
+    let right: f64 = 0.0
+    for i in 0..a.len() {
+        let y = std.f32.from_bits(b[i * 4].to_u32() | (b[i * 4 + 1].to_u32() << 8) | (b[i * 4 + 2].to_u32() << 16) | (b[i * 4 + 3].to_u32() << 24)).to_f64()
+        dot = dot + a[i] * y
+        left = left + a[i] * a[i]
+        right = right + y * y
+    }
+    if left == 0.0 || right == 0.0 { 0.0 } else { dot / std.f64.sqrt(left * right) }
+}
+
+test "a stored vector is most like itself" {
+    let v: Vec<f64> = [0.6, -0.8, 0.0]
+    assert likeness(v, packed(v)) > 0.999999 && likeness(v, packed([0.8, 0.6, 0.0])) < 0.000001 && likeness(v, packed([1.0])) == 0.0
+}
