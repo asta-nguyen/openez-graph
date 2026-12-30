@@ -12,29 +12,42 @@ Local-first code intelligence for coding agents. OpenEZ indexes code and documen
 
 ## Quick start
 
-macOS and Linux:
+Install the CLI with npm (Node 18+) and set up your agent:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/asta-nguyen/openez-graph/main/install.sh | sh
+npm install -g @openez-graph/cli
 openez setup codex .
 ```
 
-Windows (PowerShell):
+Or run setup without installing: `npx @openez-graph/cli setup codex .`
+
+Replace `codex` with your agent: see [Agent setup](#agent-setup) for every supported agent, what setup changes and how to check it. Restart the agent after setup.
+
+The npm package installs one self-contained executable through a per-platform package
+(`@openez-graph/cli-darwin-arm64` and so on). On a platform without one it falls back to the bundled
+CLI, which needs [Bun](https://bun.sh) 1.1+.
+
+`openez setup <agent>` and `openez init` register the project they run in. The MCP runtime then creates its first index when needed and keeps the index synchronized as files change. It never registers a folder on its own, so opening an agent in a freshly cloned repository indexes nothing until you run `openez init` there.
+
+MCP tools only read and write the project the agent runs in. To let an agent query several registered projects with `workspaceIds` or `paths`, turn on cross-workspace access with `openez config set mcp.cross_workspace true`, or start the MCP server with `OPENEZ_MCP_CROSS_WORKSPACE=1`.
+
+### Without Node
+
+The install scripts put the same executable in `~/.local/bin` (`%LOCALAPPDATA%\openez\bin` on
+Windows) and need neither Node nor Bun:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/asta-nguyen/openez-graph/main/install.sh | sh   # macOS, Linux
+```
 
 ```powershell
-irm https://raw.githubusercontent.com/asta-nguyen/openez-graph/main/install.ps1 | iex
-openez setup codex .
+irm https://raw.githubusercontent.com/asta-nguyen/openez-graph/main/install.ps1 | iex       # Windows PowerShell
 ```
 
-The script downloads one self-contained executable for your platform from the latest
-[GitHub release](https://github.com/asta-nguyen/openez-graph/releases), checks its SHA-256 and puts
-it in `~/.local/bin` (`%LOCALAPPDATA%\openez\bin` on Windows). It needs neither Bun nor Node. When
-the [GitHub CLI](https://cli.github.com) is installed and signed in, it also checks the archive's
-build provenance with `gh attestation verify` and stops on a mismatch (releases up to v1.8.0 have no
-attestation and are checked by SHA-256 only).
-
-The script does not configure any agent by itself: run `openez setup <agent>` as shown, or name the
-agent when you install to have the script run setup for it:
+The script checks the download's SHA-256 and, when the [GitHub CLI](https://cli.github.com) is
+installed and signed in, its build provenance with `gh attestation verify` (releases up to v1.8.0
+have no attestation and are checked by SHA-256 only). It configures no agent by itself: run
+`openez setup <agent>` afterwards, or name the agent to have the script run setup for it:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/asta-nguyen/openez-graph/main/install.sh | sh -s -- codex
@@ -44,30 +57,11 @@ curl -fsSL https://raw.githubusercontent.com/asta-nguyen/openez-graph/main/insta
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/asta-nguyen/openez-graph/main/install.ps1))) codex
 ```
 
-Replace `codex` with your agent: see [Agent setup](#agent-setup) for every supported agent, what setup changes and how to check it. Restart the agent after setup.
+On Windows you can also use Scoop:
 
-Other ways to install:
-
-```bash
-npm install -g @openez-graph/cli        # or without installing: npx @openez-graph/cli setup codex .
+```powershell
 scoop install https://github.com/asta-nguyen/openez-graph/releases/latest/download/openez.json
 ```
-
-The npm package installs the same executable through a per-platform package
-(`@openez-graph/cli-darwin-arm64` and so on). On a platform without one it falls back to the bundled
-CLI, which needs [Bun](https://bun.sh) 1.1+.
-
-The macOS executables are ad-hoc signed, not notarized. Installs through curl or npm are
-not affected, but if you download an archive from the releases page with a browser, macOS blocks
-it until you clear the download flag:
-
-```bash
-xattr -d com.apple.quarantine openez
-```
-
-`openez setup <agent>` and `openez init` register the project they run in. The MCP runtime then creates its first index when needed and keeps the index synchronized as files change. It never registers a folder on its own, so opening an agent in a freshly cloned repository indexes nothing until you run `openez init` there.
-
-MCP tools only read and write the project the agent runs in. To let an agent query several registered projects with `workspaceIds` or `paths`, turn on cross-workspace access with `openez config set mcp.cross_workspace true`, or start the MCP server with `OPENEZ_MCP_CROSS_WORKSPACE=1`.
 
 ## Agent setup
 
